@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.pytest_tmp/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Node / Web GUI (Stage 2)
+node_modules/
+web/dist/
+.vite/
+
+# AgentTree local runtime state & worktrees
+.agenttree/
+*.db
+*.db-wal
+*.db-shm
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

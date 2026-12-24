@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agenttree.local/schemas/escalation.schema.json",
+  "title": "AgentTree Escalation Event (v0.1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "event_id",
+    "run_id",
+    "source_node_id",
+    "severity",
+    "error_type",
+    "scope",
+    "summary",
+    "evidence_paths",
+    "local_resolution_failed",
+    "requested_action"
+  ],
+  "properties": {
+    "event_id": { "type": "string", "minLength": 1 },
+    "run_id": { "type": "string", "pattern": "^run-[0-9]{8}-[0-9a-f]{6}$" },
+    "source_node_id": { "type": "string", "minLength": 1 },
+    "severity": {
+      "type": "string",
+      "enum": ["L0", "L1", "L2", "L3", "L4"]
+    },
+    "error_type": {
+      "type": "string",
+      "enum": [
+        "COMPILE_OR_TEST_ERROR",
+        "TASK_BLOCKED",
+        "SCOPE_VIOLATION",
+        "MERGE_CONFLICT",
+        "CONTRACT_VIOLATION",
+        "ARCH_DEFECT",
+        "SECURITY_OR_DATA_RISK"
+      ]
+    },
+    "scope": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "minItems": 1
+    },
+    "summary": { "type": "string", "minLength": 1, "maxLength": 2000 },
+    "evidence_paths": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "local_resolution_failed": { "type": "boolean" },
+    "requested_action": {
+      "type": "string",
+      "enum": ["RETRY", "ADJUST_SCOPE", "RESOLVE_CONFLICT", "PAUSE", "REPLAN", "CANCEL", "KILL", "HUMAN_REVIEW"]
+    },
+    "routed_target_id": { "type": ["string", "null"] },
+    "cc_node_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "auto_pause_scope": { "type": "boolean" },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}
