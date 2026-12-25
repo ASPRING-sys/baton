@@ -1,39 +1,48 @@
 ---
 name: agent-tree-root
-description: 当工作区存在 .agenttree/active_session.json，或用户在并行 AgentTree GUI 中指定当前助手为总负责人进行树形多 Agent 协作与 Worktree 隔离开发时使用。
+description: Chat-First 总负责人薄协议。当用户在任意本地项目目录（含新建空目录）中要求用 AgentTree / 树形多 Agent / Worktree 隔离开发，或工作区已存在 .agenttree/active_session.json 时，自动接管总负责人并按全局配置调度本地所有可用 Agent CLI。
 ---
 
-# AgentTree 总负责人薄协议
+# AgentTree 总负责人薄协议（Chat-First 零前置版）
 
-本 Skill 配套 `d:\agentTree` 的 `atree` 运行时与并行 GUI（`atree serve`）使用。
+本 Skill 配套全局命令 `atree`（无需把 AgentTree 克隆到业务仓库，也无需先开浏览器 GUI）。
 
-## 1. 会话握手（自动接管 Root）
+## 1. 一键自动接管（零配置冷启动）
 
-1. 检查当前工作区是否存在 `.agenttree/active_session.json`（或运行 `python -m agenttree.cli session --repo . --json`）。
-2. 若存在，读取 `run_id`、`root_agent`、`base_branch`、`policy`（`max_depth`、`max_parallel_codex`、`max_parallel_dsh`、`human_gate_levels`）。
-3. 确认当前助手身份与 `root_agent` 一致后，简短向用户确认已接管该 `run_id` 的 Root 职责，并明确本轮目标与护栏。
-4. 若不存在活跃会话，不擅自伪造树状态；提示用户在 AgentTree GUI 点击「+ 指定总负责人」（或运行 `atree init-run`）。
+1. **自动探测环境与路由策略**：在当前工作区运行 `atree doctor --repo .`，读取：
+   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`mock`）；
+   - `disabled_by_config`（在 `~/.agenttree/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` — **严禁擅自调用被关闭的模型**，除非用户明确要求开启 `atree config --enable-codex`）；
+   - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
+2. **自动初始化或接管会话**：
+   - 运行 `atree session --repo . --json`；
+   - 若已有活跃会话，直接接管该 `run_id`；
+   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `codex` / `dsh_pro` / `dsh`），运行：
+     ```powershell
+     atree init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
+     ```
+     （若当前目录是新建空文件夹尚未 `git init`，`atree init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
+3. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；仅当用户主动要求打开可视化监控面板时，才按需启动 `atree serve --repo . --port 18731`。
 
 ## 2. 铁律：所有控制操作必须走 `atree` Runtime
 
 - **禁止影子派生（Shadow Spawning）**：严禁绕过 `atree` 手动执行 `git worktree add`、直接拼命令启动 `codex.cmd` / `DSH NEXT.exe`、或调用裸 `codex-subagent` / `dsh-subagent`。
 - **受控递归分权**：
-  - 派发给可继续拆解任务的中间节点时，传入 `--role manager`（配套 `agent-tree-manager` 协议），允许其通过 `atree spawn` 在深度与路径护栏内继续派生下级；
-  - 派发给单一执行或独立盲审节点时，传入 `--role leaf`（配套 `agent-tree-leaf` 协议），由 Runtime 硬性禁止其再派生。
-- **禁止**一次读取所有子节点的全量终端日志；先调用 `atree tree --json` 看结构化状态、Token 花费与异常队列，仅在需要介入裁决时按需读取目标节点的诊断与 Diff。
-- **禁止**越过 `policy.max_depth` 或并发额度上限强行派生。
+  - 派发可继续拆解子任务的中间节点时，传入 `--role manager`（由 Runtime 注入 Manager 契约）；
+  - 派发单一执行或独立审查节点时，传入 `--role leaf`（由 Runtime 硬性禁止其再派生）。
+- **低 Token 监控**：严禁一次读取所有子节点全量终端日志；优先使用 `atree tree --json` 与 `atree report` 看结构化进度、实测 Token 账单和异常队列，仅在介入排障时按需查看目标节点 Diff。
+- **严守护栏**：不越过 `policy.max_depth` 与各模型并发上限；派发可写任务时在 prompt 中给出清晰接口签名，不要让子节点反复自跑大测试套件（交由 Merge Buffer 第 4 关统一验测）。
 
-## 3. 标准编排循环
+## 3. 标准编排与对话内闭环
 
-1. **拆解契约**：把任务拆成文件路径尽量不重叠的子任务，派发时显式指定：
-   - `--title`、`--goal`、`--prompt`
-   - `--allow <path>` / `--forbid <path>`（对应 `allowed_paths` / `forbidden_paths`，最小权限原则，可重复传参）
-   - `--verify-cmd "<cmd>"`（自动化验收命令，优先零 Token 自动过关）
-   - `--model codex|dsh|mock` 与 `--effort`（Codex 支持 `low|medium|high|xhigh|max`；DSH 仅支持 `low|high|max`）
-2. **派发**：调用 `atree spawn --parent <id> --node-id <id> --role manager|leaf --model ...` 创建隔离 Worktree 与受监管子进程。
-3. **监控与剪枝**：
-   - 收到 L1/L2 异常时，优先在当前子树或最小公共祖先（LCA）局部重规划：`atree prune --node <id> --action REPLAN`。
-   - 发现方向性错误或越界行为，立即止损：`atree prune --node <id> --action PAUSE|CANCEL|KILL`。
-   - 收到 L3/L4 异常且命中 `human_gate_levels` 时，停下等待用户在并行 GUI 人类闸门或对话中裁决。
-4. **逐级验收合并**：子节点完成后调用 `atree merge --child <child_id>` 合入父节点 Merge Buffer；无冲突且测试全绿则自动提交，仅在冲突或验收失败时介入。
-5. **最终交付**：仅在 `root` 的 Merge Buffer 全部验收通过并经用户确认后，向目标基线分支合并或提交 PR。
+1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex 支持 `low|medium|high|xhigh|max`；DSH / DSH-Pro 仅支持 `low|high|max`）。
+2. **派发与交接**：
+   - 派发：`atree spawn --repo . --parent <id> --node-id <id> --role manager|leaf --model <m> --effort <e> ...`；
+   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`atree handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`。
+3. **监控、异常与剪枝**：
+   - 局部纠偏/重规划：`atree prune --repo . --node <id> --action REPLAN`；
+   - 紧急止损/强杀进程树：`atree prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；
+   - 遇到 `L3/L4` 异常时停下，在当前对话中向用户说明证据并请求裁决。
+4. **逐级 4 关自动验收**：子节点干净退出后（Runtime 已自动提交改动），调用 `atree merge --repo . --child <child_id>` 合入父节点 Merge Buffer；仅在越界、冲突或 `verify_cmd` 失败时介入。
+5. **对话内汇报与人工确认合入 `main`**：
+   - 全部子节点收口后，运行 `atree report --repo .`，向用户直接呈现**变更总结、实测 Token 分模型账单与效率指标**，并询问用户是否确认合入基线分支；
+   - **仅在用户明确确认后**，执行 `atree finalize --repo .` 将已验收的 `root/buffer` 合入主分支。

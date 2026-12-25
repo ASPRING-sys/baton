@@ -12,6 +12,12 @@ import sys
 from pathlib import Path
 
 from agenttree import __version__
+from agenttree.config import (
+    detect_local_adapters,
+    ensure_global_config,
+    load_global_config,
+    save_global_config,
+)
 from agenttree.handshake import load_active_session
 from agenttree.models import (
     ControlAction,
@@ -22,12 +28,14 @@ from agenttree.models import (
     ModelKind,
     NodeContract,
     NodeRole,
+    NodeStatus,
     RequestedAction,
     RunPolicy,
     SeverityLevel,
     WriteMode,
 )
 from agenttree.supervisor.runner import TreeRuntime
+from agenttree.worktree import GitWorktreeManager
 
 
 def _check_cmd(cmd: list[str]) -> str:
@@ -60,15 +68,18 @@ def _resolve_run_id(repo: Path, explicit_run_id: str | None) -> str:
 def cmd_doctor(repo: Path) -> int:
     home = Path.home()
     skills_root = home / ".agents" / "skills"
-    codex_cmd = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
-    dsh_exe = Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe")
+    cfg, cfg_path = ensure_global_config()
+    adapter_info = detect_local_adapters(cfg)
 
     report = {
         "agenttree_version": __version__,
         "repo": str(repo.resolve()),
+        "is_git_repo": (repo.resolve() / ".git").exists(),
         "python": sys.version.split()[0],
         "git": _check_cmd(["git", "--version"]),
         "node": _check_cmd(["node", "--version"]) if shutil.which("node") else "not found",
+        "global_config_path": str(cfg_path),
+        "global_config": cfg.model_dump(mode="json"),
         "shared_skills_dir": {
             "path": str(skills_root),
             "exists": skills_root.is_dir(),
@@ -76,10 +87,10 @@ def cmd_doctor(repo: Path) -> int:
             if skills_root.is_dir()
             else [],
         },
-        "adapters_detected": {
-            "codex_cmd": str(codex_cmd) if codex_cmd.is_file() else "not found",
-            "dsh_exe": str(dsh_exe) if dsh_exe.is_file() else "not found",
-        },
+        "adapters_detected": adapter_info["detected"],
+        "available_models": adapter_info["available_models"],
+        "disabled_by_config": adapter_info["disabled_by_config"],
+        "recommended_routing": adapter_info["recommended_routing"],
         "active_session": None,
     }
     session = load_active_session(repo)
@@ -94,6 +105,47 @@ def cmd_doctor(repo: Path) -> int:
     return 0
 
 
+def cmd_config(args: argparse.Namespace) -> int:
+    cfg, cfg_path = ensure_global_config()
+    updates: dict[str, object] = {}
+
+    if args.enable_codex:
+        updates["codex_enabled"] = True
+    elif args.disable_codex:
+        updates["codex_enabled"] = False
+
+    if args.default_leaf:
+        updates["default_leaf_model"] = args.default_leaf
+    if args.default_leaf_effort:
+        updates["default_leaf_effort"] = EffortLevel(args.default_leaf_effort)
+    if args.heavy_model:
+        updates["heavy_task_model"] = args.heavy_model
+    if args.heavy_effort:
+        updates["heavy_task_effort"] = EffortLevel(args.heavy_effort)
+    if args.auto_init_git is not None:
+        updates["auto_init_git"] = args.auto_init_git
+
+    if updates:
+        cfg = cfg.model_copy(update=updates)
+        save_global_config(cfg, cfg_path)
+
+    adapter_info = detect_local_adapters(cfg)
+    print(
+        json.dumps(
+            {
+                "config_path": str(cfg_path),
+                "config": cfg.model_dump(mode="json"),
+                "available_models": adapter_info["available_models"],
+                "disabled_by_config": adapter_info["disabled_by_config"],
+                "recommended_routing": adapter_info["recommended_routing"],
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def cmd_session(repo: Path) -> int:
     session = load_active_session(repo)
     if session is None:
@@ -104,11 +156,17 @@ def cmd_session(repo: Path) -> int:
 
 
 def cmd_init_run(args: argparse.Namespace) -> int:
+    cfg = load_global_config()
+    auto_git = cfg.auto_init_git and not args.no_auto_git
+    if auto_git:
+        GitWorktreeManager.ensure_git_repo(args.repo)
+
     rt = TreeRuntime(args.repo)
-    policy = RunPolicy(
+    policy = cfg.to_run_policy(
         max_depth=args.max_depth,
         max_parallel_codex=args.max_parallel_codex,
         max_parallel_dsh=args.max_parallel_dsh,
+        max_parallel_dsh_pro=args.max_parallel_dsh_pro,
     )
     hs = rt.init_run(
         goal=args.goal,
@@ -279,6 +337,184 @@ def cmd_finalize(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fmt_pct(val: float | None) -> str:
+    return "N/A" if val is None else f"{val * 100:.1f}%"
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Render a compact Chat-First Markdown summary (tree, real tokens, diff stat, finalize status)."""
+    rt = TreeRuntime(args.repo)
+    run_id = _resolve_run_id(args.repo, args.run_id)
+    meta = rt.store.get_run_meta(run_id)
+    if meta is None:
+        raise SystemExit(f"Run {run_id!r} not found")
+
+    nodes = rt.store.list_nodes(run_id)
+    handoffs = rt.store.list_handoffs(run_id)
+    ho_by_node: dict[str, list[str]] = {}
+    for ho in handoffs:
+        ho_by_node.setdefault(ho.node_id, []).append(
+            f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
+        )
+    metrics = rt.get_run_metrics(run_id)
+
+    # Check unresolved escalations
+    with rt.store._read_conn() as conn:
+        esc_rows = conn.execute(
+            """
+            SELECT event_type, payload_json
+            FROM events
+            WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
+            ORDER BY seq ASC
+            """,
+            (run_id,),
+        ).fetchall()
+    resolved_eids: set[str] = set()
+    recorded_escs: list[dict[str, object]] = []
+    for row in esc_rows:
+        payload = json.loads(row["payload_json"])
+        if row["event_type"] == "ESCALATION_RESOLVED":
+            eid = payload.get("event_id")
+            if isinstance(eid, str):
+                resolved_eids.add(eid)
+        else:
+            recorded_escs.append(payload.get("escalation", {}))
+    pending_escs = [e for e in recorded_escs if e.get("event_id") not in resolved_eids]
+
+    # Collect diff stat of root/buffer ahead of base_branch
+    base_branch = str(meta["base_branch"])
+    root_node = nodes.get("root")
+    diff_stat = ""
+    commits_ahead = 0
+    if root_node and root_node.buffer_branch:
+        cnt_proc = subprocess.run(
+            ["git", "rev-list", "--count", f"{base_branch}..{root_node.buffer_branch}"],
+            cwd=str(rt.repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if cnt_proc.returncode == 0:
+            commits_ahead = int((cnt_proc.stdout or "0").strip() or "0")
+        stat_proc = subprocess.run(
+            ["git", "diff", "--stat", f"{base_branch}...{root_node.buffer_branch}", "--"],
+            cwd=str(rt.repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if stat_proc.returncode == 0:
+            diff_stat = (stat_proc.stdout or "").strip()
+
+    active_children = [
+        n.node_id
+        for n in nodes.values()
+        if n.node_id != "root"
+        and n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED, NodeStatus.FAILED)
+    ]
+    ready_to_finalize = (
+        commits_ahead > 0
+        and not active_children
+        and not pending_escs
+        and (root_node is None or root_node.status != NodeStatus.COMPLETED)
+    )
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "workflow_version": meta["workflow_version"],
+                    "base_branch": base_branch,
+                    "commits_ahead": commits_ahead,
+                    "ready_to_finalize": ready_to_finalize,
+                    "active_children": active_children,
+                    "pending_escalations": pending_escs,
+                    "diff_stat": diff_stat,
+                    "metrics": metrics.model_dump(mode="json"),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    lines: list[str] = [
+        f"## AgentTree Run Report · `{run_id}` ({meta['workflow_version']})",
+        f"- **Base Branch**: `{base_branch}` | **Commits Ahead in `root/buffer`**: `{commits_ahead}`",
+        f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
+        (
+            f"- **Token Efficiency**: Useful `{_fmt_pct(metrics.useful_token_ratio)}` | "
+            f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}` | "
+            f"First-Pass Merge `{_fmt_pct(metrics.first_pass_auto_merge_rate)}` | "
+            f"Est. Quota Saving `{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
+        ),
+        "",
+        "### Nodes",
+        "| Node | Role | Model | Status | Handoffs | Tokens |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for node in nodes.values():
+        eff = f":{node.effort.value}" if node.effort else ""
+        tok_s = metrics.by_node.get(node.node_id)
+        if tok_s is not None and tok_s.total_tokens > 0:
+            tag = "measured" if tok_s.is_measured else "est"
+            tok_cell = f"{tok_s.total_tokens:,} ({tag})"
+        else:
+            tok_cell = "0"
+        ho_cell = ", ".join(ho_by_node.get(node.node_id, [])) or "-"
+        lines.append(
+            f"| `{node.node_id}` | {node.role.value} | `{node.model.value}{eff}` | **{node.status.value}** | {ho_cell} | {tok_cell} |"
+        )
+
+    if metrics.by_model:
+        lines.append("")
+        lines.append("### Per-Model Spend")
+        for m_name, b in metrics.by_model.items():
+            lines.append(
+                f"- `{m_name}`: `{b.total_tokens:,}` tok ({b.token_share * 100:.1f}%) — "
+                f"in `{b.input_tokens:,}` / out `{b.output_tokens:,}` / wasted `{b.wasted_tokens:,}`"
+            )
+
+    if diff_stat:
+        lines.append("")
+        lines.append(f"### Diff Stat (`{base_branch}..root/buffer`)")
+        lines.append("```text")
+        lines.append(diff_stat)
+        lines.append("```")
+
+    if pending_escs:
+        lines.append("")
+        lines.append(f"### Pending Escalations ({len(pending_escs)})")
+        for esc in pending_escs:
+            lines.append(
+                f"- `{esc.get('event_id')}` [{esc.get('severity')}] from `{esc.get('source_node_id')}`: {esc.get('summary')}"
+            )
+
+    lines.append("")
+    if root_node is not None and root_node.status == NodeStatus.COMPLETED:
+        lines.append(f"**Finalize Status**: Already finalized onto `{base_branch}`.")
+    elif ready_to_finalize:
+        lines.append(
+            f"**Finalize Status**: Ready — ask user for confirmation, then run `atree finalize --run-id {run_id}`."
+        )
+    else:
+        reasons: list[str] = []
+        if active_children:
+            reasons.append(f"active children: {active_children}")
+        if pending_escs:
+            reasons.append(f"{len(pending_escs)} unresolved escalation(s)")
+        if commits_ahead == 0:
+            reasons.append("no merged commits ahead of base branch yet")
+        lines.append(f"**Finalize Status**: Not ready ({'; '.join(reasons)}).")
+
+    print("\n".join(lines))
+    return 0
+
+
 def cmd_metrics(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     if args.trend:
@@ -309,14 +545,24 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_doc = sub.add_parser("doctor", help="Check local Python/Git/Node/Codex/DSH/skills readiness")
+    p_doc = sub.add_parser("doctor", help="Check local Python/Git/Node/Codex/DSH/skills and global routing config")
     p_doc.add_argument("--repo", type=Path, default=Path.cwd())
+
+    p_cfg = sub.add_parser("config", help="View or update global ~/.agenttree/config.yaml routing and quota switches")
+    p_cfg.add_argument("--enable-codex", action="store_true", help="Enable Codex CLI in automatic routing")
+    p_cfg.add_argument("--disable-codex", action="store_true", help="Disable Codex CLI (protect exhausted quota)")
+    p_cfg.add_argument("--default-leaf", choices=["dsh", "dsh_pro", "codex", "mock"], default=None)
+    p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
+    p_cfg.add_argument("--heavy-model", choices=["dsh", "dsh_pro", "codex", "mock"], default=None)
+    p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
+    p_cfg.add_argument("--auto-init-git", dest="auto_init_git", action="store_true", default=None)
+    p_cfg.add_argument("--no-auto-init-git", dest="auto_init_git", action="store_false")
 
     p_sess = sub.add_parser("session", help="Inspect active workspace handshake session")
     p_sess.add_argument("--repo", type=Path, default=Path.cwd())
     p_sess.add_argument("--json", action="store_true", help="Output JSON (default format)")
 
-    p_init = sub.add_parser("init-run", help="Initialize a new AgentTree run and Root Merge Buffer")
+    p_init = sub.add_parser("init-run", help="Initialize a new AgentTree run and Root Merge Buffer (auto-inits Git on empty dirs)")
     p_init.add_argument("--repo", type=Path, default=Path.cwd())
     p_init.add_argument("--goal", required=True)
     p_init.add_argument(
@@ -325,10 +571,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["antigravity", "codex", "dsh", "dsh_pro", "human"],
     )
     p_init.add_argument("--run-id", default=None)
-    p_init.add_argument("--workflow-version", default="v0.1")
-    p_init.add_argument("--max-depth", type=int, default=3)
-    p_init.add_argument("--max-parallel-codex", type=int, default=2)
-    p_init.add_argument("--max-parallel-dsh", type=int, default=4)
+    p_init.add_argument("--workflow-version", default="v0.5-chat-first")
+    p_init.add_argument("--max-depth", type=int, default=None)
+    p_init.add_argument("--max-parallel-codex", type=int, default=None)
+    p_init.add_argument("--max-parallel-dsh", type=int, default=None)
+    p_init.add_argument("--max-parallel-dsh-pro", type=int, default=None)
+    p_init.add_argument("--no-auto-git", action="store_true", help="Fail instead of auto-initializing Git on an empty folder")
 
     p_spawn = sub.add_parser("spawn", help="Spawn a child node in an isolated Git Worktree")
     p_spawn.add_argument("--repo", type=Path, default=Path.cwd())
@@ -403,6 +651,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
 
+    p_rep = sub.add_parser("report", help="Render compact Chat-First Markdown summary (tree, tokens, diff, finalize status)")
+    p_rep.add_argument("--repo", type=Path, default=Path.cwd())
+    p_rep.add_argument("--run-id", default=None)
+    p_rep.add_argument("--json", action="store_true")
+
     p_metrics = sub.add_parser("metrics", help="Show passive zero-quota efficiency metrics or version trend")
     p_metrics.add_argument("--repo", type=Path, default=Path.cwd())
     p_metrics.add_argument("--run-id", default=None)
@@ -421,6 +674,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return cmd_doctor(args.repo)
+    if args.command == "config":
+        return cmd_config(args)
     if args.command == "session":
         return cmd_session(args.repo)
     if args.command == "init-run":
@@ -439,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_handoff(args)
     if args.command == "finalize":
         return cmd_finalize(args)
+    if args.command == "report":
+        return cmd_report(args)
     if args.command == "metrics":
         return cmd_metrics(args)
     if args.command == "serve":

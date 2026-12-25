@@ -1,0 +1,201 @@
+"""User-level global AgentTree configuration (`~/.agenttree/config.yaml`) and local CLI auto-discovery.
+
+Designed for Chat-First zero-friction workflows:
+- Configured once per machine (never copied or cloned into business repositories).
+- Automatically discovers locally installed Codex CLI and DeepSeek DSH NEXT binaries,
+  while strictly honoring user quota switches (`codex_enabled`, `dsh_enabled`, `dsh_pro_enabled`)
+  so Root Agents never silently burn exhausted or restricted quotas.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+from agenttree.models import EffortLevel, RunPolicy
+
+_CONFIG_HEADER = (
+    "# AgentTree Global User Configuration (~/.agenttree/config.yaml)\n"
+    "# Configured once per machine and automatically inherited by every repository.\n"
+    "# Toggle Codex anytime via: `atree config --enable-codex` / `--disable-codex`\n\n"
+)
+
+
+class GlobalConfig(BaseModel):
+    """Machine-level default routing, concurrency, and bootstrap preferences."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_leaf_model: Literal["dsh", "dsh_pro", "codex", "mock"] = "dsh"
+    default_leaf_effort: EffortLevel = EffortLevel.LOW
+    heavy_task_model: Literal["dsh", "dsh_pro", "codex", "mock"] = "dsh_pro"
+    heavy_task_effort: EffortLevel = EffortLevel.HIGH
+
+    # Quota switches (prevent silent quota burn on exhausted/expensive tiers)
+    codex_enabled: bool = False
+    dsh_enabled: bool = True
+    dsh_pro_enabled: bool = True
+
+    auto_handoff_codex_to_dsh_pro: bool = True
+    auto_init_git: bool = True
+
+    max_depth: int = Field(default=3, ge=1, le=8)
+    max_parallel_codex: int = Field(default=2, ge=0, le=16)
+    max_parallel_dsh: int = Field(default=4, ge=0, le=32)
+    max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
+    default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
+
+    def to_run_policy(
+        self,
+        *,
+        max_depth: int | None = None,
+        max_parallel_codex: int | None = None,
+        max_parallel_dsh: int | None = None,
+        max_parallel_dsh_pro: int | None = None,
+    ) -> RunPolicy:
+        return RunPolicy(
+            max_depth=self.max_depth if max_depth is None else max_depth,
+            max_parallel_codex=(
+                self.max_parallel_codex if max_parallel_codex is None else max_parallel_codex
+            ),
+            max_parallel_dsh=(
+                self.max_parallel_dsh if max_parallel_dsh is None else max_parallel_dsh
+            ),
+            max_parallel_dsh_pro=(
+                self.max_parallel_dsh_pro if max_parallel_dsh_pro is None else max_parallel_dsh_pro
+            ),
+            auto_handoff_codex_to_dsh_pro=self.auto_handoff_codex_to_dsh_pro,
+        )
+
+
+def get_global_config_path() -> Path:
+    override = os.environ.get("ATREE_CONFIG_PATH")
+    if override and override.strip():
+        return Path(override).expanduser().resolve()
+    return (Path.home() / ".agenttree" / "config.yaml").resolve()
+
+
+def load_global_config(path: Path | None = None) -> GlobalConfig:
+    cfg_path = path or get_global_config_path()
+    if not cfg_path.is_file():
+        return GlobalConfig()
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+    if raw is None:
+        return GlobalConfig()
+    if not isinstance(raw, dict):
+        raise ValueError(f"Global config {cfg_path} must be a YAML mapping")
+    return GlobalConfig.model_validate(raw)
+
+
+def save_global_config(cfg: GlobalConfig, path: Path | None = None) -> Path:
+    cfg_path = path or get_global_config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    body = yaml.safe_dump(
+        cfg.model_dump(mode="json"),
+        sort_keys=False,
+        allow_unicode=True,
+    )
+    content = _CONFIG_HEADER + body
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(cfg_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+        os.replace(tmp_name, cfg_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return cfg_path
+
+
+def ensure_global_config(path: Path | None = None) -> tuple[GlobalConfig, Path]:
+    cfg_path = path or get_global_config_path()
+    if cfg_path.is_file():
+        return load_global_config(cfg_path), cfg_path
+    cfg = GlobalConfig()
+    save_global_config(cfg, cfg_path)
+    return cfg, cfg_path
+
+
+def detect_local_adapters(
+    cfg: GlobalConfig,
+    *,
+    codex_cmd: Path | None = None,
+    dsh_exe: Path | None = None,
+    dsh_skills_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Detect locally installed agent CLIs and compute active routing respecting quota switches."""
+    resolved_codex = (
+        codex_cmd
+        if codex_cmd is not None
+        else Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
+    )
+    resolved_dsh = dsh_exe if dsh_exe is not None else Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe")
+    resolved_dsh_skills = (
+        dsh_skills_dir
+        if dsh_skills_dir is not None
+        else Path.home() / ".agents" / "skills" / "dsh-subagent"
+    )
+
+    codex_installed = resolved_codex.is_file()
+    dsh_installed = resolved_dsh.is_file()
+    dsh_profiles_ready = (resolved_dsh_skills / "account-low.yml").is_file()
+
+    available: list[str] = []
+    disabled_by_config: list[str] = []
+
+    if codex_installed:
+        if cfg.codex_enabled:
+            available.append("codex")
+        else:
+            disabled_by_config.append("codex")
+
+    if dsh_installed and dsh_profiles_ready:
+        if cfg.dsh_enabled:
+            available.append("dsh")
+        else:
+            disabled_by_config.append("dsh")
+
+    if dsh_installed:
+        if cfg.dsh_pro_enabled:
+            available.append("dsh_pro")
+        else:
+            disabled_by_config.append("dsh_pro")
+
+    available.append("mock")
+
+    def _pick(preferred: str, fallbacks: tuple[str, ...]) -> str:
+        if preferred in available:
+            return preferred
+        for fb in fallbacks:
+            if fb in available:
+                return fb
+        return "mock"
+
+    leaf_model = _pick(cfg.default_leaf_model, ("dsh", "dsh_pro", "codex", "mock"))
+    heavy_model = _pick(cfg.heavy_task_model, ("dsh_pro", "codex", "dsh", "mock"))
+    audit_model = _pick("dsh", ("dsh_pro", "codex", "mock"))
+    fallback_model = _pick("dsh_pro", ("dsh", "mock"))
+
+    return {
+        "detected": {
+            "codex_cmd": str(resolved_codex) if codex_installed else "not found",
+            "dsh_exe": str(resolved_dsh) if dsh_installed else "not found",
+            "dsh_flash_profiles": str(resolved_dsh_skills) if dsh_profiles_ready else "not found",
+        },
+        "available_models": available,
+        "disabled_by_config": disabled_by_config,
+        "recommended_routing": {
+            "leaf": {"model": leaf_model, "effort": cfg.default_leaf_effort.value},
+            "heavy": {"model": heavy_model, "effort": cfg.heavy_task_effort.value},
+            "audit": {"model": audit_model, "effort": EffortLevel.LOW.value},
+            "quota_fallback": {"model": fallback_model, "effort": EffortLevel.HIGH.value},
+        },
+    }

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from agenttree.handshake import ensure_git_exclude
 from agenttree.models import (
@@ -45,6 +46,110 @@ class WorktreeStats:
 
 class GitWorktreeManager:
     """Deterministic Git Worktree and Merge Buffer engine for a target repository."""
+
+    @staticmethod
+    def ensure_git_repo(
+        repo_root: str | Path,
+        *,
+        default_branch: str = "main",
+    ) -> dict[str, Any]:
+        """Ensure `repo_root` is an initialized Git repository with at least one HEAD commit.
+
+        Allows Chat-First `atree init-run` to start immediately inside a brand-new empty folder.
+        """
+        root = Path(repo_root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        initialized_git = False
+        created_initial_commit = False
+
+        if not (root / ".git").exists():
+            init_proc = subprocess.run(
+                ["git", "init", "-b", default_branch],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+                check=False,
+            )
+            if init_proc.returncode != 0:
+                raise GitWorktreeError(
+                    f"git init failed in {root}: {(init_proc.stderr or init_proc.stdout).strip()}"
+                )
+            initialized_git = True
+
+        head_check = subprocess.run(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        if head_check.returncode != 0:
+            msg = "chore: initial commit (AgentTree bootstrap)"
+            commit_proc = subprocess.run(
+                ["git", "commit", "--allow-empty", "-m", msg],
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+            if commit_proc.returncode != 0:
+                commit_proc = subprocess.run(
+                    [
+                        "git",
+                        "-c",
+                        "user.name=AgentTree",
+                        "-c",
+                        "user.email=agenttree@local",
+                        "commit",
+                        "--allow-empty",
+                        "-m",
+                        msg,
+                    ],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=20,
+                    check=False,
+                )
+            if commit_proc.returncode != 0:
+                raise GitWorktreeError(
+                    f"Failed to create initial commit in {root}: "
+                    f"{(commit_proc.stderr or commit_proc.stdout).strip()}"
+                )
+            created_initial_commit = True
+
+        branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=True,
+        ).stdout.strip()
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=True,
+        ).stdout.strip()
+        return {
+            "repo_root": str(root),
+            "initialized_git": initialized_git,
+            "created_initial_commit": created_initial_commit,
+            "branch": branch,
+            "head": head,
+        }
 
     def __init__(
         self,
