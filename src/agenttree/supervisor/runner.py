@@ -110,7 +110,8 @@ def _compose_effective_prompt(node: AgentNode, raw_prompt: str) -> str:
     )
     write_rule = (
         "Edit/create files directly in your current working directory (isolated Git Worktree). "
-        "Do NOT touch `.git` or run `git commit`; AgentTree Runtime auto-commits clean work on exit 0."
+        "Do NOT touch `.git` or run `git commit`, and do NOT loop running verify_cmd/pytest repeatedly; "
+        "AgentTree Runtime auto-commits clean work on exit 0 and runs verify_cmd in Merge Buffer Gate 4."
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE
         else "This is a READ-ONLY task: do NOT modify any files."
     )
@@ -1037,7 +1038,7 @@ class TreeRuntime:
                 summary_lines.append(f"WIP Diff Stat:\n{diff_stat}")
             if note.strip():
                 summary_lines.append(f"Note: {note.strip()}")
-            context_summary = "\n".join(summary_lines)[:3800]
+            context_summary = "\n".join(summary_lines)[:8000]
 
             record = HandoffRecord(
                 handoff_id=f"ho-{secrets.token_hex(5)}",
