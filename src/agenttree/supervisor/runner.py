@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 import subprocess
 import threading
@@ -647,6 +648,20 @@ class TreeRuntime:
             elif node.contract.write_mode == WriteMode.WORKTREE_WRITE and node.status == NodeStatus.RUNNING:
                 # Auto-commit any clean uncommitted edits inside the child's isolated Worktree
                 self._auto_commit_worktree_if_dirty(node)
+                with self.store._write_tx() as conn:
+                    self.store._append_event(
+                        conn,
+                        run_id=run_id,
+                        node_id=node_id,
+                        event_type="NODE_EXEC_COMPLETED",
+                        payload={
+                            "prompt_bytes": p_bytes,
+                            "output_bytes": out_bytes,
+                            "duration_ms": duration_ms,
+                            "measured_input_tokens": measured_in,
+                            "measured_output_tokens": measured_out,
+                        },
+                    )
 
         return ExecutionResult(
             node_id=node_id,
@@ -703,6 +718,31 @@ class TreeRuntime:
         updated = self.store.get_node(run_id, node_id) or child
         return updated, exec_res
 
+    def _load_persisted_exec_stats(
+        self, run_id: str, node_id: str
+    ) -> tuple[int, int, int, int | None, int | None]:
+        with self.store._read_conn() as conn:
+            row = conn.execute(
+                """
+                SELECT payload_json
+                FROM events
+                WHERE run_id = ? AND node_id = ? AND event_type = 'NODE_EXEC_COMPLETED'
+                ORDER BY seq DESC
+                LIMIT 1
+                """,
+                (run_id, node_id),
+            ).fetchone()
+        if row is None:
+            return (0, 0, 0, None, None)
+        p = json.loads(row["payload_json"])
+        return (
+            int(p.get("prompt_bytes", 0)),
+            int(p.get("output_bytes", 0)),
+            int(p.get("duration_ms", 0)),
+            p.get("measured_input_tokens"),
+            p.get("measured_output_tokens"),
+        )
+
     def merge_child(
         self,
         *,
@@ -728,9 +768,10 @@ class TreeRuntime:
         run_lock = self._get_run_lock(run_id)
 
         with self._lock:
-            cached_p, cached_o, cached_d, cached_min, cached_mout = self._last_exec_stats.get(
-                (run_id, child_node_id), (0, 0, 0, None, None)
-            )
+            stats = self._last_exec_stats.get((run_id, child_node_id))
+        if stats is None:
+            stats = self._load_persisted_exec_stats(run_id, child_node_id)
+        cached_p, cached_o, cached_d, cached_min, cached_mout = stats
         p_bytes = cached_p if prompt_bytes is None else prompt_bytes
         o_bytes = cached_o if output_bytes is None else output_bytes
         d_ms = cached_d if duration_ms is None else duration_ms
