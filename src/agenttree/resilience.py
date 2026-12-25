@@ -40,16 +40,21 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.CODEX, EffortLevel.HIGH): 1,
     (ModelKind.CODEX, EffortLevel.XHIGH): 1,
     (ModelKind.CODEX, EffortLevel.MAX): 1,
+    (ModelKind.CLAUDE, EffortLevel.HIGH): 1,
+    (ModelKind.CLAUDE, EffortLevel.XHIGH): 1,
+    (ModelKind.CLAUDE, EffortLevel.MAX): 1,
     (ModelKind.DSH_PRO, EffortLevel.HIGH): 1,
     (ModelKind.DSH_PRO, EffortLevel.MAX): 1,
     # Tier 2 (Standard)
     (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
+    (ModelKind.CLAUDE, EffortLevel.MEDIUM): 2,
     (ModelKind.DSH_PRO, EffortLevel.LOW): 2,
     (ModelKind.DSH, EffortLevel.HIGH): 2,
     (ModelKind.DSH, EffortLevel.MAX): 2,
     # Tier 3 (Fast)
     (ModelKind.DSH, EffortLevel.LOW): 3,
     (ModelKind.CODEX, EffortLevel.LOW): 3,
+    (ModelKind.CLAUDE, EffortLevel.LOW): 3,
 }
 
 FallbackStrategy = Literal[
@@ -59,12 +64,13 @@ FallbackStrategy = Literal[
     "EXHAUSTED_NO_CANDIDATE",
 ]
 
-_ELIGIBLE_MODELS = (ModelKind.CODEX, ModelKind.DSH_PRO, ModelKind.DSH)
+_ELIGIBLE_MODELS = (ModelKind.CODEX, ModelKind.CLAUDE, ModelKind.DSH_PRO, ModelKind.DSH)
 
 _MODEL_PREF: dict[ModelKind, int] = {
     ModelKind.DSH_PRO: 0,
-    ModelKind.CODEX: 1,
-    ModelKind.DSH: 2,
+    ModelKind.CLAUDE: 1,
+    ModelKind.CODEX: 2,
+    ModelKind.DSH: 3,
 }
 
 _EFFORT_STRENGTH: dict[EffortLevel, int] = {

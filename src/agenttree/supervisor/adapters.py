@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -59,6 +60,74 @@ def is_codex_quota_exhausted(exit_code: int, stdout: str, stderr: str) -> bool:
 
 class AdapterConfigError(RuntimeError):
     """Raised when an adapter's local binary, effort profile, or permissions are invalid."""
+
+
+def _resolve_codex_cmd(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    env_cmd = os.environ.get("ATREE_CODEX_CMD")
+    if env_cmd and env_cmd.strip():
+        return Path(env_cmd)
+    for name in ("codex", "codex.cmd"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    return Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
+
+
+def _resolve_claude_cmd(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    env_cmd = os.environ.get("ATREE_CLAUDE_CMD")
+    if env_cmd and env_cmd.strip():
+        return Path(env_cmd)
+    for name in ("claude", "claude.cmd"):
+        found = shutil.which(name)
+        if found:
+            return Path(found)
+    return Path("claude")
+
+
+def _resolve_dsh_paths(
+    dsh_exe: Path | None, dsh_cli_js: Path | None
+) -> tuple[Path, Path]:
+    exe = dsh_exe
+    if exe is None:
+        env_exe = os.environ.get("ATREE_DSH_EXE")
+        if env_exe and env_exe.strip():
+            exe = Path(env_exe)
+    if exe is None:
+        found = shutil.which("dsh")
+        if found:
+            exe = Path(found)
+    if exe is None:
+        candidates: list[Path] = []
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        if localappdata:
+            candidates.append(
+                Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
+            )
+        candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
+        existing = next((p for p in candidates if p.is_file()), None)
+        exe = existing if existing is not None else candidates[-1]
+
+    cli_js = dsh_cli_js
+    if cli_js is None:
+        env_cli = os.environ.get("ATREE_DSH_CLI_JS")
+        if env_cli and env_cli.strip():
+            cli_js = Path(env_cli)
+    if cli_js is None:
+        cli_js = (
+            exe.parent
+            / "resources"
+            / "app.asar"
+            / "node_modules"
+            / "@deepseek-ai"
+            / "dsh"
+            / "lib"
+            / "bin.js"
+        )
+    return exe, cli_js
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,11 +185,7 @@ class CodexAdapter:
     name = "codex"
 
     def __init__(self, codex_cmd: Path | None = None) -> None:
-        if codex_cmd is not None:
-            self.codex_cmd = codex_cmd
-        else:
-            appdata = os.environ.get("APPDATA", "")
-            self.codex_cmd = Path(appdata) / "npm" / "codex.cmd"
+        self.codex_cmd = _resolve_codex_cmd(codex_cmd)
 
     def prepare(
         self,
@@ -175,10 +240,7 @@ class DshAdapter:
         dsh_cli_js: Path | None = None,
         skills_dir: Path | None = None,
     ) -> None:
-        self.dsh_exe = dsh_exe or Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe")
-        self.dsh_cli_js = dsh_cli_js or Path(
-            r"D:\DSH\DSH NEXT\resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js"
-        )
+        self.dsh_exe, self.dsh_cli_js = _resolve_dsh_paths(dsh_exe, dsh_cli_js)
         self.skills_dir = skills_dir or (Path.home() / ".agents" / "skills" / "dsh-subagent")
 
     def resolve_patch_file(self, effort: EffortLevel) -> Path:
@@ -349,9 +411,61 @@ class DshProAdapter(DshAdapter):
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
 
 
-def get_adapter(model: ModelKind) -> MockAdapter | CodexAdapter | DshAdapter | DshProAdapter:
+class ClaudeCodeAdapter:
+    """Claude Code CLI adapter using headless `-p --output-format json` invocation."""
+
+    name = "claude"
+
+    def __init__(self, claude_cmd: Path | None = None) -> None:
+        self.claude_cmd = _resolve_claude_cmd(claude_cmd)
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not (
+            self.claude_cmd.is_file() or shutil.which(str(self.claude_cmd))
+        ):
+            raise AdapterConfigError(f"Claude Code CLI not found at {self.claude_cmd}")
+
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        # Avoid nested-session refusal when AgentTree itself runs inside Claude Code.
+        for existing_key in list(env.keys()):
+            if existing_key.upper() == "CLAUDECODE":
+                env.pop(existing_key, None)
+
+        perm_mode = (
+            "acceptEdits"
+            if node.contract.write_mode == WriteMode.WORKTREE_WRITE
+            else "plan"
+        )
+        cmd = [
+            str(self.claude_cmd),
+            "-p",
+            "--output-format",
+            "json",
+            "--permission-mode",
+            perm_mode,
+        ]
+        if node.role == NodeRole.MANAGER and env.get("ATREE_REPO_ROOT"):
+            cmd += ["--add-dir", env["ATREE_REPO_ROOT"]]
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
+def get_adapter(
+    model: ModelKind,
+) -> MockAdapter | CodexAdapter | ClaudeCodeAdapter | DshAdapter | DshProAdapter:
     if model == ModelKind.MOCK:
         return MockAdapter()
+    if model == ModelKind.CLAUDE:
+        return ClaudeCodeAdapter()
     if model == ModelKind.CODEX:
         return CodexAdapter()
     if model == ModelKind.DSH:
