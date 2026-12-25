@@ -121,12 +121,17 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
         assert msg["type"] == "snapshot"
         assert msg["tree"]["run_id"] == run_id
 
-    # 7. Zero-token demo mock-tree + Human Gate resolution works end-to-end
+    # 7. Zero-token demo mock-tree + Human Gate resolution + per-model/node ledger + cleanup
     demo = client.post("/api/demo/mock-tree")
     assert demo.status_code == 200
     demo_tree = demo.json()
     assert len(demo_tree["nodes"]) == 7
     assert len(demo_tree["pending_escalations"]) == 1
+    assert "antigravity" in demo_tree["metrics"]["by_model"]
+    assert "mock" in demo_tree["metrics"]["by_model"]
+    demo_nodes = {n["node_id"]: n for n in demo_tree["nodes"]}
+    assert demo_nodes["root"]["token_usage"]["total_tokens"] > 0
+    assert demo_nodes["n-ui-audit"]["token_usage"]["wasted_tokens"] > 0
 
     eid = demo_tree["pending_escalations"][0]["event_id"]
     resolved = client.post(
@@ -135,6 +140,12 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
     )
     assert resolved.status_code == 200
     assert resolved.json()["pending_escalations"] == []
+
+    # Cleanup removes temporary worktrees/branches while preserving metrics history
+    cleanup_res = client.post(f"/api/runs/{demo_tree['run_id']}/cleanup")
+    assert cleanup_res.status_code == 200
+    assert len(cleanup_res.json()["cleaned_nodes"]) == 7
+    assert cleanup_res.json()["tree"]["metrics"]["total_tokens"] > 0
 
     # 8. Invalid IDs rejected cleanly with HTTP 400
     assert client.get("/api/runs/bad-id/tree").status_code == 400

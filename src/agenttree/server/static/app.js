@@ -8,15 +8,27 @@ const state = {
   events: [],
   ws: null,
   panX: 60,
-  panY: 88,
+  panY: 80,
   zoom: 1.0,
   pruneTargetNodeId: null,
 };
 
-const CARD_W = 268;
-const CARD_H = 136;
-const H_GAP = 42;
-const V_GAP = 86;
+const CARD_W = 256;
+const CARD_H = 122;
+const H_GAP = 40;
+const V_GAP = 84;
+
+const STATUS_ZH = {
+  PENDING: "等待中",
+  RUNNING: "执行中",
+  WAITING_CHILDREN: "等待子任务",
+  PAUSED: "已暂停",
+  ESCALATED: "已上报异常",
+  MERGING: "合并验收中",
+  COMPLETED: "已完成",
+  FAILED: "失败",
+  CANCELLED: "已剪枝",
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -26,6 +38,18 @@ function escapeHtml(str) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function fmtTok(n) {
+  const num = Number(n || 0);
+  if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+  if (num >= 1_000) return `${(num / 1_000).toFixed(1)}k`;
+  return String(num);
+}
+
+function fmtPct(v) {
+  if (v === null || v === undefined) return "N/A";
+  return `${(v * 100).toFixed(1)}%`;
 }
 
 function toast(msg, isError = false) {
@@ -90,6 +114,37 @@ function computeTreeLayout(nodes) {
   return positions;
 }
 
+function fitTreeToViewport() {
+  if (!state.tree || !state.tree.nodes.length) {
+    state.panX = 60;
+    state.panY = 80;
+    state.zoom = 1.0;
+    applyTransform();
+    return;
+  }
+  const positions = computeTreeLayout(state.tree.nodes);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of positions.values()) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + CARD_W);
+    maxY = Math.max(maxY, p.y + CARD_H);
+  }
+  const vp = $("canvas-viewport").getBoundingClientRect();
+  const padX = 48;
+  const padTop = 68;
+  const padBottom = $("metrics-drawer").hidden ? 48 : 225;
+  const availW = Math.max(200, vp.width - padX * 2);
+  const availH = Math.max(160, vp.height - padTop - padBottom);
+  const treeW = Math.max(CARD_W, maxX - minX);
+  const treeH = Math.max(CARD_H, maxY - minY);
+  const scale = Math.max(0.45, Math.min(1.02, Math.min(availW / treeW, availH / treeH)));
+  state.zoom = scale;
+  state.panX = padX + (availW - treeW * scale) / 2 - minX * scale;
+  state.panY = padTop - minY * scale;
+  applyTransform();
+}
+
 function edgeHealthClass(child) {
   if (child.status === "CANCELLED") return "edge-cancelled";
   if (child.has_pending_escalation || child.status === "ESCALATED" || child.status === "FAILED") {
@@ -102,10 +157,58 @@ function edgeHealthClass(child) {
   return "edge-running";
 }
 
+function renderSummaryBar() {
+  const m = state.tree?.metrics;
+  if (!m) {
+    $("sum-total-tokens").textContent = "0 tok";
+    $("sum-waste-badge").innerHTML = "";
+    $("model-ledger").innerHTML = `<span class="muted-inline">暂无消耗</span>`;
+    $("eff-pills").innerHTML = `
+      <span class="eff-pill">有效率 <strong>—</strong></span>
+      <span class="eff-pill">隔离率 <strong>—</strong></span>
+      <span class="eff-pill">估算省额 <strong>—</strong></span>`;
+    return;
+  }
+
+  $("sum-total-tokens").textContent = `${fmtTok(m.total_tokens)} tok`;
+  $("sum-waste-badge").innerHTML =
+    m.wasted_tokens > 0
+      ? `<span class="waste-tag">浪费 ${fmtTok(m.wasted_tokens)}</span>`
+      : `<span class="muted-inline">实测覆盖 ${fmtPct(m.measured_token_coverage)}</span>`;
+
+  const byModel = m.by_model || {};
+  const entries = Object.values(byModel);
+  if (!entries.length) {
+    $("model-ledger").innerHTML = `<span class="muted-inline">暂无消耗</span>`;
+  } else {
+    $("model-ledger").innerHTML = entries
+      .map(
+        (b) => `
+        <span class="model-spend-pill ms-${escapeHtml(b.model)}"
+              title="输入 ${b.input_tokens} / 输出 ${b.output_tokens} / 有效 ${b.useful_tokens} / 浪费 ${b.wasted_tokens} / 加权额度成本 ${b.weighted_quota_cost}">
+          <strong>${escapeHtml(b.model)}</strong>
+          <span>${fmtTok(b.total_tokens)}</span>
+          <span class="ms-share">(${Math.round(b.token_share * 100)}%)</span>
+        </span>`
+      )
+      .join("");
+  }
+
+  const usefulWarn = m.useful_token_ratio !== null && m.useful_token_ratio < 0.7 ? "eff-warn" : "";
+  const isoWarn = m.context_isolation_ratio !== null && m.context_isolation_ratio < 0.5 ? "eff-warn" : "";
+  $("eff-pills").innerHTML = `
+    <span class="eff-pill ${usefulWarn}" title="被验收有效 Token / 总 Token">有效率 <strong>${fmtPct(m.useful_token_ratio)}</strong></span>
+    <span class="eff-pill ${isoWarn}" title="1 - 非 Root 平均读取字节 / 仓库总代码字节">隔离率 <strong>${fmtPct(m.context_isolation_ratio)}</strong></span>
+    <span class="eff-pill" title="对比全量 Codex 高档串行的反事实估算省额比例">估算省额 <strong>${fmtPct(m.estimated_quota_saving_ratio)}</strong></span>
+  `;
+}
+
 function renderTree() {
   const nodesLayer = $("nodes-layer");
   const svg = $("edges-svg");
   const emptyState = $("empty-state");
+
+  renderSummaryBar();
 
   if (!state.tree || !state.tree.nodes.length) {
     nodesLayer.innerHTML = "";
@@ -118,7 +221,6 @@ function renderTree() {
   const nodes = state.tree.nodes;
   const positions = computeTreeLayout(nodes);
 
-  // Compute SVG bounds
   let maxX = 800;
   let maxY = 500;
   for (const pos of positions.values()) {
@@ -135,7 +237,6 @@ function renderTree() {
     const pos = positions.get(node.node_id);
     if (!pos) continue;
 
-    // Edge from parent to this node
     if (node.parent_id && positions.has(node.parent_id)) {
       const pPos = positions.get(node.parent_id);
       const x1 = pPos.x + CARD_W / 2;
@@ -153,45 +254,38 @@ function renderTree() {
       }
     }
 
-    const st = node.worktree_stats;
-    const diffBadge = st
-      ? `<span class="diff-chip"><span class="diff-add">+${st.insertions}</span> <span class="diff-del">-${st.deletions}</span> · ${st.files_changed}f${st.is_dirty ? " *" : ""}</span>`
-      : `<span class="diff-chip">no diff</span>`;
-
-    const overlapBanner =
-      node.sibling_overlaps && node.sibling_overlaps.length
-        ? `<div class="warn-banner">⚠ 路径重叠预警: ${escapeHtml(node.sibling_overlaps.join(", "))}</div>`
+    const modelBadge = `${escapeHtml(node.model)}${node.effort ? `:${escapeHtml(node.effort)}` : ""}`;
+    const statusLabel = STATUS_ZH[node.status] || node.status;
+    const tok = node.token_usage || { total_tokens: 0, wasted_tokens: 0, is_measured: false };
+    const tokTag = tok.total_tokens > 0 ? (tok.is_measured ? "实" : "估") : "";
+    const wasteHtml =
+      tok.wasted_tokens > 0
+        ? `<span class="node-tok-waste">浪费 ${fmtTok(tok.wasted_tokens)}</span>`
         : "";
 
-    const escBanner = node.has_pending_escalation
-      ? `<div class="warn-banner" style="background:rgba(244,63,94,0.18);border-color:rgba(244,63,94,0.5);color:#fecdd3;">🚨 待审批异常 (Human Gate)</div>`
-      : "";
-
-    const modelBadge = `${escapeHtml(node.model)}${node.effort ? `:${escapeHtml(node.effort)}` : ""}`;
-    const branchText = node.work_branch || node.buffer_branch || "main";
-    const shortBranch = branchText.split("/").slice(-2).join("/");
+    let alertHtml = "";
+    if (node.has_pending_escalation) {
+      alertHtml = `<div class="warn-banner warn-danger">🚨 待审批异常（点击右侧人类闸门）</div>`;
+    } else if (node.sibling_overlaps && node.sibling_overlaps.length) {
+      alertHtml = `<div class="warn-banner">⚠ 路径重叠: ${escapeHtml(node.sibling_overlaps.join(", "))}</div>`;
+    }
 
     cardsHtml += `
       <div class="node-card st-${escapeHtml(node.status)} ${state.selectedNodeId === node.node_id ? "selected" : ""}"
            data-node-id="${escapeHtml(node.node_id)}"
            style="left:${pos.x}px;top:${pos.y}px">
         <div class="node-top">
+          <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
           <span class="node-id">${escapeHtml(node.node_id)}</span>
-          <div style="display:flex;gap:4px;">
-            <span class="pill pill-role">${escapeHtml(node.role.toUpperCase())}</span>
-            <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
-          </div>
         </div>
-        <div class="node-title" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
-        ${escBanner}
-        ${overlapBanner}
-        <div class="node-meta">
-          <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(node.status)}</span>
-          ${diffBadge}
-        </div>
-        <div class="node-footer">
-          <span title="${escapeHtml(branchText)}">⎇ ${escapeHtml(shortBranch)}</span>
-          <span>${node.dirty_worktree ? "DIRTY" : node.base_commit || ""}</span>
+        <div class="node-task" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
+        ${alertHtml}
+        <div class="node-bottom">
+          <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
+          <span class="node-tok" title="输入 ${tok.input_tokens || 0} / 输出 ${tok.output_tokens || 0} (${tok.is_measured ? "实测" : "字节估算"})">
+            <strong>${fmtTok(tok.total_tokens)}</strong> tok${tokTag ? `·${tokTag}` : ""}
+            ${wasteHtml}
+          </span>
         </div>
       </div>
     `;
@@ -200,7 +294,6 @@ function renderTree() {
   svg.innerHTML = svgHtml;
   nodesLayer.innerHTML = cardsHtml;
 
-  // Bind card selection
   nodesLayer.querySelectorAll(".node-card").forEach((el) => {
     el.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -208,7 +301,6 @@ function renderTree() {
     });
   });
 
-  // Bind scissors popover
   nodesLayer.querySelectorAll(".edge-scissors").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -268,8 +360,8 @@ function renderInspectorDiff(detail) {
   const panel = $("tab-diff");
   panel.innerHTML = `
     <div class="section-block">
-      <div class="section-label">节点 Worktree · ${escapeHtml(detail.node_id)}</div>
-      <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);word-break:break-all;">
+      <div class="section-label">Worktree 详情 · ${escapeHtml(detail.node_id)}</div>
+      <div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);word-break:break-all;display:flex;flex-direction:column;gap:3px;">
         <div>Branch: <strong>${escapeHtml(detail.work_branch || detail.buffer_branch || "-")}</strong></div>
         <div>Path: ${escapeHtml(detail.worktree_path || "-")}</div>
       </div>
@@ -292,10 +384,25 @@ function renderInspectorDiff(detail) {
 function renderInspectorContract(detail) {
   const panel = $("tab-contract");
   const c = detail.contract;
+  const nodeObj = state.tree?.nodes?.find((n) => n.node_id === detail.node_id);
+  const tok = nodeObj?.token_usage || { input_tokens: 0, output_tokens: 0, total_tokens: 0, wasted_tokens: 0, attempts: 0, rework_attempts: 0 };
   const canMerge = detail.node_id !== "root" && detail.status === "RUNNING";
+
   panel.innerHTML = `
     <div class="section-block">
-      <div class="section-label">契约目标 · ${escapeHtml(detail.node_id)}</div>
+      <div class="section-label">节点 Token 花费 · ${escapeHtml(detail.node_id)}</div>
+      <div style="font-family:var(--font-mono);font-size:11px;display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+        <div>总计: <strong>${tok.total_tokens}</strong> tok</div>
+        <div>模式: <strong>${tok.is_measured ? "实测" : "估算"}</strong></div>
+        <div>输入: ${tok.input_tokens} tok</div>
+        <div>输出: ${tok.output_tokens} tok</div>
+        <div>有效: <span style="color:var(--emerald)">${tok.useful_tokens || 0}</span></div>
+        <div>浪费: <span style="color:var(--rose)">${tok.wasted_tokens || 0}</span> (${tok.rework_attempts || 0} 次返工)</div>
+      </div>
+    </div>
+
+    <div class="section-block">
+      <div class="section-label">任务契约</div>
       <div style="font-weight:600;margin-bottom:4px;">${escapeHtml(c.title)}</div>
       <div style="color:var(--text-muted);line-height:1.5;margin-bottom:8px;">${escapeHtml(c.goal)}</div>
       <div style="font-family:var(--font-mono);font-size:11px;display:flex;flex-direction:column;gap:4px;">
@@ -421,28 +528,27 @@ function renderEventsPanel() {
 async function renderMetricsPanel() {
   const m = state.tree?.metrics;
   if (!m) return;
-  const pct = (v) => (v === null || v === undefined ? "N/A" : `${(v * 100).toFixed(1)}%`);
 
   $("kpi-grid").innerHTML = `
     <div class="kpi-card">
       <div class="kpi-label">有效 Token 占比</div>
-      <div class="kpi-val">${pct(m.useful_token_ratio)}</div>
-      <div class="kpi-sub">总计 ${m.total_tokens} tok (实测覆盖 ${pct(m.measured_token_coverage)})</div>
+      <div class="kpi-val">${fmtPct(m.useful_token_ratio)}</div>
+      <div class="kpi-sub">总 ${m.total_tokens} · 浪费 ${m.wasted_tokens} tok</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">上下文隔离率</div>
-      <div class="kpi-val">${pct(m.context_isolation_ratio)}</div>
+      <div class="kpi-val">${fmtPct(m.context_isolation_ratio)}</div>
       <div class="kpi-sub">相对仓库 ${m.repo_code_bytes} B</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">一次自动合并率</div>
-      <div class="kpi-val">${pct(m.first_pass_auto_merge_rate)}</div>
-      <div class="kpi-sub">通过 ${m.accepted_attempts} / 返工 ${m.rework_attempts}</div>
+      <div class="kpi-val">${fmtPct(m.first_pass_auto_merge_rate)}</div>
+      <div class="kpi-sub">验收 ${m.accepted_attempts} / 返工 ${m.rework_attempts}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">DSH 低成本卸载率</div>
-      <div class="kpi-val">${pct(m.dsh_offload_ratio)}</div>
-      <div class="kpi-sub">高阶额度省流杠杆</div>
+      <div class="kpi-val">${fmtPct(m.dsh_offload_ratio)}</div>
+      <div class="kpi-sub">实测覆盖 ${fmtPct(m.measured_token_coverage)}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">加权等价额度成本</div>
@@ -451,7 +557,7 @@ async function renderMetricsPanel() {
     </div>
     <div class="kpi-card">
       <div class="kpi-label">反事实估算省额</div>
-      <div class="kpi-val">${pct(m.estimated_quota_saving_ratio)}</div>
+      <div class="kpi-val">${fmtPct(m.estimated_quota_saving_ratio)}</div>
       <div class="kpi-sub">零额外 API 调用估算</div>
     </div>
   `;
@@ -467,7 +573,7 @@ async function renderMetricsPanel() {
             <div class="trend-row">
               <span style="width:92px;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(row.workflow_version)}</span>
               <div class="trend-bar-bg"><div class="trend-bar-fill" style="width:${width}%"></div></div>
-              <span>${row.runs} runs · iso ${iso !== null ? Math.round(iso * 100) + "%" : "N/A"}</span>
+              <span>${row.runs} runs · iso ${row.avg_context_isolation_ratio !== null ? Math.round(iso * 100) + "%" : "N/A"}</span>
             </div>`;
           })
           .join("")
@@ -534,6 +640,7 @@ async function loadRun(runId) {
   state.tree = tree;
   state.events = events;
   renderTree();
+  fitTreeToViewport();
   renderEventsPanel();
   connectWebSocket(runId);
 }
@@ -575,7 +682,6 @@ async function refreshStatus(preferRunId = null) {
 }
 
 function initInteractions() {
-  // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -585,12 +691,10 @@ function initInteractions() {
     });
   });
 
-  // Run selector
   $("run-selector").addEventListener("change", (e) => {
     if (e.target.value) loadRun(e.target.value);
   });
 
-  // Copy handshake hint
   $("handshake-pill").addEventListener("click", () => {
     if (!state.activeSession) {
       $("modal-new-run").hidden = false;
@@ -601,7 +705,6 @@ function initInteractions() {
     toast("已复制总负责人握手提示词到剪贴板");
   });
 
-  // New Run modal
   $("btn-new-run").addEventListener("click", () => ($("modal-new-run").hidden = false));
   $("btn-close-modal").addEventListener("click", () => ($("modal-new-run").hidden = true));
   $("btn-cancel-modal").addEventListener("click", () => ($("modal-new-run").hidden = true));
@@ -628,7 +731,6 @@ function initInteractions() {
     }
   });
 
-  // Demo Tree
   $("btn-demo-tree").addEventListener("click", async () => {
     try {
       toast("正在生成零额度 3 层 Demo 树...");
@@ -640,14 +742,28 @@ function initInteractions() {
     }
   });
 
-  // Metrics Drawer toggle
+  $("btn-cleanup-run").addEventListener("click", async () => {
+    if (!state.currentRunId) return;
+    try {
+      const res = await api(`/api/runs/${state.currentRunId}/cleanup`, { method: "POST" });
+      state.tree = res.tree;
+      renderTree();
+      toast(`已清理 ${res.cleaned_nodes.length} 个 Worktree 与临时分支（效率记录已保留）`);
+    } catch (err) {
+      toast(`清理失败: ${err.message}`, true);
+    }
+  });
+
   $("btn-toggle-metrics").addEventListener("click", () => {
     $("metrics-drawer").hidden = !$("metrics-drawer").hidden;
     if (!$("metrics-drawer").hidden) renderMetricsPanel();
+    fitTreeToViewport();
   });
-  $("btn-close-metrics").addEventListener("click", () => ($("metrics-drawer").hidden = true));
+  $("btn-close-metrics").addEventListener("click", () => {
+    $("metrics-drawer").hidden = true;
+    fitTreeToViewport();
+  });
 
-  // Prune popover actions
   $("prune-popover").querySelectorAll(".prune-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       if (state.pruneTargetNodeId) {
@@ -659,7 +775,6 @@ function initInteractions() {
     if (!$("prune-popover").contains(e.target)) closePrunePopover();
   });
 
-  // Pan & Zoom
   const vp = $("canvas-viewport");
   let dragging = false;
   let startX = 0;
@@ -697,37 +812,6 @@ function initInteractions() {
     fitTreeToViewport();
   });
 
-  applyTransform();
-}
-
-function fitTreeToViewport() {
-  if (!state.tree || !state.tree.nodes.length) {
-    state.panX = 60;
-    state.panY = 88;
-    state.zoom = 1.0;
-    applyTransform();
-    return;
-  }
-  const positions = computeTreeLayout(state.tree.nodes);
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const p of positions.values()) {
-    minX = Math.min(minX, p.x);
-    minY = Math.min(minY, p.y);
-    maxX = Math.max(maxX, p.x + CARD_W);
-    maxY = Math.max(maxY, p.y + CARD_H);
-  }
-  const vp = $("canvas-viewport").getBoundingClientRect();
-  const padX = 48;
-  const padTop = 76;
-  const padBottom = $("metrics-drawer").hidden ? 48 : 230;
-  const availW = Math.max(200, vp.width - padX * 2);
-  const availH = Math.max(160, vp.height - padTop - padBottom);
-  const treeW = Math.max(CARD_W, maxX - minX);
-  const treeH = Math.max(CARD_H, maxY - minY);
-  const scale = Math.max(0.45, Math.min(1.05, Math.min(availW / treeW, availH / treeH)));
-  state.zoom = scale;
-  state.panX = padX + (availW - treeW * scale) / 2 - minX * scale;
-  state.panY = padTop - minY * scale;
   applyTransform();
 }
 

@@ -1,17 +1,20 @@
-"""Zero-quota token & quota efficiency telemetry and counterfactual metrics.
+"""Zero-quota token & quota efficiency telemetry, provider usage parsing, and counterfactual metrics.
 
 Pure, deterministic calculations with zero external API or model calls:
-1. Passive telemetry collected during real work (bytes, measured tokens when
-   reported by provider CLI, deterministic token estimates, retries/rework,
+1. Passive telemetry collected during real work (bytes, measured tokens parsed from
+   provider CLI stdout when available, deterministic byte/text estimates, retries/rework,
    and first-pass auto-merge outcomes).
-2. Honest separation between measured facts and estimated counterfactuals.
+2. Per-model and per-node token breakdowns so the GUI clearly shows total cost,
+   each model's separate spend, and our defined token efficiency indicators.
 3. Version-over-version trend aggregation to verify whether workflow upgrades
    genuinely improve token efficiency and reduce high-tier quota consumption.
 """
 
 from __future__ import annotations
 
+import json
 import math
+import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -46,9 +49,68 @@ TelemetryOutcome = Literal[
     "IN_PROGRESS",
 ]
 
+_KV_INPUT_RE = re.compile(
+    r"(?:input[_ ]tokens|prompt[_ ]tokens)\s*[:=]\s*([0-9][0-9,]*)", re.IGNORECASE
+)
+_KV_OUTPUT_RE = re.compile(
+    r"(?:output[_ ]tokens|completion[_ ]tokens)\s*[:=]\s*([0-9][0-9,]*)", re.IGNORECASE
+)
+_PAREN_USAGE_RE = re.compile(
+    r"input\s*[:=]\s*([0-9][0-9,]*)\s*,\s*output\s*[:=]\s*([0-9][0-9,]*)", re.IGNORECASE
+)
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _parse_int_token(raw: str) -> int:
+    return int(raw.replace(",", ""))
+
+
+def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
+    """Passively parse real (input_tokens, output_tokens) from CLI stdout if present.
+
+    Checks JSON lines (usage/input_tokens/prompt_tokens) first, then common key-value
+    or parenthesized CLI summary lines. Returns (None, None) when unavailable so
+    measured vs. estimated coverage remains strictly honest.
+    """
+    if not stdout:
+        return None, None
+
+    # 1. Scan JSON lines from bottom up (final summary line usually carries total usage)
+    for line in reversed(stdout.splitlines()):
+        stripped = line.strip()
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else obj
+        in_val = usage.get("input_tokens")
+        if in_val is None:
+            in_val = usage.get("prompt_tokens")
+        out_val = usage.get("output_tokens")
+        if out_val is None:
+            out_val = usage.get("completion_tokens")
+        if isinstance(in_val, int) and not isinstance(in_val, bool) and in_val >= 0:
+            if isinstance(out_val, int) and not isinstance(out_val, bool) and out_val >= 0:
+                return in_val, out_val
+
+    # 2. Check structured plain-text usage summaries
+    m_paren = _PAREN_USAGE_RE.search(stdout)
+    if m_paren:
+        return _parse_int_token(m_paren.group(1)), _parse_int_token(m_paren.group(2))
+
+    m_in = _KV_INPUT_RE.search(stdout)
+    m_out = _KV_OUTPUT_RE.search(stdout)
+    if m_in and m_out:
+        return _parse_int_token(m_in.group(1)), _parse_int_token(m_out.group(1))
+
+    return None, None
 
 
 def estimate_tokens_from_text(text: str) -> int:
@@ -126,6 +188,41 @@ class NodeTelemetry(BaseModel):
         return estimate_tokens_from_bytes(self.output_bytes), False
 
 
+class ModelTokenBreakdown(BaseModel):
+    """Aggregated token & weighted quota spend for a single model family."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelKind
+    attempts: int = Field(ge=0)
+    accepted_attempts: int = Field(ge=0)
+    rework_attempts: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    useful_tokens: int = Field(ge=0)
+    wasted_tokens: int = Field(ge=0)
+    token_share: float = Field(ge=0.0, le=1.0)
+    weighted_quota_cost: float = Field(ge=0.0)
+    measured_attempts: int = Field(ge=0)
+
+
+class NodeTokenSummary(BaseModel):
+    """Per-node cumulative token spend across all attempts for GUI card display."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    node_id: str
+    attempts: int = Field(ge=0)
+    rework_attempts: int = Field(ge=0)
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    total_tokens: int = Field(ge=0)
+    useful_tokens: int = Field(ge=0)
+    wasted_tokens: int = Field(ge=0)
+    is_measured: bool = False
+
+
 class RunEfficiencyReport(BaseModel):
     """Efficiency summary explicitly separating measured facts from counterfactual estimates."""
 
@@ -158,6 +255,10 @@ class RunEfficiencyReport(BaseModel):
     flat_codex_counterfactual_cost: float = Field(ge=0.0)
     estimated_quota_saving_ratio: float | None = None
 
+    # Per-model and per-node breakdowns for GUI visibility
+    by_model: dict[str, ModelTokenBreakdown] = Field(default_factory=dict)
+    by_node: dict[str, NodeTokenSummary] = Field(default_factory=dict)
+
 
 def compute_run_efficiency(
     records: Sequence[NodeTelemetry],
@@ -169,7 +270,7 @@ def compute_run_efficiency(
     baseline_model: ModelKind = ModelKind.CODEX,
     baseline_effort: EffortLevel | None = EffortLevel.HIGH,
 ) -> RunEfficiencyReport:
-    """Compute passive token & quota efficiency metrics for a Run with zero API calls."""
+    """Compute passive token & quota efficiency metrics (total, per-model, per-node) with zero API calls."""
     total_attempts = len(records)
     accepted = [r for r in records if r.outcome == "ACCEPTED"]
     rework = [r for r in records if r.outcome in ("FAILED", "CANCELLED", "ROLLED_BACK")]
@@ -180,23 +281,115 @@ def compute_run_efficiency(
     measured_slots = 0
     weighted_cost = 0.0
 
+    # Per-model accumulators
+    model_acc: dict[ModelKind, dict[str, float | int]] = {}
+    # Per-node accumulators
+    node_acc: dict[str, dict[str, int | bool]] = {}
+
     for rec in records:
         in_tok, in_measured = rec.effective_input_tokens()
         out_tok, out_measured = rec.effective_output_tokens()
         node_tok = in_tok + out_tok
+        both_measured = in_measured and out_measured
         total_tokens += node_tok
         if in_measured:
             measured_slots += 1
         if out_measured:
             measured_slots += 1
 
-        if rec.outcome == "ACCEPTED":
+        is_accepted = rec.outcome == "ACCEPTED"
+        is_rework = rec.outcome in ("FAILED", "CANCELLED", "ROLLED_BACK")
+        if is_accepted:
             useful_tokens += node_tok
-        elif rec.outcome in ("FAILED", "CANCELLED", "ROLLED_BACK"):
+        elif is_rework:
             wasted_tokens += node_tok
 
         w = lookup_quota_weight(rec.model, rec.effort, weights)
-        weighted_cost += (node_tok / 1000.0) * w
+        rec_cost = (node_tok / 1000.0) * w
+        weighted_cost += rec_cost
+
+        m_bucket = model_acc.setdefault(
+            rec.model,
+            {
+                "attempts": 0,
+                "accepted": 0,
+                "rework": 0,
+                "in_tok": 0,
+                "out_tok": 0,
+                "useful": 0,
+                "wasted": 0,
+                "cost": 0.0,
+                "measured": 0,
+            },
+        )
+        m_bucket["attempts"] = int(m_bucket["attempts"]) + 1
+        if is_accepted:
+            m_bucket["accepted"] = int(m_bucket["accepted"]) + 1
+            m_bucket["useful"] = int(m_bucket["useful"]) + node_tok
+        elif is_rework:
+            m_bucket["rework"] = int(m_bucket["rework"]) + 1
+            m_bucket["wasted"] = int(m_bucket["wasted"]) + node_tok
+        m_bucket["in_tok"] = int(m_bucket["in_tok"]) + in_tok
+        m_bucket["out_tok"] = int(m_bucket["out_tok"]) + out_tok
+        m_bucket["cost"] = float(m_bucket["cost"]) + rec_cost
+        if both_measured:
+            m_bucket["measured"] = int(m_bucket["measured"]) + 1
+
+        n_bucket = node_acc.setdefault(
+            rec.node_id,
+            {
+                "attempts": 0,
+                "rework": 0,
+                "in_tok": 0,
+                "out_tok": 0,
+                "useful": 0,
+                "wasted": 0,
+                "measured_all": True,
+            },
+        )
+        n_bucket["attempts"] = int(n_bucket["attempts"]) + 1
+        if is_accepted:
+            n_bucket["useful"] = int(n_bucket["useful"]) + node_tok
+        elif is_rework:
+            n_bucket["rework"] = int(n_bucket["rework"]) + 1
+            n_bucket["wasted"] = int(n_bucket["wasted"]) + node_tok
+        n_bucket["in_tok"] = int(n_bucket["in_tok"]) + in_tok
+        n_bucket["out_tok"] = int(n_bucket["out_tok"]) + out_tok
+        n_bucket["measured_all"] = bool(n_bucket["measured_all"]) and both_measured
+
+    by_model: dict[str, ModelTokenBreakdown] = {}
+    for m_kind, mb in sorted(model_acc.items(), key=lambda kv: kv[0].value):
+        m_total = int(mb["in_tok"]) + int(mb["out_tok"])
+        share = round(m_total / total_tokens, 4) if total_tokens > 0 else 0.0
+        by_model[m_kind.value] = ModelTokenBreakdown(
+            model=m_kind,
+            attempts=int(mb["attempts"]),
+            accepted_attempts=int(mb["accepted"]),
+            rework_attempts=int(mb["rework"]),
+            input_tokens=int(mb["in_tok"]),
+            output_tokens=int(mb["out_tok"]),
+            total_tokens=m_total,
+            useful_tokens=int(mb["useful"]),
+            wasted_tokens=int(mb["wasted"]),
+            token_share=share,
+            weighted_quota_cost=round(float(mb["cost"]), 4),
+            measured_attempts=int(mb["measured"]),
+        )
+
+    by_node: dict[str, NodeTokenSummary] = {}
+    for nid, nb in sorted(node_acc.items()):
+        n_total = int(nb["in_tok"]) + int(nb["out_tok"])
+        by_node[nid] = NodeTokenSummary(
+            node_id=nid,
+            attempts=int(nb["attempts"]),
+            rework_attempts=int(nb["rework"]),
+            input_tokens=int(nb["in_tok"]),
+            output_tokens=int(nb["out_tok"]),
+            total_tokens=n_total,
+            useful_tokens=int(nb["useful"]),
+            wasted_tokens=int(nb["wasted"]),
+            is_measured=bool(nb["measured_all"]) and int(nb["attempts"]) > 0,
+        )
 
     measured_coverage = (
         measured_slots / (2.0 * total_attempts) if total_attempts > 0 else 0.0
@@ -205,14 +398,12 @@ def compute_run_efficiency(
         round(useful_tokens / total_tokens, 4) if total_tokens > 0 else None
     )
 
-    # Context isolation ratio over non-root attempts (unclamped below 0 so bloat is visible)
     non_root = [r for r in records if not r.is_root]
     context_isolation: float | None = None
     if repo_code_bytes > 0 and non_root:
         ratios = [1.0 - (r.context_bytes / repo_code_bytes) for r in non_root]
         context_isolation = round(sum(ratios) / len(ratios), 4)
 
-    # First-pass auto-merge rate includes FAILED & ROLLED_BACK attempts in denominator
     terminal_non_root_merge_attempts = [
         r for r in non_root if r.outcome in ("ACCEPTED", "FAILED", "ROLLED_BACK")
     ]
@@ -231,7 +422,6 @@ def compute_run_efficiency(
         dsh_done = sum(1 for r in accepted_non_root if r.model == ModelKind.DSH)
         dsh_offload = round(dsh_done / len(accepted_non_root), 4)
 
-    # Counterfactual baseline (ESTIMATED, zero real calls)
     baseline_weight = lookup_quota_weight(baseline_model, baseline_effort, weights)
     counterfactual_cost = 0.0
     for rec in accepted_non_root:
@@ -270,6 +460,8 @@ def compute_run_efficiency(
         weighted_cost_per_accepted_task=cost_per_task,
         flat_codex_counterfactual_cost=round(counterfactual_cost, 4),
         estimated_quota_saving_ratio=saving_ratio,
+        by_model=by_model,
+        by_node=by_node,
     )
 
 

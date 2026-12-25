@@ -30,9 +30,10 @@
       </div>
 
       <div class="topbar-right">
-        <button class="btn btn-primary" id="btn-new-run">+ 指定总负责人 / 新建 Run</button>
-        <button class="btn btn-accent" id="btn-demo-tree">⚡ 零额度 Demo 树</button>
-        <button class="btn btn-ghost" id="btn-toggle-metrics">📊 效率面板</button>
+        <button class="btn btn-primary" id="btn-new-run">+ 指定总负责人</button>
+        <button class="btn btn-accent" id="btn-demo-tree">⚡ 零额度 Demo</button>
+        <button class="btn btn-ghost" id="btn-cleanup-run" title="清理当前 Run 的临时 Worktree 与分支（保留效率历史）">🧹 清理 Worktree</button>
+        <button class="btn btn-ghost" id="btn-toggle-metrics">📊 趋势详情</button>
         <div class="ws-badge" id="ws-badge">
           <span class="dot dot-muted" id="ws-dot"></span>
           <span id="ws-text">Offline</span>
@@ -40,23 +41,52 @@
       </div>
     </header>
 
+    <!-- Persistent Global Token Ledger & Efficiency Summary Strip -->
+    <section class="summary-bar" id="summary-bar">
+      <div class="summary-group summary-total">
+        <span class="summary-label">总 Token</span>
+        <strong class="summary-val" id="sum-total-tokens">0 tok</strong>
+        <span class="summary-sub" id="sum-waste-badge"></span>
+      </div>
+
+      <div class="summary-divider"></div>
+
+      <div class="summary-group summary-models">
+        <span class="summary-label">分模型花费</span>
+        <div class="model-ledger" id="model-ledger">
+          <span class="muted-inline">暂无消耗</span>
+        </div>
+      </div>
+
+      <div class="summary-divider"></div>
+
+      <div class="summary-group summary-eff">
+        <span class="summary-label">Token 效率</span>
+        <div class="eff-pills" id="eff-pills">
+          <span class="eff-pill">有效率 <strong>—</strong></span>
+          <span class="eff-pill">隔离率 <strong>—</strong></span>
+          <span class="eff-pill">估算省额 <strong>—</strong></span>
+        </div>
+      </div>
+    </section>
+
     <!-- Main Workspace: Interactive Tree Canvas + Right Inspector Drawer -->
     <main class="workspace">
       <section class="canvas-pane">
         <!-- Legend & Zoom HUD -->
         <div class="canvas-hud-top">
           <div class="legend">
-            <span class="legend-item"><i class="swatch sw-merged"></i>已合入 / 洁净</span>
+            <span class="legend-item"><i class="swatch sw-merged"></i>已合入</span>
             <span class="legend-item"><i class="swatch sw-running"></i>执行中</span>
-            <span class="legend-item"><i class="swatch sw-overlap"></i>兄弟路径重叠预警 / 暂停</span>
-            <span class="legend-item"><i class="swatch sw-escalated"></i>L2–L4 异常 / 失败</span>
-            <span class="legend-item"><i class="swatch sw-cancelled"></i>已剪枝取消</span>
+            <span class="legend-item"><i class="swatch sw-overlap"></i>路径重叠 / 暂停</span>
+            <span class="legend-item"><i class="swatch sw-escalated"></i>异常 / 失败</span>
+            <span class="legend-item"><i class="swatch sw-cancelled"></i>已剪枝</span>
           </div>
           <div class="zoom-controls">
             <button class="btn-icon" id="btn-zoom-out" title="缩小">−</button>
             <span id="zoom-level">100%</span>
             <button class="btn-icon" id="btn-zoom-in" title="放大">+</button>
-            <button class="btn-icon" id="btn-zoom-fit" title="重置视图">⌖</button>
+            <button class="btn-icon" id="btn-zoom-fit" title="自适应居中">⌖</button>
           </div>
         </div>
 
@@ -70,7 +100,7 @@
           <div class="empty-state" id="empty-state" hidden>
             <div class="empty-icon">🌿</div>
             <h2>尚未创建树形协作会话</h2>
-            <p>点击右上角 <strong>「+ 指定总负责人 / 新建 Run」</strong> 写入 <code>.agenttree/active_session.json</code> 绑定 Antigravity / Codex / DSH，或点击 <strong>「⚡ 零额度 Demo 树」</strong> 立即体验 3 层 Worktree 隔离、边剪枝与人类闸门。</p>
+            <p>点击右上角 <strong>「+ 指定总负责人」</strong> 写入 <code>.agenttree/active_session.json</code> 绑定 Antigravity / Codex / DSH，或点击 <strong>「⚡ 零额度 Demo」</strong> 立即体验 3 层树形协作、分模型 Token 账本与边剪枝。</p>
           </div>
         </div>
 
@@ -85,12 +115,12 @@
           </div>
         </div>
 
-        <!-- Collapsible Bottom Zero-Quota Efficiency Telemetry Panel -->
+        <!-- Collapsible Bottom Zero-Quota Efficiency Trend Drawer -->
         <section class="metrics-drawer" id="metrics-drawer" hidden>
           <div class="metrics-header">
             <div>
-              <strong>📊 零额外额度效率量度（Passive Telemetry）</strong>
-              <span class="muted-small" id="metrics-subtitle">区分实测数据与反事实估算，零 API 调用</span>
+              <strong>📊 Token 效率与分模型明细（Passive Telemetry）</strong>
+              <span class="muted-small" id="metrics-subtitle">零额外 API 调用 · 明确区分实测与估算</span>
             </div>
             <button class="btn-icon" id="btn-close-metrics">✕</button>
           </div>
@@ -115,10 +145,10 @@
 
         <div class="inspector-content">
           <div class="tab-panel active" id="tab-diff">
-            <div class="inspector-placeholder">点击画布中任意节点查看其独立 Git Worktree Diff 与改动状态。</div>
+            <div class="inspector-placeholder">点击画布中任意节点查看其独立 Git Worktree Diff、分支与改动明细。</div>
           </div>
           <div class="tab-panel" id="tab-contract">
-            <div class="inspector-placeholder">点击画布中任意节点查看契约范围、触发 Merge Buffer 合并或派生子节点。</div>
+            <div class="inspector-placeholder">点击画布中任意节点查看任务契约、单节点 Token 拆解、触发 Merge 或剪枝。</div>
           </div>
           <div class="tab-panel" id="tab-gates">
             <div class="inspector-placeholder">当前无待审批的 L1–L4 异常事件。</div>

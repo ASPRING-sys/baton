@@ -16,6 +16,7 @@ from agenttree.metrics import (
     RunEfficiencyReport,
     aggregate_version_trend,
     compute_run_efficiency,
+    parse_provider_token_usage,
 )
 from agenttree.models import (
     AgentNode,
@@ -108,7 +109,9 @@ class TreeRuntime:
         self._lock = threading.Lock()
         self._live_trees: dict[tuple[str, str], ManagedProcessTree] = {}
         self._prompt_bytes: dict[tuple[str, str], int] = {}
-        self._last_exec_stats: dict[tuple[str, str], tuple[int, int, int]] = {}
+        self._last_exec_stats: dict[
+            tuple[str, str], tuple[int, int, int, int | None, int | None]
+        ] = {}
         self._telemetry_recorded: set[tuple[str, str, int]] = set()
         self._run_locks: dict[str, threading.RLock] = {}
         self._buffer_locks: dict[tuple[str, str], threading.Lock] = {}
@@ -393,8 +396,15 @@ class TreeRuntime:
 
         duration_ms = int((time.monotonic() - start) * 1000)
         out_bytes = len(stdout.encode("utf-8"))
+        measured_in, measured_out = parse_provider_token_usage(stdout)
         with self._lock:
-            self._last_exec_stats[(run_id, node_id)] = (p_bytes, out_bytes, duration_ms)
+            self._last_exec_stats[(run_id, node_id)] = (
+                p_bytes,
+                out_bytes,
+                duration_ms,
+                measured_in,
+                measured_out,
+            )
 
         node = self.store.get_node(run_id, node_id)
         cancelled = node is not None and node.status == NodeStatus.CANCELLED
@@ -426,6 +436,8 @@ class TreeRuntime:
                         context_bytes=ctx_bytes,
                         output_bytes=out_bytes,
                         duration_ms=duration_ms,
+                        measured_input_tokens=measured_in,
+                        measured_output_tokens=measured_out,
                     )
                 )
             elif node.contract.write_mode == WriteMode.READ_ONLY and node.status == NodeStatus.RUNNING:
@@ -446,6 +458,8 @@ class TreeRuntime:
                         context_bytes=ctx_bytes,
                         output_bytes=out_bytes,
                         duration_ms=duration_ms,
+                        measured_input_tokens=measured_in,
+                        measured_output_tokens=measured_out,
                         first_pass_auto_merged=(node.retry_count == 0),
                     )
                 )
@@ -518,8 +532,8 @@ class TreeRuntime:
         run_lock = self._get_run_lock(run_id)
 
         with self._lock:
-            cached_p, cached_o, cached_d = self._last_exec_stats.get(
-                (run_id, child_node_id), (0, 0, 0)
+            cached_p, cached_o, cached_d, cached_min, cached_mout = self._last_exec_stats.get(
+                (run_id, child_node_id), (0, 0, 0, None, None)
             )
         p_bytes = cached_p if prompt_bytes is None else prompt_bytes
         o_bytes = cached_o if output_bytes is None else output_bytes
@@ -613,6 +627,8 @@ class TreeRuntime:
                             context_bytes=ctx_bytes,
                             output_bytes=o_bytes,
                             duration_ms=d_ms,
+                            measured_input_tokens=cached_min,
+                            measured_output_tokens=cached_mout,
                             accepted_files_changed=files_changed,
                             accepted_lines_changed=lines_changed,
                             first_pass_auto_merged=(child.retry_count == 0),
@@ -636,6 +652,8 @@ class TreeRuntime:
                             context_bytes=ctx_bytes,
                             output_bytes=o_bytes,
                             duration_ms=d_ms,
+                            measured_input_tokens=cached_min,
+                            measured_output_tokens=cached_mout,
                             first_pass_auto_merged=False,
                         )
                     )
@@ -747,3 +765,50 @@ class TreeRuntime:
             rows = conn.execute("SELECT run_id FROM runs ORDER BY created_at ASC").fetchall()
         reports = [self.get_run_metrics(r["run_id"]) for r in rows]
         return aggregate_version_trend(reports)
+
+    def cleanup_run_worktrees(
+        self,
+        run_id: str,
+        *,
+        delete_branches: bool = True,
+        force_cancel_active: bool = True,
+    ) -> list[str]:
+        """Remove all managed Git worktrees and temporary branches for a Run while preserving telemetry history."""
+        run_lock = self._get_run_lock(run_id)
+        with run_lock:
+            nodes = self.store.list_nodes(run_id)
+            if not nodes:
+                raise RuntimeError(f"Run {run_id!r} not found")
+
+            if force_cancel_active and "root" in nodes and nodes["root"].status not in (
+                NodeStatus.COMPLETED,
+                NodeStatus.CANCELLED,
+            ):
+                self.prune_subtree(
+                    run_id=run_id,
+                    target_node_id="root",
+                    action=ControlAction.CANCEL,
+                    reason="run_cleanup",
+                )
+
+            cleaned: list[str] = []
+            # Remove deepest descendants first, root last
+            ordered = sorted(nodes.values(), key=lambda n: n.depth, reverse=True)
+            for node in ordered:
+                self.worktrees.remove_worktree(
+                    run_id=run_id,
+                    node_id=node.node_id,
+                    delete_branch=delete_branches,
+                    include_buffer=True,
+                )
+                cleaned.append(node.node_id)
+
+            with self.store._write_tx() as conn:
+                self.store._append_event(
+                    conn,
+                    run_id=run_id,
+                    node_id="root",
+                    event_type="RUN_CLEANED",
+                    payload={"cleaned_nodes": cleaned, "delete_branches": delete_branches},
+                )
+            return cleaned

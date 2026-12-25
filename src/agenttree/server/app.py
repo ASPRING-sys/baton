@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agenttree import __version__
-from agenttree.handshake import load_active_session
+from agenttree.handshake import clear_active_session, load_active_session
+from agenttree.metrics import NodeTelemetry
 from agenttree.models import (
     COMMIT_SHA_PATTERN,
     ControlAction,
@@ -294,6 +295,7 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
         with runtime._lock:
             live = (run_id, node.node_id) in runtime._live_trees
 
+        node_tok = metrics.by_node.get(node.node_id)
         rich_nodes.append(
             {
                 "node_id": node.node_id,
@@ -314,6 +316,19 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
                 "base_commit": node.base_commit[:8] if node.base_commit else None,
                 "contract": node.contract.model_dump(mode="json"),
                 "worktree_stats": wt_stats,
+                "token_usage": node_tok.model_dump(mode="json")
+                if node_tok is not None
+                else {
+                    "node_id": node.node_id,
+                    "attempts": 0,
+                    "rework_attempts": 0,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "useful_tokens": 0,
+                    "wasted_tokens": 0,
+                    "is_measured": False,
+                },
                 "sibling_overlaps": overlaps.get(node.node_id, []),
                 "has_pending_escalation": node.node_id in escalated_sources,
                 "updated_at": node.updated_at.isoformat(),
@@ -716,6 +731,24 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     def api_metrics_trend() -> list[dict[str, object]]:
         return runtime.get_version_trend()
 
+    @app.post("/api/runs/{run_id}/cleanup")
+    def api_cleanup_run(run_id: str) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        if runtime.store.get_run_meta(rid) is None:
+            raise HTTPException(status_code=404, detail=f"Run {rid!r} not found")
+        try:
+            cleaned = runtime.cleanup_run_worktrees(rid, delete_branches=True, force_cancel_active=True)
+            hs = load_active_session(runtime.repo_root)
+            if hs is not None and hs.run_id == rid:
+                clear_active_session(runtime.repo_root)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "run_id": rid,
+            "cleaned_nodes": cleaned,
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
+
     @app.post("/api/demo/mock-tree")
     def api_demo_mock_tree() -> dict[str, Any]:
         """Create a zero-token interactive 3-level Mock tree demonstrating all GUI states."""
@@ -842,6 +875,46 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 summary="检测到 n-ui-canvas 与 n-ui-audit 路径范围重叠，且跨子树 WS 事件协议需 Root 裁决。",
                 evidence_paths=["demo/ui/canvas.js"],
                 requested_action=RequestedAction.REPLAN,
+            )
+        )
+
+        # Record realistic passive planning telemetry for Root (Antigravity) + active nodes so
+        # the per-model and per-node token ledger is immediately informative in Demo mode.
+        runtime.store.record_telemetry(
+            NodeTelemetry(
+                run_id=rid,
+                node_id="root",
+                attempt=1,
+                model=ModelKind.ANTIGRAVITY,
+                is_root=True,
+                outcome="ACCEPTED",
+                prompt_bytes=2100,
+                context_bytes=6300,
+                output_bytes=1750,
+            )
+        )
+        runtime.store.record_telemetry(
+            NodeTelemetry(
+                run_id=rid,
+                node_id="n-core-2",
+                attempt=1,
+                model=ModelKind.MOCK,
+                outcome="IN_PROGRESS",
+                prompt_bytes=840,
+                context_bytes=2800,
+                output_bytes=700,
+            )
+        )
+        runtime.store.record_telemetry(
+            NodeTelemetry(
+                run_id=rid,
+                node_id="n-ui-audit",
+                attempt=1,
+                model=ModelKind.MOCK,
+                outcome="FAILED",
+                prompt_bytes=1050,
+                context_bytes=4200,
+                output_bytes=980,
             )
         )
 

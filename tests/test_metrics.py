@@ -6,6 +6,7 @@ from agenttree.metrics import (
     compute_run_efficiency,
     estimate_tokens_from_bytes,
     estimate_tokens_from_text,
+    parse_provider_token_usage,
 )
 from agenttree.models import EffortLevel, ModelKind
 
@@ -135,6 +136,60 @@ def test_dsh_audit_regressions_in_metrics() -> None:
         repo_code_bytes=1000,
     )
     assert bloated.context_isolation_ratio == -1.0
+
+
+def test_by_model_by_node_and_provider_stdout_parser() -> None:
+    # Provider stdout parser handles JSON usage, key-value, parenthesized, and absent usage
+    assert parse_provider_token_usage('{"usage": {"input_tokens": 1200, "output_tokens": 350}}') == (1200, 350)
+    assert parse_provider_token_usage('{"prompt_tokens": 500, "completion_tokens": 120}') == (500, 120)
+    assert parse_provider_token_usage("tokens used: 1,500 (input: 1,100, output: 400)") == (1100, 400)
+    assert parse_provider_token_usage("input_tokens=800 output_tokens=200") == (800, 200)
+    assert parse_provider_token_usage("ordinary stdout with no usage info") == (None, None)
+
+    report = compute_run_efficiency(
+        [
+            NodeTelemetry(
+                run_id="run-20261225-000011",
+                node_id="root",
+                model=ModelKind.ANTIGRAVITY,
+                is_root=True,
+                outcome="ACCEPTED",
+                measured_input_tokens=1000,
+                measured_output_tokens=200,
+            ),
+            NodeTelemetry(
+                run_id="run-20261225-000011",
+                node_id="n-dsh1",
+                attempt=1,
+                model=ModelKind.DSH,
+                effort=EffortLevel.LOW,
+                outcome="FAILED",
+                measured_input_tokens=300,
+                measured_output_tokens=100,
+            ),
+            NodeTelemetry(
+                run_id="run-20261225-000011",
+                node_id="n-dsh1",
+                attempt=2,
+                model=ModelKind.DSH,
+                effort=EffortLevel.HIGH,
+                outcome="ACCEPTED",
+                measured_input_tokens=300,
+                measured_output_tokens=100,
+            ),
+        ],
+        run_id="run-20261225-000011",
+        repo_code_bytes=10000,
+    )
+    assert set(report.by_model.keys()) == {"antigravity", "dsh"}
+    assert report.by_model["antigravity"].total_tokens == 1200
+    assert report.by_model["antigravity"].token_share == 0.6
+    assert report.by_model["dsh"].total_tokens == 800
+    assert report.by_model["dsh"].wasted_tokens == 400
+    assert report.by_node["n-dsh1"].total_tokens == 800
+    assert report.by_node["n-dsh1"].wasted_tokens == 400
+    assert report.by_node["n-dsh1"].rework_attempts == 1
+    assert report.by_node["n-dsh1"].is_measured is True
 
 
 def test_aggregate_version_trend_orders_versions() -> None:
