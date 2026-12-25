@@ -30,8 +30,9 @@ const HANDOFF_REASON_ZH = {
   ERROR_FALLBACK: "异常接管",
 };
 
-const CARD_W = 256;
+const CARD_W = 264;
 const CARD_H = 122;
+const EXPANDED_CARD_H = 208;
 const H_GAP = 40;
 const V_GAP = 84;
 
@@ -112,18 +113,39 @@ function computeTreeLayout(nodes) {
   const positions = new Map();
   let leafCursor = 0;
 
+  // Compute cumulative Y offset per depth so expanded 2-layer handoff cards never occlude child scissors
+  const depthHeights = new Map();
+  for (const n of nodes) {
+    const h =
+      n.handoffs && n.handoffs.length > 0 && state.expandedHandoffs.has(n.node_id)
+        ? EXPANDED_CARD_H
+        : CARD_H;
+    depthHeights.set(n.depth, Math.max(depthHeights.get(n.depth) || CARD_H, h));
+  }
+  const depthY = new Map();
+  let accY = 0;
+  const maxDepth = Math.max(...nodes.map((n) => n.depth), 0);
+  for (let d = 0; d <= maxDepth; d += 1) {
+    depthY.set(d, accY);
+    accY += (depthHeights.get(d) || CARD_H) + V_GAP;
+  }
+
   function place(nid, depth) {
     const kids = childrenMap.get(nid) || [];
-    const y = depth * (CARD_H + V_GAP);
+    const y = depthY.get(depth) ?? depth * (CARD_H + V_GAP);
+    const h =
+      byId.get(nid)?.handoffs?.length > 0 && state.expandedHandoffs.has(nid)
+        ? EXPANDED_CARD_H
+        : CARD_H;
     if (kids.length === 0) {
       const x = leafCursor * (CARD_W + H_GAP);
       leafCursor += 1;
-      positions.set(nid, { x, y });
+      positions.set(nid, { x, y, h });
       return x;
     }
     const xs = kids.map((k) => place(k, depth + 1));
     const midX = (xs[0] + xs[xs.length - 1]) / 2;
-    positions.set(nid, { x: midX, y });
+    positions.set(nid, { x: midX, y, h });
     return midX;
   }
 
@@ -262,7 +284,7 @@ function renderTree() {
     if (node.parent_id && positions.has(node.parent_id)) {
       const pPos = positions.get(node.parent_id);
       const x1 = pPos.x + CARD_W / 2;
-      const y1 = pPos.y + CARD_H;
+      const y1 = pPos.y + (pPos.h || CARD_H);
       const x2 = pos.x + CARD_W / 2;
       const y2 = pos.y;
       const midY = (y1 + y2) / 2;

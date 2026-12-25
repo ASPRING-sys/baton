@@ -491,6 +491,8 @@ html, body {
   font-size: 10px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .handoff-toggle-btn:hover {
   background: rgba(217, 70, 239, 0.28);
