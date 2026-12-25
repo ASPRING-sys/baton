@@ -25,6 +25,7 @@ from agenttree.models import (
     validate_run_id_str,
 )
 from agenttree.state_machine import check_changed_files_in_scope
+from agenttree.supervisor.job_windows import run_managed_command
 from agenttree.worktree import MergeResult, WorktreeInfo
 
 
@@ -327,27 +328,19 @@ class GitWorktreeManager:
 
         merge_commit = self._rev_parse("HEAD", cwd=buf_dir)
 
-        # Gate 4: Automated verification command inside Merge Buffer
+        # Gate 4: Automated verification command inside Merge Buffer (Job Object managed!)
         if contract.verify_cmd:
-            try:
-                verify_proc = subprocess.run(
-                    contract.verify_cmd,
-                    cwd=str(buf_dir),
-                    shell=True,
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self.verify_timeout_s,
-                    check=False,
-                )
-                combined_tail = (
-                    (verify_proc.stdout or "") + "\n" + (verify_proc.stderr or "")
-                ).strip()[-2000:]
-                exit_code = verify_proc.returncode
-            except subprocess.TimeoutExpired as exc:
-                combined_tail = f"Verification timed out after {self.verify_timeout_s}s: {exc}"
-                exit_code = 124
+            out = run_managed_command(
+                contract.verify_cmd,
+                cwd=buf_dir,
+                timeout_s=float(self.verify_timeout_s),
+                shell=True,
+            )
+            if out.timed_out:
+                combined_tail = f"Verification timed out after {self.verify_timeout_s}s"
+            else:
+                combined_tail = (out.stdout + "\n" + out.stderr).strip()[-2000:]
+            exit_code = out.exit_code
 
             if exit_code != 0:
                 self.rollback_buffer_to_savepoint(

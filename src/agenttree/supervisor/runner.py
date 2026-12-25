@@ -1,0 +1,749 @@
+"""Core AgentTree Runtime orchestrating Store, Git Worktree/Merge Buffer, Job Objects, and Telemetry."""
+
+from __future__ import annotations
+
+import secrets
+import subprocess
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from agenttree.handshake import write_active_session
+from agenttree.metrics import (
+    NodeTelemetry,
+    RunEfficiencyReport,
+    aggregate_version_trend,
+    compute_run_efficiency,
+)
+from agenttree.models import (
+    AgentNode,
+    ControlAction,
+    EffortLevel,
+    EscalationEvent,
+    ModelKind,
+    NodeContract,
+    NodeRole,
+    NodeStatus,
+    RunPolicy,
+    SessionHandshake,
+    WriteMode,
+)
+from agenttree.state_machine import check_changed_files_in_scope, compute_prune_plan
+from agenttree.store import InvariantViolationError, SQLiteTreeStore
+from agenttree.supervisor import ExecutionResult
+from agenttree.supervisor.adapters import get_adapter
+from agenttree.supervisor.job_windows import ManagedProcessTree
+from agenttree.worktree import GitWorktreeManager, MergeResult
+
+
+def generate_run_id() -> str:
+    date_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+    suffix = secrets.token_hex(3)
+    return f"run-{date_str}-{suffix}"
+
+
+def _measure_repo_tracked_bytes(repo_root: Path) -> tuple[int, dict[str, int]]:
+    """Measure tracked repo file sizes via `git ls-files -z` (zero model calls)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z"],
+        cwd=str(repo_root),
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return 0, {}
+    total = 0
+    per_file: dict[str, int] = {}
+    for raw_rel in proc.stdout.split(b"\x00"):
+        if not raw_rel:
+            continue
+        rel = raw_rel.decode("utf-8", errors="replace")
+        full = repo_root / rel
+        if full.is_file():
+            size = full.stat().st_size
+            per_file[rel] = size
+            total += size
+    return total, per_file
+
+
+def _estimate_scope_context_bytes(
+    per_file_sizes: dict[str, int],
+    contract: NodeContract,
+) -> int:
+    """Sum tracked bytes whose repo-relative paths are allowed (not violating scope)."""
+    if not per_file_sizes:
+        return 0
+    if not contract.allowed_paths:
+        return sum(per_file_sizes.values())
+    total = 0
+    for rel, size in per_file_sizes.items():
+        # check_changed_files_in_scope returns [] when `rel` IS within scope
+        if not check_changed_files_in_scope([rel], contract.allowed_paths, contract.forbidden_paths):
+            total += size
+    return total
+
+
+class TreeRuntime:
+    """Deterministic local Control Plane tying Store + Worktrees + Process Trees + Telemetry."""
+
+    def __init__(
+        self,
+        repo_root: str | Path,
+        *,
+        db_path: str | Path | None = None,
+        verify_timeout_s: int = 120,
+    ) -> None:
+        self.repo_root = Path(repo_root).resolve()
+        self.db_path = (
+            Path(db_path).resolve()
+            if db_path is not None
+            else (self.repo_root / ".agenttree" / "state.db").resolve()
+        )
+        self.store = SQLiteTreeStore(self.db_path)
+        self.worktrees = GitWorktreeManager(self.repo_root, verify_timeout_s=verify_timeout_s)
+
+        self._lock = threading.Lock()
+        self._live_trees: dict[tuple[str, str], ManagedProcessTree] = {}
+        self._prompt_bytes: dict[tuple[str, str], int] = {}
+        self._last_exec_stats: dict[tuple[str, str], tuple[int, int, int]] = {}
+        self._telemetry_recorded: set[tuple[str, str, int]] = set()
+        self._run_locks: dict[str, threading.RLock] = {}
+        self._buffer_locks: dict[tuple[str, str], threading.Lock] = {}
+
+    def _get_run_lock(self, run_id: str) -> threading.RLock:
+        with self._lock:
+            lock = self._run_locks.get(run_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._run_locks[run_id] = lock
+            return lock
+
+    def _get_buffer_lock(self, run_id: str, parent_node_id: str) -> threading.Lock:
+        key = (run_id, parent_node_id)
+        with self._lock:
+            lock = self._buffer_locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                self._buffer_locks[key] = lock
+            return lock
+
+    def _record_telemetry_once(self, telemetry: NodeTelemetry) -> None:
+        dedup_key = (telemetry.run_id, telemetry.node_id, telemetry.attempt)
+        with self._lock:
+            if dedup_key in self._telemetry_recorded:
+                return
+            self._telemetry_recorded.add(dedup_key)
+        self.store.record_telemetry(telemetry)
+
+    def _current_branch_and_head(self) -> tuple[str, str]:
+        b_proc = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(self.repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=True,
+        )
+        h_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(self.repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=True,
+        )
+        return b_proc.stdout.strip(), h_proc.stdout.strip()
+
+    def init_run(
+        self,
+        *,
+        goal: str,
+        root_agent: ModelKind = ModelKind.ANTIGRAVITY,
+        run_id: str | None = None,
+        policy: RunPolicy | None = None,
+        workflow_version: str = "v0.1",
+        runtime_url: str = "http://127.0.0.1:18731",
+        write_handshake: bool = True,
+    ) -> SessionHandshake:
+        rid = run_id or generate_run_id()
+        pol = policy or RunPolicy()
+        base_branch, base_commit = self._current_branch_and_head()
+        repo_code_bytes, _ = _measure_repo_tracked_bytes(self.repo_root)
+
+        root_node = AgentNode(
+            node_id="root",
+            run_id=rid,
+            parent_id=None,
+            depth=0,
+            role=NodeRole.ROOT,
+            model=root_agent,
+            status=NodeStatus.RUNNING,
+            base_commit=base_commit,
+            contract=NodeContract(title="Root Session", goal=goal),
+        )
+        self.store.create_run(
+            run_id=rid,
+            repo_root=str(self.repo_root),
+            base_branch=base_branch,
+            base_commit=base_commit,
+            policy=pol,
+            root_node=root_node,
+            workflow_version=workflow_version,
+            repo_code_bytes=repo_code_bytes,
+        )
+
+        buf_info = self.worktrees.ensure_merge_buffer(
+            run_id=rid,
+            parent_node_id="root",
+            base_ref=base_commit,
+        )
+        self.store.update_node_worktree(
+            rid,
+            "root",
+            worktree_path=str(buf_info.worktree_path),
+            buffer_branch=buf_info.branch_name,
+            base_commit=base_commit,
+        )
+
+        handshake = SessionHandshake(
+            run_id=rid,
+            repo_root=str(self.repo_root),
+            base_branch=base_branch,
+            base_commit=base_commit,
+            root_agent=root_agent,
+            runtime_url=runtime_url,
+            db_path=str(self.db_path),
+            policy=pol,
+        )
+        if write_handshake:
+            write_active_session(self.repo_root, handshake)
+        return handshake
+
+    def _resolve_parent_base_ref(self, run_id: str, parent_id: str) -> str:
+        run_meta = self.store.get_run_meta(run_id)
+        if run_meta is None:
+            raise RuntimeError(f"Run {run_id!r} not found")
+        parent = self.store.get_node(run_id, parent_id)
+        if parent is None:
+            raise RuntimeError(f"Parent {parent_id!r} not found")
+        if parent.buffer_branch:
+            return parent.buffer_branch
+        if parent.work_branch:
+            return parent.work_branch
+        return str(run_meta["base_commit"])
+
+    def _enforce_parallel_quota(self, run_id: str, model: ModelKind) -> None:
+        meta = self.store.get_run_meta(run_id)
+        if meta is None:
+            raise RuntimeError(f"Run {run_id!r} not found")
+        policy: RunPolicy = meta["policy"]
+        nodes = self.store.list_nodes(run_id)
+        active_of_model = sum(
+            1
+            for n in nodes.values()
+            if n.model == model and n.status in (NodeStatus.RUNNING, NodeStatus.MERGING)
+        )
+        if model == ModelKind.CODEX and active_of_model >= policy.max_parallel_codex:
+            raise InvariantViolationError(
+                f"Codex parallel quota exceeded ({active_of_model}/{policy.max_parallel_codex})"
+            )
+        if model == ModelKind.DSH and active_of_model >= policy.max_parallel_dsh:
+            raise InvariantViolationError(
+                f"DSH parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh})"
+            )
+
+    def spawn_child_async(
+        self,
+        *,
+        run_id: str,
+        parent_id: str,
+        node_id: str,
+        role: NodeRole,
+        model: ModelKind,
+        contract: NodeContract,
+        prompt: str,
+        effort: EffortLevel | None = None,
+        can_escalate_root: bool = False,
+    ) -> tuple[AgentNode, ManagedProcessTree]:
+        """Atomically enforce quota/invariants, allocate Worktree, prepare adapter, and start process tree."""
+        run_lock = self._get_run_lock(run_id)
+        buf_lock = self._get_buffer_lock(run_id, parent_id)
+
+        with run_lock:
+            parent = self.store.get_node(run_id, parent_id)
+            if parent is None:
+                raise RuntimeError(f"Parent node {parent_id!r} not found in run {run_id!r}")
+
+            # Enforce model concurrency quotas BEFORE inserting node or creating worktree
+            self._enforce_parallel_quota(run_id, model)
+
+            child = AgentNode(
+                node_id=node_id,
+                run_id=run_id,
+                parent_id=parent_id,
+                depth=parent.depth + 1,
+                role=role,
+                model=model,
+                effort=effort,
+                status=NodeStatus.PENDING,
+                can_escalate_root=can_escalate_root,
+                contract=contract,
+            )
+
+            # Validate adapter config BEFORE persisting/mutating tree state
+            adapter = get_adapter(model)
+            # Register node in SQLite (validates spawn invariants atomically)
+            self.store.add_child_node(child)
+
+            try:
+                with buf_lock:
+                    parent = self.store.get_node(run_id, parent_id)
+                    assert parent is not None
+                    base_ref = self._resolve_parent_base_ref(run_id, parent_id)
+                    if not parent.buffer_branch:
+                        p_buf = self.worktrees.ensure_merge_buffer(
+                            run_id=run_id,
+                            parent_node_id=parent_id,
+                            base_ref=base_ref,
+                        )
+                        self.store.update_node_worktree(
+                            run_id,
+                            parent_id,
+                            buffer_branch=p_buf.branch_name,
+                        )
+                        base_ref = p_buf.branch_name
+
+                    wt_info = self.worktrees.create_node_worktree(
+                        run_id=run_id,
+                        node_id=node_id,
+                        base_ref=base_ref,
+                    )
+
+                self.store.update_node_worktree(
+                    run_id,
+                    node_id,
+                    worktree_path=str(wt_info.worktree_path),
+                    work_branch=wt_info.branch_name,
+                    base_commit=wt_info.base_commit,
+                )
+
+                # Prepare adapter invocation BEFORE transitioning to RUNNING
+                prepared = adapter.prepare(child, wt_info.worktree_path, prompt)
+
+                # Re-verify parent & child were not terminated before launching OS process
+                fresh_parent = self.store.get_node(run_id, parent_id)
+                if fresh_parent is None or fresh_parent.terminating:
+                    raise InvariantViolationError(
+                        f"Parent {parent_id!r} became terminating before process start"
+                    )
+
+                tree = ManagedProcessTree(
+                    prepared.cmd,
+                    cwd=wt_info.worktree_path,
+                    env=prepared.env,
+                    stdin_text=prepared.stdin_text,
+                    suppress_stderr=prepared.suppress_stderr,
+                    shell=False,
+                )
+            except Exception as exc:
+                # Never leave node stuck in RUNNING on setup/prepare/Popen failure
+                current = self.store.get_node(run_id, node_id)
+                if current is not None and current.status == NodeStatus.PENDING:
+                    self.store.transition_node(
+                        run_id, node_id, NodeStatus.CANCELLED, reason=f"spawn_failed: {exc}"
+                    )
+                raise
+
+            running_child = self.store.transition_node(
+                run_id, node_id, NodeStatus.RUNNING, reason="spawned"
+            )
+            with self._lock:
+                self._live_trees[(run_id, node_id)] = tree
+                self._prompt_bytes[(run_id, node_id)] = len(prompt.encode("utf-8"))
+
+            return running_child, tree
+
+    def wait_child(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        prompt: str | None = None,
+        timeout_s: float = 180.0,
+    ) -> ExecutionResult:
+        """Wait for an async child process tree to finish and record passive telemetry."""
+        with self._lock:
+            tree = self._live_trees.get((run_id, node_id))
+            recorded_prompt_bytes = self._prompt_bytes.get((run_id, node_id), 0)
+        if tree is None:
+            raise RuntimeError(f"No live process tracked for ({run_id!r}, {node_id!r})")
+
+        p_bytes = len(prompt.encode("utf-8")) if prompt is not None else recorded_prompt_bytes
+        start = time.monotonic()
+        try:
+            exit_code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
+        finally:
+            with self._lock:
+                self._live_trees.pop((run_id, node_id), None)
+
+        duration_ms = int((time.monotonic() - start) * 1000)
+        out_bytes = len(stdout.encode("utf-8"))
+        with self._lock:
+            self._last_exec_stats[(run_id, node_id)] = (p_bytes, out_bytes, duration_ms)
+
+        node = self.store.get_node(run_id, node_id)
+        cancelled = node is not None and node.status == NodeStatus.CANCELLED
+
+        if node is not None:
+            _, per_file = _measure_repo_tracked_bytes(self.repo_root)
+            ctx_bytes = _estimate_scope_context_bytes(per_file, node.contract)
+
+            if node.status == NodeStatus.RUNNING and (exit_code != 0 or timed_out):
+                self.store.transition_node(
+                    run_id,
+                    node_id,
+                    NodeStatus.FAILED,
+                    reason=f"exit={exit_code}, timed_out={timed_out}",
+                )
+
+            if cancelled or exit_code != 0 or timed_out:
+                outcome = "CANCELLED" if cancelled else "FAILED"
+                self._record_telemetry_once(
+                    NodeTelemetry(
+                        run_id=run_id,
+                        node_id=node_id,
+                        attempt=node.retry_count + 1,
+                        model=node.model,
+                        effort=node.effort,
+                        is_root=False,
+                        outcome=outcome,
+                        prompt_bytes=p_bytes,
+                        context_bytes=ctx_bytes,
+                        output_bytes=out_bytes,
+                        duration_ms=duration_ms,
+                    )
+                )
+            elif node.contract.write_mode == WriteMode.READ_ONLY and node.status == NodeStatus.RUNNING:
+                # Successful read-only task completes immediately without Merge Buffer
+                self.store.transition_node(
+                    run_id, node_id, NodeStatus.COMPLETED, reason="read_only_completed"
+                )
+                self._record_telemetry_once(
+                    NodeTelemetry(
+                        run_id=run_id,
+                        node_id=node_id,
+                        attempt=node.retry_count + 1,
+                        model=node.model,
+                        effort=node.effort,
+                        is_root=False,
+                        outcome="ACCEPTED",
+                        prompt_bytes=p_bytes,
+                        context_bytes=ctx_bytes,
+                        output_bytes=out_bytes,
+                        duration_ms=duration_ms,
+                        first_pass_auto_merged=(node.retry_count == 0),
+                    )
+                )
+
+        return ExecutionResult(
+            node_id=node_id,
+            exit_code=exit_code,
+            stdout_tail=stdout[-4000:],
+            stderr_tail="" if tree.suppress_stderr else stderr[-2000:],
+            timed_out=timed_out,
+            cancelled=cancelled,
+        )
+
+    def spawn_and_run(
+        self,
+        *,
+        run_id: str,
+        parent_id: str,
+        node_id: str,
+        role: NodeRole,
+        model: ModelKind,
+        contract: NodeContract,
+        prompt: str,
+        effort: EffortLevel | None = None,
+        can_escalate_root: bool = False,
+        timeout_s: float = 180.0,
+    ) -> tuple[AgentNode, ExecutionResult]:
+        child, _ = self.spawn_child_async(
+            run_id=run_id,
+            parent_id=parent_id,
+            node_id=node_id,
+            role=role,
+            model=model,
+            contract=contract,
+            prompt=prompt,
+            effort=effort,
+            can_escalate_root=can_escalate_root,
+        )
+        exec_res = self.wait_child(
+            run_id=run_id,
+            node_id=node_id,
+            prompt=prompt,
+            timeout_s=timeout_s,
+        )
+        updated = self.store.get_node(run_id, node_id) or child
+        return updated, exec_res
+
+    def merge_child(
+        self,
+        *,
+        run_id: str,
+        child_node_id: str,
+        prompt_bytes: int | None = None,
+        output_bytes: int | None = None,
+        duration_ms: int | None = None,
+    ) -> MergeResult:
+        """Atomically serialize and run the 4-gate Merge Buffer check for a child node."""
+        child = self.store.get_node(run_id, child_node_id)
+        if child is None:
+            raise RuntimeError(f"Child node {child_node_id!r} not found")
+        if child.parent_id is None or not child.work_branch:
+            raise RuntimeError(f"Child node {child_node_id!r} lacks parent_id or work_branch")
+        if not child.base_commit:
+            raise RuntimeError(
+                f"Child node {child_node_id!r} lacks immutable persisted base_commit"
+            )
+
+        parent_id = child.parent_id
+        buf_lock = self._get_buffer_lock(run_id, parent_id)
+        run_lock = self._get_run_lock(run_id)
+
+        with self._lock:
+            cached_p, cached_o, cached_d = self._last_exec_stats.get(
+                (run_id, child_node_id), (0, 0, 0)
+            )
+        p_bytes = cached_p if prompt_bytes is None else prompt_bytes
+        o_bytes = cached_o if output_bytes is None else output_bytes
+        d_ms = cached_d if duration_ms is None else duration_ms
+
+        with buf_lock:
+            base_commit = child.base_commit
+            with run_lock:
+                fresh = self.store.get_node(run_id, child_node_id)
+                if fresh is None or fresh.terminating or fresh.status == NodeStatus.CANCELLED:
+                    raise InvariantViolationError(
+                        f"Refusing to merge cancelled/terminating node {child_node_id!r}"
+                    )
+                self.store.transition_node(
+                    run_id, child_node_id, NodeStatus.MERGING, reason="merge_trial"
+                )
+
+            try:
+                res = self.worktrees.merge_child_to_parent_buffer(
+                    run_id=run_id,
+                    parent_node_id=parent_id,
+                    child_node_id=child_node_id,
+                    child_branch=child.work_branch,
+                    child_base_commit=base_commit,
+                    contract=child.contract,
+                )
+            except Exception as exc:
+                # Never leave node stuck in MERGING on unexpected Git/verify error
+                cur = self.store.get_node(run_id, child_node_id)
+                if cur is not None and cur.status == NodeStatus.MERGING:
+                    self.store.transition_node(
+                        run_id, child_node_id, NodeStatus.FAILED, reason=f"merge_error: {exc}"
+                    )
+                raise
+
+            _, per_file = _measure_repo_tracked_bytes(self.repo_root)
+            ctx_bytes = _estimate_scope_context_bytes(per_file, child.contract)
+
+            with run_lock:
+                # Re-check whether prune cancelled this node while verify_cmd was running!
+                post_node = self.store.get_node(run_id, child_node_id)
+                if (
+                    res.status == "MERGED"
+                    and (post_node is None or post_node.terminating or post_node.status == NodeStatus.CANCELLED)
+                ):
+                    if res.savepoint_commit:
+                        self.worktrees.rollback_buffer_to_savepoint(
+                            run_id=run_id,
+                            parent_node_id=parent_id,
+                            savepoint_commit=res.savepoint_commit,
+                        )
+                    raise InvariantViolationError(
+                        f"Node {child_node_id!r} was cancelled during merge; rolled back to savepoint"
+                    )
+
+                self.store.record_merge(
+                    run_id=run_id,
+                    parent_node_id=parent_id,
+                    child_node_id=child_node_id,
+                    status=res.status,
+                    merge_commit=res.merge_commit,
+                    savepoint_commit=res.savepoint_commit,
+                    details={
+                        "violating_files": list(res.violating_files),
+                        "conflict_files": list(res.conflict_files),
+                        "verify_exit_code": res.verify_exit_code,
+                        "verify_output_tail": res.verify_output_tail,
+                    },
+                )
+
+                if res.status == "MERGED":
+                    self.store.transition_node(
+                        run_id, child_node_id, NodeStatus.COMPLETED, reason="merged"
+                    )
+                    files_changed = 0
+                    lines_changed = 0
+                    if child.worktree_path and Path(child.worktree_path).is_dir():
+                        stats = self.worktrees.get_worktree_stats(child.worktree_path, base_commit)
+                        files_changed = stats.files_changed
+                        lines_changed = stats.insertions + stats.deletions
+                    self._record_telemetry_once(
+                        NodeTelemetry(
+                            run_id=run_id,
+                            node_id=child_node_id,
+                            attempt=child.retry_count + 1,
+                            model=child.model,
+                            effort=child.effort,
+                            is_root=False,
+                            outcome="ACCEPTED",
+                            prompt_bytes=p_bytes,
+                            context_bytes=ctx_bytes,
+                            output_bytes=o_bytes,
+                            duration_ms=d_ms,
+                            accepted_files_changed=files_changed,
+                            accepted_lines_changed=lines_changed,
+                            first_pass_auto_merged=(child.retry_count == 0),
+                        )
+                    )
+                else:
+                    if post_node is not None and post_node.status == NodeStatus.MERGING:
+                        self.store.transition_node(
+                            run_id, child_node_id, NodeStatus.FAILED, reason=res.status
+                        )
+                    self._record_telemetry_once(
+                        NodeTelemetry(
+                            run_id=run_id,
+                            node_id=child_node_id,
+                            attempt=child.retry_count + 1,
+                            model=child.model,
+                            effort=child.effort,
+                            is_root=False,
+                            outcome="ROLLED_BACK" if res.status == "VERIFY_FAILED" else "FAILED",
+                            prompt_bytes=p_bytes,
+                            context_bytes=ctx_bytes,
+                            output_bytes=o_bytes,
+                            duration_ms=d_ms,
+                            first_pass_auto_merged=False,
+                        )
+                    )
+            return res
+
+    def prune_subtree(
+        self,
+        *,
+        run_id: str,
+        target_node_id: str,
+        action: ControlAction,
+        reason: str = "",
+    ) -> tuple[str, ...]:
+        """Atomically lock top-down, kill OS process trees bottom-up, clean live_trees, and record telemetry."""
+        run_lock = self._get_run_lock(run_id)
+        with run_lock:
+            nodes = self.store.list_nodes(run_id)
+            plan = compute_prune_plan(nodes, target_node_id, action)
+
+            affected = self.store.apply_control_action(
+                run_id,
+                target_node_id,
+                action,
+                reason=reason,
+            )
+
+            if action in (ControlAction.CANCEL, ControlAction.KILL, ControlAction.REPLAN):
+                _, per_file = _measure_repo_tracked_bytes(self.repo_root)
+                for nid in plan.affected_bottom_up:
+                    with self._lock:
+                        proc_tree = self._live_trees.pop((run_id, nid), None)
+                        p_bytes = self._prompt_bytes.get((run_id, nid), 0)
+                    if proc_tree is not None:
+                        proc_tree.terminate_tree(
+                            exit_code=137 if action == ControlAction.KILL else 143
+                        )
+                        proc_tree.close()
+                    node = nodes.get(nid)
+                    if node is not None and node.role != NodeRole.ROOT:
+                        self._record_telemetry_once(
+                            NodeTelemetry(
+                                run_id=run_id,
+                                node_id=nid,
+                                attempt=node.retry_count + 1,
+                                model=node.model,
+                                effort=node.effort,
+                                is_root=False,
+                                outcome="CANCELLED",
+                                prompt_bytes=p_bytes,
+                                context_bytes=_estimate_scope_context_bytes(per_file, node.contract),
+                            )
+                        )
+
+            return affected
+
+    def escalate(self, event: EscalationEvent) -> EscalationEvent:
+        return self.store.record_escalation(event)
+
+    def get_tree_view(self, run_id: str) -> dict[str, Any]:
+        """Compact structured tree summary for low-token Root consumption & Stage 2 GUI."""
+        meta = self.store.get_run_meta(run_id)
+        if meta is None:
+            raise RuntimeError(f"Run {run_id!r} not found")
+        nodes = self.store.list_nodes(run_id)
+        items: list[dict[str, Any]] = []
+        for node in nodes.values():
+            with self._lock:
+                live = (run_id, node.node_id) in self._live_trees
+            items.append(
+                {
+                    "node_id": node.node_id,
+                    "parent_id": node.parent_id,
+                    "depth": node.depth,
+                    "role": node.role.value,
+                    "model": node.model.value,
+                    "effort": node.effort.value if node.effort else None,
+                    "status": node.status.value,
+                    "terminating": node.terminating,
+                    "dirty_worktree": node.dirty_worktree,
+                    "live_process": live,
+                    "work_branch": node.work_branch,
+                    "buffer_branch": node.buffer_branch,
+                    "base_commit": node.base_commit,
+                    "allowed_paths": node.contract.allowed_paths,
+                }
+            )
+        return {
+            "run_id": run_id,
+            "workflow_version": meta["workflow_version"],
+            "base_branch": meta["base_branch"],
+            "base_commit": meta["base_commit"],
+            "nodes": items,
+        }
+
+    def get_run_metrics(self, run_id: str) -> RunEfficiencyReport:
+        meta = self.store.get_run_meta(run_id)
+        if meta is None:
+            raise RuntimeError(f"Run {run_id!r} not found")
+        records = self.store.list_telemetry(run_id)
+        return compute_run_efficiency(
+            records,
+            run_id=run_id,
+            workflow_version=str(meta["workflow_version"]),
+            repo_code_bytes=int(meta["repo_code_bytes"]),
+        )
+
+    def get_version_trend(self) -> list[dict[str, object]]:
+        with self.store._read_conn() as conn:
+            rows = conn.execute("SELECT run_id FROM runs ORDER BY created_at ASC").fetchall()
+        reports = [self.get_run_metrics(r["run_id"]) for r in rows]
+        return aggregate_version_trend(reports)

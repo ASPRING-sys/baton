@@ -196,6 +196,7 @@ class AgentNode(BaseModel):
     worktree_path: str | None = None
     work_branch: str | None = None
     buffer_branch: str | None = None
+    base_commit: str | None = None
     contract: NodeContract
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)

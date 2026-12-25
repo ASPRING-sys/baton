@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     worktree_path TEXT,
     work_branch TEXT,
     buffer_branch TEXT,
+    base_commit TEXT,
     contract_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -204,6 +205,7 @@ class SQLiteTreeStore:
             worktree_path=row["worktree_path"],
             work_branch=row["work_branch"],
             buffer_branch=row["buffer_branch"],
+            base_commit=row["base_commit"],
             contract=NodeContract.model_validate_json(row["contract_json"]),
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
@@ -317,10 +319,10 @@ class SQLiteTreeStore:
             INSERT INTO nodes (
                 run_id, node_id, parent_id, depth, role, model, effort,
                 status, terminating, dirty_worktree, can_escalate_root, retry_count,
-                worktree_path, work_branch, buffer_branch, contract_json,
+                worktree_path, work_branch, buffer_branch, base_commit, contract_json,
                 created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 node.run_id,
@@ -338,6 +340,7 @@ class SQLiteTreeStore:
                 node.worktree_path,
                 node.work_branch,
                 node.buffer_branch,
+                node.base_commit,
                 node.contract.model_dump_json(),
                 node.created_at.isoformat(),
                 node.updated_at.isoformat(),
@@ -451,6 +454,7 @@ class SQLiteTreeStore:
         worktree_path: str | None = None,
         work_branch: str | None = None,
         buffer_branch: str | None = None,
+        base_commit: str | None = None,
     ) -> AgentNode:
         with self._write_tx() as conn:
             row = conn.execute(
@@ -466,10 +470,11 @@ class SQLiteTreeStore:
                 SET worktree_path = COALESCE(?, worktree_path),
                     work_branch = COALESCE(?, work_branch),
                     buffer_branch = COALESCE(?, buffer_branch),
+                    base_commit = COALESCE(?, base_commit),
                     updated_at = ?
                 WHERE run_id = ? AND node_id = ?
                 """,
-                (worktree_path, work_branch, buffer_branch, now, run_id, node_id),
+                (worktree_path, work_branch, buffer_branch, base_commit, now, run_id, node_id),
             )
             updated = conn.execute(
                 "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",

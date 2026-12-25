@@ -47,3 +47,38 @@ class ProcessSupervisor(Protocol):
     ) -> None: ...
 
     def is_running(self, run_id: str, node_id: str) -> bool: ...
+
+
+from agenttree.supervisor.adapters import (  # noqa: E402
+    AdapterConfigError,
+    CodexAdapter,
+    DshAdapter,
+    MockAdapter,
+    PreparedInvocation,
+    get_adapter,
+)
+from agenttree.supervisor.job_windows import (  # noqa: E402
+    ManagedCommandOutput,
+    ManagedProcessTree,
+    is_pid_alive,
+    run_managed_command,
+)
+from agenttree.supervisor.runner import TreeRuntime, generate_run_id  # noqa: E402
+
+__all__ = [
+    "AdapterConfigError",
+    "AgentAdapter",
+    "CodexAdapter",
+    "DshAdapter",
+    "ExecutionResult",
+    "ManagedCommandOutput",
+    "ManagedProcessTree",
+    "MockAdapter",
+    "PreparedInvocation",
+    "ProcessSupervisor",
+    "TreeRuntime",
+    "generate_run_id",
+    "get_adapter",
+    "is_pid_alive",
+    "run_managed_command",
+]

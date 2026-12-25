@@ -1,0 +1,225 @@
+"""Heterogeneous Agent Adapters (Mock, Codex CLI, DSH NEXT headless).
+
+Strictly reuses the verified local invocation conventions from ~/.agents/skills/:
+- CodexAdapter: strips the 5 CODEX_* IPC env vars, passes --ephemeral,
+  approval_policy="never", model_reasoning_effort=<effort>, and literal stdin.
+- DshAdapter: sets ELECTRON_RUN_AS_NODE=1, validates DSH effort in {low, high, max}
+  and verifies the corresponding account-*.yml overlay, defaults to read-only,
+  and never exposes raw stderr reasoning/credentials.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from agenttree.models import (
+    AgentNode,
+    DSH_SUPPORTED_EFFORTS,
+    EffortLevel,
+    ModelKind,
+    WriteMode,
+)
+
+CODEX_STRIP_ENV_VARS: tuple[str, ...] = (
+    "CODEX_APP_RUNTIME_CLI_PATH",
+    "CODEX_WINDOWS_REGISTERED_CORE",
+    "CODEX_APP_TOOLS_PIPE_PATH",
+    "CODEX_POWERSHELL_PATH",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+)
+
+DSH_PROFILE_FILES: dict[EffortLevel, str] = {
+    EffortLevel.LOW: "account-low.yml",
+    EffortLevel.HIGH: "account.yml",
+    EffortLevel.MAX: "account-max.yml",
+}
+
+
+class AdapterConfigError(RuntimeError):
+    """Raised when an adapter's local binary, effort profile, or permissions are invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedInvocation:
+    cmd: list[str]
+    env: dict[str, str]
+    stdin_text: str | None
+    suppress_stderr: bool = False
+
+
+def _inject_atree_env(
+    env: dict[str, str],
+    node: AgentNode,
+    worktree_path: Path,
+) -> dict[str, str]:
+    out = dict(env)
+    out["ATREE_RUN_ID"] = node.run_id
+    out["ATREE_NODE_ID"] = node.node_id
+    out["ATREE_ROLE"] = node.role.value
+    out["ATREE_DEPTH"] = str(node.depth)
+    out["ATREE_WRITE_MODE"] = node.contract.write_mode.value
+    out["ATREE_WORKTREE_PATH"] = str(worktree_path.resolve())
+    return out
+
+
+class MockAdapter:
+    """Zero-token deterministic Python worker for testing and zero-quota simulation."""
+
+    name = "mock"
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+    ) -> PreparedInvocation:
+        env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
+        src_root = str(Path(__file__).resolve().parents[2])
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root
+        cmd = [sys.executable, "-B", "-m", "agenttree.supervisor.mock_worker"]
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
+class CodexAdapter:
+    """OpenAI Codex CLI adapter aligned with ~/.agents/skills/codex-subagent/SKILL.md."""
+
+    name = "codex"
+
+    def __init__(self, codex_cmd: Path | None = None) -> None:
+        if codex_cmd is not None:
+            self.codex_cmd = codex_cmd
+        else:
+            appdata = os.environ.get("APPDATA", "")
+            self.codex_cmd = Path(appdata) / "npm" / "codex.cmd"
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not self.codex_cmd.is_file():
+            raise AdapterConfigError(f"Codex CLI not found at {self.codex_cmd}")
+
+        effort = node.effort or EffortLevel.MEDIUM
+        sandbox = (
+            "workspace-write"
+            if node.contract.write_mode == WriteMode.WORKTREE_WRITE
+            else "read-only"
+        )
+
+        env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
+        # Mandatory 5 process-local environment resets (case-insensitive on Windows)
+        strip_upper = {k.upper() for k in CODEX_STRIP_ENV_VARS}
+        for existing_key in list(env.keys()):
+            if existing_key.upper() in strip_upper:
+                env.pop(existing_key, None)
+
+        cmd = [
+            str(self.codex_cmd),
+            "exec",
+            "-c",
+            'approval_policy="never"',
+            "-c",
+            f"model_reasoning_effort={effort.value}",
+            "--ephemeral",
+            "-s",
+            sandbox,
+            "-",
+        ]
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
+class DshAdapter:
+    """DeepSeek DSH NEXT headless adapter aligned with ~/.agents/skills/dsh-subagent/SKILL.md."""
+
+    name = "dsh"
+
+    def __init__(
+        self,
+        *,
+        dsh_exe: Path | None = None,
+        dsh_cli_js: Path | None = None,
+        skills_dir: Path | None = None,
+    ) -> None:
+        self.dsh_exe = dsh_exe or Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe")
+        self.dsh_cli_js = dsh_cli_js or Path(
+            r"D:\DSH\DSH NEXT\resources\app.asar\node_modules\@deepseek-ai\dsh\lib\bin.js"
+        )
+        self.skills_dir = skills_dir or (Path.home() / ".agents" / "skills" / "dsh-subagent")
+
+    def resolve_patch_file(self, effort: EffortLevel) -> Path:
+        if effort not in DSH_SUPPORTED_EFFORTS:
+            raise AdapterConfigError(
+                f"DSH does not support effort={effort.value!r}; allowed: low, high, max"
+            )
+        patch = self.skills_dir / DSH_PROFILE_FILES[effort]
+        if not patch.is_file():
+            raise AdapterConfigError(f"DSH effort overlay missing: {patch}")
+        text = patch.read_text(encoding="utf-8")
+        if not re.search(rf"^\s*reasoningEffort:\s*{re.escape(effort.value)}\s*$", text, re.MULTILINE):
+            raise AdapterConfigError(
+                f"DSH effort mismatch in {patch}: expected reasoningEffort: {effort.value}"
+            )
+        return patch
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not self.dsh_exe.is_file():
+            raise AdapterConfigError(f"DSH NEXT executable not found at {self.dsh_exe}")
+
+        effort = node.effort or EffortLevel.LOW
+        patch = self.resolve_patch_file(effort)
+
+        # Default strictly to read-only; only allow worktree writes when contract explicitly requests it.
+        perm_mode = (
+            "workspace-write"
+            if node.contract.write_mode == WriteMode.WORKTREE_WRITE
+            else "read-only"
+        )
+
+        env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+
+        cmd = [
+            str(self.dsh_exe),
+            str(self.dsh_cli_js),
+            "--profile",
+            "headless",
+            "--patch",
+            str(patch),
+            "--permission-mode",
+            perm_mode,
+            prompt,
+        ]
+        # Never expose raw stderr reasoning/credentials into structured reports
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=None, suppress_stderr=True)
+
+
+def get_adapter(model: ModelKind) -> MockAdapter | CodexAdapter | DshAdapter:
+    if model == ModelKind.MOCK:
+        return MockAdapter()
+    if model == ModelKind.CODEX:
+        return CodexAdapter()
+    if model == ModelKind.DSH:
+        return DshAdapter()
+    raise AdapterConfigError(
+        f"Model {model.value!r} is an entry/interactive role and has no headless subprocess adapter"
+    )
