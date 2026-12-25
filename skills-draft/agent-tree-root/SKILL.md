@@ -21,7 +21,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      atree init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
      （若当前目录是新建空文件夹尚未 `git init`，`atree init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
-3. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；仅当用户主动要求打开可视化监控面板时，才按需启动 `atree serve --repo . --port 18731`。
+3. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；GUI（`atree serve --repo . --port 18731`）纯粹作为实时全局任务状态可视化面板，会自动跟随最新的活跃 Run，用户可随时在内置浏览器中查看进度、Token 与效率，且不会阻塞对话工作流。
 
 ## 2. 铁律：所有控制操作必须走 `atree` Runtime
 
@@ -44,5 +44,10 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - 遇到 `L3/L4` 异常时停下，在当前对话中向用户说明证据并请求裁决。
 4. **逐级 4 关自动验收**：子节点干净退出后（Runtime 已自动提交改动），调用 `atree merge --repo . --child <child_id>` 合入父节点 Merge Buffer；仅在越界、冲突或 `verify_cmd` 失败时介入。
 5. **对话内汇报与人工确认合入 `main`**：
-   - 全部子节点收口后，运行 `atree report --repo .`，向用户直接呈现**变更总结、实测 Token 分模型账单与效率指标**，并询问用户是否确认合入基线分支；
+   - 全部子节点收口后，Root 模型**必须**运行 `atree report --repo .`，并在给用户的回复中随任务交付物一并包含**全部**以下内容：
+     - **任务交付结果**（改了什么、验证结果）；
+     - **全局树形执行状态**（各节点模型、状态、交接轨迹）；
+     - **分模型实测/估算 Token 账单与浪费统计**；
+     - **Token 效率指标与跨版本趋势对比**（`Workflow Efficiency Trend`，验证“越用越省”飞轮效果）；
+     - 明确询问用户是否确认执行 `atree finalize` 合入主分支。
    - **仅在用户明确确认后**，执行 `atree finalize --repo .` 将已验收的 `root/buffer` 合入主分支。
