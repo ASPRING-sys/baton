@@ -53,9 +53,11 @@ from agenttree.supervisor.adapters import (  # noqa: E402
     AdapterConfigError,
     CodexAdapter,
     DshAdapter,
+    DshProAdapter,
     MockAdapter,
     PreparedInvocation,
     get_adapter,
+    is_codex_quota_exhausted,
 )
 from agenttree.supervisor.job_windows import (  # noqa: E402
     ManagedCommandOutput,
@@ -70,6 +72,7 @@ __all__ = [
     "AgentAdapter",
     "CodexAdapter",
     "DshAdapter",
+    "DshProAdapter",
     "ExecutionResult",
     "ManagedCommandOutput",
     "ManagedProcessTree",
@@ -79,6 +82,7 @@ __all__ = [
     "TreeRuntime",
     "generate_run_id",
     "get_adapter",
+    "is_codex_quota_exhausted",
     "is_pid_alive",
     "run_managed_command",
 ]

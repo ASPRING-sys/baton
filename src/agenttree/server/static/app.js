@@ -11,6 +11,23 @@ const state = {
   panY: 80,
   zoom: 1.0,
   pruneTargetNodeId: null,
+  expandedHandoffs: new Set(),
+};
+
+const MODEL_LABEL = {
+  antigravity: "Antigravity",
+  codex: "Codex",
+  dsh: "V4.1-Flash",
+  dsh_pro: "V4-Pro",
+  mock: "Mock",
+  human: "Human",
+};
+
+const HANDOFF_REASON_ZH = {
+  QUOTA_EXHAUSTED: "额度耗尽",
+  AUTO_ESCALATE: "能力升级",
+  MANUAL_HANDOFF: "手动交接",
+  ERROR_FALLBACK: "异常接管",
 };
 
 const CARD_W = 256;
@@ -157,6 +174,11 @@ function edgeHealthClass(child) {
   return "edge-running";
 }
 
+function fmtModelBadge(model, effort) {
+  const label = MODEL_LABEL[model] || model;
+  return effort ? `${label}:${effort}` : label;
+}
+
 function renderSummaryBar() {
   const m = state.tree?.metrics;
   if (!m) {
@@ -186,7 +208,7 @@ function renderSummaryBar() {
         (b) => `
         <span class="model-spend-pill ms-${escapeHtml(b.model)}"
               title="输入 ${b.input_tokens} / 输出 ${b.output_tokens} / 有效 ${b.useful_tokens} / 浪费 ${b.wasted_tokens} / 加权额度成本 ${b.weighted_quota_cost}">
-          <strong>${escapeHtml(b.model)}</strong>
+          <strong>${escapeHtml(MODEL_LABEL[b.model] || b.model)}</strong>
           <span>${fmtTok(b.total_tokens)}</span>
           <span class="ms-share">(${Math.round(b.token_share * 100)}%)</span>
         </span>`
@@ -254,9 +276,9 @@ function renderTree() {
       }
     }
 
-    const modelBadge = `${escapeHtml(node.model)}${node.effort ? `:${escapeHtml(node.effort)}` : ""}`;
+    const modelBadge = escapeHtml(fmtModelBadge(node.model, node.effort));
     const statusLabel = STATUS_ZH[node.status] || node.status;
-    const tok = node.token_usage || { total_tokens: 0, wasted_tokens: 0, is_measured: false };
+    const tok = node.token_usage || { total_tokens: 0, wasted_tokens: 0, is_measured: false, by_model: {} };
     const tokTag = tok.total_tokens > 0 ? (tok.is_measured ? "实" : "估") : "";
     const wasteHtml =
       tok.wasted_tokens > 0
@@ -270,25 +292,100 @@ function renderTree() {
       alertHtml = `<div class="warn-banner">⚠ 路径重叠: ${escapeHtml(node.sibling_overlaps.join(", "))}</div>`;
     }
 
-    cardsHtml += `
-      <div class="node-card st-${escapeHtml(node.status)} ${state.selectedNodeId === node.node_id ? "selected" : ""}"
-           data-node-id="${escapeHtml(node.node_id)}"
-           style="left:${pos.x}px;top:${pos.y}px">
-        <div class="node-top">
-          <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
-          <span class="node-id">${escapeHtml(node.node_id)}</span>
+    const handoffs = node.handoffs || [];
+    const hasHandoff = handoffs.length > 0;
+    const isExpanded = hasHandoff && state.expandedHandoffs.has(node.node_id);
+
+    if (isExpanded) {
+      const latestHo = handoffs[handoffs.length - 1];
+      const prevBadge = escapeHtml(fmtModelBadge(latestHo.from_model, latestHo.from_effort));
+      const reasonText = escapeHtml(HANDOFF_REASON_ZH[latestHo.reason] || latestHo.reason);
+      const prevTok = latestHo.from_tokens || (tok.by_model?.[latestHo.from_model] ?? 0);
+      const currTok = tok.by_model?.[node.model] ?? Math.max(0, (tok.total_tokens || 0) - prevTok);
+      const spShort = latestHo.savepoint_commit ? latestHo.savepoint_commit.slice(0, 7) : "clean";
+      const bufTag = latestHo.transferred_buffer ? "Worktree + Buffer权限" : "Worktree + 上下文";
+
+      cardsHtml += `
+        <div class="node-card has-handoff handoff-expanded st-${escapeHtml(node.status)} ${state.selectedNodeId === node.node_id ? "selected" : ""}"
+             data-node-id="${escapeHtml(node.node_id)}"
+             style="left:${pos.x}px;top:${pos.y}px">
+          <div class="handoff-layer-prev">
+            <div class="node-top">
+              <span class="pill pill-${escapeHtml(latestHo.from_model)}">${prevBadge}</span>
+              <button class="handoff-toggle-btn" data-toggle-handoff="${escapeHtml(node.node_id)}" title="收起交接双层视图">🔄 收起 ▴</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:10px;color:var(--text-muted);font-family:var(--font-mono);">
+              <span>已交接 · ${reasonText}</span>
+              <span><strong>${fmtTok(prevTok)}</strong> tok · sp:${escapeHtml(spShort)}</span>
+            </div>
+          </div>
+          <div class="handoff-bridge">
+            <span>↓ 移交 ${escapeHtml(bufTag)}</span>
+            <span>${latestHo.merged_children_snapshot?.length || 0} 子节点保留</span>
+          </div>
+          <div class="handoff-layer-curr">
+            <div class="node-top">
+              <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
+              <span class="node-id">${escapeHtml(node.node_id)}</span>
+            </div>
+            <div class="node-task" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
+            ${alertHtml}
+            <div class="node-bottom">
+              <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
+              <span class="node-tok" title="现任接管阶段消耗 ${currTok} tok，节点总计 ${tok.total_tokens} tok">
+                <strong>${fmtTok(currTok)}</strong> tok (总 ${fmtTok(tok.total_tokens)})
+              </span>
+            </div>
+          </div>
         </div>
-        <div class="node-task" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
-        ${alertHtml}
-        <div class="node-bottom">
-          <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
-          <span class="node-tok" title="输入 ${tok.input_tokens || 0} / 输出 ${tok.output_tokens || 0} (${tok.is_measured ? "实测" : "字节估算"})">
-            <strong>${fmtTok(tok.total_tokens)}</strong> tok${tokTag ? `·${tokTag}` : ""}
-            ${wasteHtml}
-          </span>
+      `;
+    } else if (hasHandoff) {
+      const latestHo = handoffs[handoffs.length - 1];
+      const prevBadge = escapeHtml(fmtModelBadge(latestHo.from_model, latestHo.from_effort));
+      cardsHtml += `
+        <div class="node-card has-handoff st-${escapeHtml(node.status)} ${state.selectedNodeId === node.node_id ? "selected" : ""}"
+             data-node-id="${escapeHtml(node.node_id)}"
+             style="left:${pos.x}px;top:${pos.y}px">
+          <div class="node-top">
+            <div class="handoff-trail">
+              <span class="pill pill-${escapeHtml(latestHo.from_model)}" style="opacity:0.72;">${prevBadge}</span>
+              <span class="handoff-arrow">➔</span>
+              <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
+            </div>
+            <button class="handoff-toggle-btn" data-toggle-handoff="${escapeHtml(node.node_id)}" title="展开查看上下两层交接现场">🔄 ${handoffs.length}次 ▾</button>
+          </div>
+          <div class="node-task" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
+          ${alertHtml}
+          <div class="node-bottom">
+            <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
+            <span class="node-tok" title="节点总计 ${tok.total_tokens} tok（含交接前后多模型汇总）">
+              <strong>${fmtTok(tok.total_tokens)}</strong> tok${tokTag ? `·${tokTag}` : ""}
+              ${wasteHtml}
+            </span>
+          </div>
         </div>
-      </div>
-    `;
+      `;
+    } else {
+      cardsHtml += `
+        <div class="node-card st-${escapeHtml(node.status)} ${state.selectedNodeId === node.node_id ? "selected" : ""}"
+             data-node-id="${escapeHtml(node.node_id)}"
+             style="left:${pos.x}px;top:${pos.y}px">
+          <div class="node-top">
+            <span class="pill pill-${escapeHtml(node.model)}">${modelBadge}</span>
+            <span class="node-id">${escapeHtml(node.node_id)}</span>
+          </div>
+          <div class="node-task" title="${escapeHtml(node.contract.title)}">${escapeHtml(node.contract.title)}</div>
+          ${alertHtml}
+          <div class="node-bottom">
+            <span class="status-chip sc-${escapeHtml(node.status)}">${escapeHtml(statusLabel)}</span>
+            <span class="node-tok" title="输入 ${tok.input_tokens || 0} / 输出 ${tok.output_tokens || 0} (${tok.is_measured ? "实测" : "字节估算"})">
+              <strong>${fmtTok(tok.total_tokens)}</strong> tok${tokTag ? `·${tokTag}` : ""}
+              ${wasteHtml}
+            </span>
+          </div>
+        </div>
+      `;
+    }
   }
 
   svg.innerHTML = svgHtml;
@@ -298,6 +395,19 @@ function renderTree() {
     el.addEventListener("click", (e) => {
       e.stopPropagation();
       selectNode(el.dataset.nodeId);
+    });
+  });
+
+  nodesLayer.querySelectorAll("[data-toggle-handoff]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const nid = btn.dataset.toggleHandoff;
+      if (state.expandedHandoffs.has(nid)) {
+        state.expandedHandoffs.delete(nid);
+      } else {
+        state.expandedHandoffs.add(nid);
+      }
+      renderTree();
     });
   });
 
@@ -385,8 +495,61 @@ function renderInspectorContract(detail) {
   const panel = $("tab-contract");
   const c = detail.contract;
   const nodeObj = state.tree?.nodes?.find((n) => n.node_id === detail.node_id);
-  const tok = nodeObj?.token_usage || { input_tokens: 0, output_tokens: 0, total_tokens: 0, wasted_tokens: 0, attempts: 0, rework_attempts: 0 };
+  const tok = nodeObj?.token_usage || { input_tokens: 0, output_tokens: 0, total_tokens: 0, wasted_tokens: 0, attempts: 0, rework_attempts: 0, by_model: {} };
+  const handoffs = nodeObj?.handoffs || [];
   const canMerge = detail.node_id !== "root" && detail.status === "RUNNING";
+  const canHandoff = detail.status !== "COMPLETED" && detail.status !== "CANCELLED";
+
+  const handoffHistoryHtml = handoffs.length
+    ? `
+    <div class="section-block">
+      <div class="section-label">交接记录 (${handoffs.length})</div>
+      ${handoffs
+        .map(
+          (ho) => `
+        <div class="handoff-hist-card">
+          <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);margin-bottom:4px;">
+            <strong>${escapeHtml(fmtModelBadge(ho.from_model, ho.from_effort))} ➔ ${escapeHtml(fmtModelBadge(ho.to_model, ho.to_effort))}</strong>
+            <span style="color:#f5d0fe;">${escapeHtml(HANDOFF_REASON_ZH[ho.reason] || ho.reason)}</span>
+          </div>
+          <div style="font-family:var(--font-mono);font-size:10px;color:var(--text-muted);margin-bottom:4px;">
+            Savepoint: ${escapeHtml(ho.savepoint_commit ? ho.savepoint_commit.slice(0, 8) : "none")} | Buffer移交: ${ho.transferred_buffer ? "是" : "否"} | 前任消耗: ${ho.from_tokens} tok
+          </div>
+          <pre style="margin:0;white-space:pre-wrap;font-size:10px;color:var(--text-muted);max-height:110px;overflow-y:auto;">${escapeHtml(ho.context_summary)}</pre>
+        </div>`
+        )
+        .join("")}
+    </div>`
+    : "";
+
+  const handoffFormHtml = canHandoff
+    ? `
+    <div class="section-block">
+      <div class="section-label">🔄 原地无缝交接（移交 Worktree + Buffer 权限）</div>
+      <form id="form-handoff-node" style="display:flex;flex-direction:column;gap:6px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <select name="to_model" class="select-input">
+            <option value="dsh_pro" selected>V4-Pro (DeepSeek-V4-Pro)</option>
+            <option value="dsh">V4.1-Flash</option>
+            <option value="codex">Codex (GPT)</option>
+            <option value="antigravity">Antigravity (Gemini)</option>
+          </select>
+          <select name="to_effort" class="select-input">
+            <option value="high" selected>effort: high</option>
+            <option value="low">effort: low</option>
+            <option value="max">effort: max</option>
+          </select>
+        </div>
+        <select name="reason" class="select-input">
+          <option value="QUOTA_EXHAUSTED" selected>原因：额度耗尽自动/人工接管</option>
+          <option value="AUTO_ESCALATE">原因：任务超纲升级模型</option>
+          <option value="MANUAL_HANDOFF">原因：手动指定切换</option>
+        </select>
+        <input name="note" type="text" placeholder="交接备注（可选，例如剩余待办）" />
+        <button type="submit" class="btn btn-sm btn-accent">🔄 封存 Savepoint 并立即交接</button>
+      </form>
+    </div>`
+    : "";
 
   panel.innerHTML = `
     <div class="section-block">
@@ -400,6 +563,9 @@ function renderInspectorContract(detail) {
         <div>浪费: <span style="color:var(--rose)">${tok.wasted_tokens || 0}</span> (${tok.rework_attempts || 0} 次返工)</div>
       </div>
     </div>
+
+    ${handoffHistoryHtml}
+    ${handoffFormHtml}
 
     <div class="section-block">
       <div class="section-label">任务契约</div>
@@ -449,6 +615,32 @@ function renderInspectorContract(detail) {
   panel.querySelectorAll("[data-quick-ctrl]").forEach((btn) => {
     btn.addEventListener("click", () => runControlAction(detail.node_id, btn.dataset.quickCtrl));
   });
+
+  const hoForm = panel.querySelector("#form-handoff-node");
+  if (hoForm) {
+    hoForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await api(`/api/runs/${state.currentRunId}/nodes/${detail.node_id}/handoff`, {
+          method: "POST",
+          body: JSON.stringify({
+            to_model: fd.get("to_model"),
+            to_effort: fd.get("to_effort") || null,
+            reason: fd.get("reason"),
+            note: fd.get("note") || "",
+          }),
+        });
+        state.tree = res.tree;
+        state.expandedHandoffs.add(detail.node_id);
+        renderTree();
+        toast(`已将 ${detail.node_id} 无缝交接给 ${fmtModelBadge(res.handoff.to_model, res.handoff.to_effort)}`);
+        selectNode(detail.node_id);
+      } catch (err) {
+        toast(`交接失败: ${err.message}`, true);
+      }
+    });
+  }
 }
 
 function renderGatesPanel() {

@@ -24,6 +24,7 @@ from agenttree.models import (
     EffortLevel,
     EscalationErrorType,
     EscalationEvent,
+    HandoffReason,
     ModelKind,
     NodeContract,
     NodeRole,
@@ -63,8 +64,8 @@ class CreateRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     goal: str = Field(min_length=1, max_length=2000)
-    root_agent: Literal["antigravity", "codex", "dsh", "human"] = "antigravity"
-    workflow_version: str = Field(default="v0.2-gui", min_length=1, max_length=40)
+    root_agent: Literal["antigravity", "codex", "dsh", "dsh_pro", "human"] = "antigravity"
+    workflow_version: str = Field(default="v0.3-handoff", min_length=1, max_length=40)
     max_depth: int = Field(default=3, ge=1, le=8)
     max_parallel_codex: int = Field(default=2, ge=0, le=16)
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
@@ -116,6 +117,15 @@ class ControlNodeRequest(BaseModel):
 
     action: ControlAction
     reason: str = Field(default="", max_length=500)
+
+
+class HandoffNodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to_model: ModelKind
+    to_effort: EffortLevel | None = None
+    reason: HandoffReason = HandoffReason.MANUAL_HANDOFF
+    note: str = Field(default="", max_length=500)
 
 
 class EscalateRequest(BaseModel):
@@ -270,6 +280,10 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
     overlaps = _compute_sibling_overlaps(nodes_map)
     pending_escalations = _list_pending_escalations(runtime, run_id)
     escalated_sources = {item["escalation"].get("source_node_id") for item in pending_escalations}
+    all_handoffs = runtime.store.list_handoffs(run_id)
+    handoffs_by_node: dict[str, list[dict[str, Any]]] = {}
+    for ho in all_handoffs:
+        handoffs_by_node.setdefault(ho.node_id, []).append(ho.model_dump(mode="json"))
     metrics = runtime.get_run_metrics(run_id)
     latest_seq = _get_latest_seq(runtime, run_id)
 
@@ -328,7 +342,9 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
                     "useful_tokens": 0,
                     "wasted_tokens": 0,
                     "is_measured": False,
+                    "by_model": {},
                 },
+                "handoffs": handoffs_by_node.get(node.node_id, []),
                 "sibling_overlaps": overlaps.get(node.node_id, []),
                 "has_pending_escalation": node.node_id in escalated_sources,
                 "updated_at": node.updated_at.isoformat(),
@@ -581,6 +597,28 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             "tree": _build_rich_tree_payload(runtime, rid),
         }
 
+    @app.post("/api/runs/{run_id}/nodes/{node_id}/handoff")
+    def api_handoff_node(run_id: str, node_id: str, req: HandoffNodeRequest) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        nid = _validate_node_id_or_400(node_id)
+        try:
+            node, record, _ = runtime.handoff_node(
+                run_id=rid,
+                node_id=nid,
+                to_model=req.to_model,
+                to_effort=req.to_effort,
+                reason=req.reason,
+                note=req.note,
+                resume_with_adapter=False,
+            )
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "node": node.model_dump(mode="json"),
+            "handoff": record.model_dump(mode="json"),
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
+
     @app.post("/api/runs/{run_id}/escalations")
     def api_create_escalation(run_id: str, req: EscalateRequest) -> dict[str, Any]:
         rid = _validate_run_id_or_400(run_id)
@@ -753,12 +791,13 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     def api_demo_mock_tree() -> dict[str, Any]:
         """Create a zero-token interactive 3-level Mock tree demonstrating all GUI states."""
         hs = runtime.init_run(
-            goal="Zero-Token Interactive Demo: Worktree Isolation, Merge Buffer, Overlap Alert & L3 Human Gate",
+            goal="Zero-Token Interactive Demo: Codex->V4-Pro Seamless Handoff, Worktree Isolation, Overlap Alert & L3 Gate",
             root_agent=ModelKind.ANTIGRAVITY,
-            workflow_version="v0.2-gui-demo",
+            workflow_version="v0.3-handoff-demo",
             write_handshake=False,
         )
         rid = hs.run_id
+        # Manager A (Core): starts on Codex:high, merges child n-core-1, then seamlessly hands off to V4-Pro!
         runtime.spawn_and_run(
             run_id=rid,
             parent_id="root",
@@ -766,13 +805,38 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             role=NodeRole.MANAGER,
             model=ModelKind.MOCK,
             contract=NodeContract(
-                title="Core Runtime Module",
-                goal="Own core state & worktree changes",
+                title="Core Runtime & Merge Engine",
+                goal="Own core state & Merge Buffer orchestration",
                 allowed_paths=["demo/core/"],
             ),
-            prompt=json.dumps({"mode": "noop"}),
+            prompt=json.dumps(
+                {
+                    "mode": "commit",
+                    "file": "demo/core/engine.py",
+                    "content": "class Engine:\n    pass  # WIP before Codex quota handoff\n",
+                }
+            ),
         )
+        # Switch n-core label to codex:high for realistic pre-handoff state, record codex spend
+        with runtime.store._write_tx() as conn:
+            conn.execute(
+                "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
+                (ModelKind.CODEX.value, EffortLevel.HIGH.value, rid, "n-core"),
+            )
         runtime.store.transition_node(rid, "n-core", NodeStatus.WAITING_CHILDREN, reason="delegating")
+        runtime.store.record_telemetry(
+            NodeTelemetry(
+                run_id=rid,
+                node_id="n-core",
+                attempt=1,
+                model=ModelKind.CODEX,
+                effort=EffortLevel.HIGH,
+                outcome="ACCEPTED",
+                prompt_bytes=2100,
+                context_bytes=5600,
+                output_bytes=1400,
+            )
+        )
 
         runtime.spawn_and_run(
             run_id=rid,
@@ -781,7 +845,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             role=NodeRole.LEAF,
             model=ModelKind.MOCK,
             contract=NodeContract(
-                title="Store Patch (Auto-Merged)",
+                title="Store Patch (V4.1-Flash 自动合入)",
                 goal="Implement atomic event cursor",
                 allowed_paths=["demo/core/store.py"],
             ),
@@ -793,7 +857,36 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 }
             ),
         )
+        with runtime.store._write_tx() as conn:
+            conn.execute(
+                "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
+                (ModelKind.DSH.value, EffortLevel.LOW.value, rid, "n-core-1"),
+            )
         runtime.merge_child(run_id=rid, child_node_id="n-core-1")
+
+        # Execute REAL in-place handoff on n-core: codex:high -> dsh_pro:high (transfers Worktree + Buffer!)
+        runtime.handoff_node(
+            run_id=rid,
+            node_id="n-core",
+            to_model=ModelKind.DSH_PRO,
+            to_effort=EffortLevel.HIGH,
+            reason=HandoffReason.QUOTA_EXHAUSTED,
+            note="Codex 5h 额度耗尽，已自动封存 Savepoint 并将 n-core/work 与 n-core/buffer 验收权无缝移交给 DeepSeek-V4-Pro。",
+            resume_with_adapter=False,
+        )
+        runtime.store.record_telemetry(
+            NodeTelemetry(
+                run_id=rid,
+                node_id="n-core",
+                attempt=2,
+                model=ModelKind.DSH_PRO,
+                effort=EffortLevel.HIGH,
+                outcome="ACCEPTED",
+                prompt_bytes=1260,
+                context_bytes=2800,
+                output_bytes=1050,
+            )
+        )
 
         runtime.spawn_and_run(
             run_id=rid,
@@ -828,6 +921,11 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             ),
             prompt=json.dumps({"mode": "noop"}),
         )
+        with runtime.store._write_tx() as conn:
+            conn.execute(
+                "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
+                (ModelKind.DSH_PRO.value, EffortLevel.HIGH.value, rid, "n-ui"),
+            )
         runtime.store.transition_node(rid, "n-ui", NodeStatus.WAITING_CHILDREN, reason="delegating")
 
         runtime.spawn_and_run(
@@ -864,6 +962,11 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             ),
             prompt=json.dumps({"mode": "noop"}),
         )
+        with runtime.store._write_tx() as conn:
+            conn.execute(
+                "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
+                (ModelKind.DSH.value, EffortLevel.HIGH.value, rid, "n-ui-audit"),
+            )
         runtime.escalate(
             EscalationEvent(
                 event_id=f"evt-demo-{secrets.token_hex(4)}",
@@ -878,8 +981,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             )
         )
 
-        # Record realistic passive planning telemetry for Root (Antigravity) + active nodes so
-        # the per-model and per-node token ledger is immediately informative in Demo mode.
+        # Record realistic passive telemetry for Root + active/failed nodes
         runtime.store.record_telemetry(
             NodeTelemetry(
                 run_id=rid,
@@ -898,7 +1000,8 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 run_id=rid,
                 node_id="n-core-2",
                 attempt=1,
-                model=ModelKind.MOCK,
+                model=ModelKind.DSH,
+                effort=EffortLevel.LOW,
                 outcome="IN_PROGRESS",
                 prompt_bytes=840,
                 context_bytes=2800,
@@ -910,7 +1013,8 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 run_id=rid,
                 node_id="n-ui-audit",
                 attempt=1,
-                model=ModelKind.MOCK,
+                model=ModelKind.DSH,
+                effort=EffortLevel.HIGH,
                 outcome="FAILED",
                 prompt_bytes=1050,
                 context_bytes=4200,

@@ -121,17 +121,30 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
         assert msg["type"] == "snapshot"
         assert msg["tree"]["run_id"] == run_id
 
-    # 7. Zero-token demo mock-tree + Human Gate resolution + per-model/node ledger + cleanup
+    # 7. Zero-token demo mock-tree + Codex->V4-Pro handoff + Human Gate + per-model ledger + cleanup
     demo = client.post("/api/demo/mock-tree")
     assert demo.status_code == 200
     demo_tree = demo.json()
     assert len(demo_tree["nodes"]) == 7
     assert len(demo_tree["pending_escalations"]) == 1
     assert "antigravity" in demo_tree["metrics"]["by_model"]
-    assert "mock" in demo_tree["metrics"]["by_model"]
+    assert "codex" in demo_tree["metrics"]["by_model"]
+    assert "dsh_pro" in demo_tree["metrics"]["by_model"]
+    assert "dsh" in demo_tree["metrics"]["by_model"]
     demo_nodes = {n["node_id"]: n for n in demo_tree["nodes"]}
     assert demo_nodes["root"]["token_usage"]["total_tokens"] > 0
     assert demo_nodes["n-ui-audit"]["token_usage"]["wasted_tokens"] > 0
+    assert len(demo_nodes["n-core"]["handoffs"]) == 1
+    assert demo_nodes["n-core"]["handoffs"][0]["from_model"] == "codex"
+    assert demo_nodes["n-core"]["handoffs"][0]["to_model"] == "dsh_pro"
+
+    # Manual GUI handoff API works on active node
+    ho_res = client.post(
+        f"/api/runs/{demo_tree['run_id']}/nodes/n-core-2/handoff",
+        json={"to_model": "dsh_pro", "to_effort": "high", "reason": "MANUAL_HANDOFF", "note": "upgrade"},
+    )
+    assert ho_res.status_code == 200
+    assert ho_res.json()["node"]["model"] == "dsh_pro"
 
     eid = demo_tree["pending_escalations"][0]["event_id"]
     resolved = client.post(

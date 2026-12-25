@@ -37,6 +37,10 @@ DEFAULT_QUOTA_WEIGHTS: dict[tuple[ModelKind, EffortLevel | None], float] = {
     (ModelKind.DSH, EffortLevel.HIGH): 1.0,
     (ModelKind.DSH, EffortLevel.MAX): 2.5,
     (ModelKind.DSH, None): 1.0,
+    (ModelKind.DSH_PRO, EffortLevel.LOW): 1.5,
+    (ModelKind.DSH_PRO, EffortLevel.HIGH): 3.0,
+    (ModelKind.DSH_PRO, EffortLevel.MAX): 5.0,
+    (ModelKind.DSH_PRO, None): 3.0,
     (ModelKind.MOCK, None): 0.0,
     (ModelKind.HUMAN, None): 0.0,
 }
@@ -208,7 +212,7 @@ class ModelTokenBreakdown(BaseModel):
 
 
 class NodeTokenSummary(BaseModel):
-    """Per-node cumulative token spend across all attempts for GUI card display."""
+    """Per-node cumulative token spend across all attempts and handed-off models."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -221,6 +225,7 @@ class NodeTokenSummary(BaseModel):
     useful_tokens: int = Field(ge=0)
     wasted_tokens: int = Field(ge=0)
     is_measured: bool = False
+    by_model: dict[str, int] = Field(default_factory=dict)
 
 
 class RunEfficiencyReport(BaseModel):
@@ -345,6 +350,7 @@ def compute_run_efficiency(
                 "useful": 0,
                 "wasted": 0,
                 "measured_all": True,
+                "by_model": {},
             },
         )
         n_bucket["attempts"] = int(n_bucket["attempts"]) + 1
@@ -356,6 +362,8 @@ def compute_run_efficiency(
         n_bucket["in_tok"] = int(n_bucket["in_tok"]) + in_tok
         n_bucket["out_tok"] = int(n_bucket["out_tok"]) + out_tok
         n_bucket["measured_all"] = bool(n_bucket["measured_all"]) and both_measured
+        per_m: dict[str, int] = n_bucket["by_model"]  # type: ignore[assignment]
+        per_m[rec.model.value] = per_m.get(rec.model.value, 0) + node_tok
 
     by_model: dict[str, ModelTokenBreakdown] = {}
     for m_kind, mb in sorted(model_acc.items(), key=lambda kv: kv[0].value):
@@ -389,6 +397,7 @@ def compute_run_efficiency(
             useful_tokens=int(nb["useful"]),
             wasted_tokens=int(nb["wasted"]),
             is_measured=bool(nb["measured_all"]) and int(nb["attempts"]) > 0,
+            by_model=dict(nb["by_model"]),  # type: ignore[arg-type]
         )
 
     measured_coverage = (
@@ -419,7 +428,9 @@ def compute_run_efficiency(
     accepted_non_root = [r for r in accepted if not r.is_root]
     dsh_offload: float | None = None
     if accepted_non_root:
-        dsh_done = sum(1 for r in accepted_non_root if r.model == ModelKind.DSH)
+        dsh_done = sum(
+            1 for r in accepted_non_root if r.model in (ModelKind.DSH, ModelKind.DSH_PRO)
+        )
         dsh_offload = round(dsh_done / len(accepted_non_root), 4)
 
     baseline_weight = lookup_quota_weight(baseline_model, baseline_effort, weights)

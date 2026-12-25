@@ -23,6 +23,8 @@ from agenttree.models import (
     ControlAction,
     EffortLevel,
     EscalationEvent,
+    HandoffReason,
+    HandoffRecord,
     ModelKind,
     NodeContract,
     NodeRole,
@@ -34,7 +36,7 @@ from agenttree.models import (
 from agenttree.state_machine import check_changed_files_in_scope, compute_prune_plan
 from agenttree.store import InvariantViolationError, SQLiteTreeStore
 from agenttree.supervisor import ExecutionResult
-from agenttree.supervisor.adapters import get_adapter
+from agenttree.supervisor.adapters import get_adapter, is_codex_quota_exhausted
 from agenttree.supervisor.job_windows import ManagedProcessTree
 from agenttree.worktree import GitWorktreeManager, MergeResult
 
@@ -258,6 +260,10 @@ class TreeRuntime:
         if model == ModelKind.DSH and active_of_model >= policy.max_parallel_dsh:
             raise InvariantViolationError(
                 f"DSH parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh})"
+            )
+        if model == ModelKind.DSH_PRO and active_of_model >= policy.max_parallel_dsh_pro:
+            raise InvariantViolationError(
+                f"DSH-Pro parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh_pro})"
             )
 
     def spawn_child_async(
@@ -711,6 +717,208 @@ class TreeRuntime:
 
     def escalate(self, event: EscalationEvent) -> EscalationEvent:
         return self.store.record_escalation(event)
+
+    def _create_handoff_savepoint(
+        self,
+        node: AgentNode,
+        from_model: ModelKind,
+        to_model: ModelKind,
+        reason: HandoffReason,
+    ) -> tuple[str | None, str]:
+        """Commit any WIP changes in node's worktree as a handoff savepoint and summarize diff."""
+        if not node.worktree_path or not Path(node.worktree_path).is_dir():
+            return None, ""
+        wt_path = self.worktrees._assert_contained_path(Path(node.worktree_path))
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        if status_proc.stdout.strip():
+            subprocess.run(
+                ["git", "add", "-A"],
+                cwd=str(wt_path),
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            msg = (
+                f"atree(handoff): savepoint {node.node_id} "
+                f"{from_model.value} -> {to_model.value} ({reason.value})"
+            )
+            subprocess.run(
+                ["git", "commit", "-m", msg],
+                cwd=str(wt_path),
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+        head_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        savepoint = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+
+        diff_stat = ""
+        if node.base_commit:
+            stat_proc = subprocess.run(
+                ["git", "diff", "--stat", f"{node.base_commit}..HEAD", "--"],
+                cwd=str(wt_path),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            diff_stat = (stat_proc.stdout or "").strip()[-1200:]
+        return savepoint, diff_stat
+
+    def handoff_node(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        to_model: ModelKind,
+        to_effort: EffortLevel | None = None,
+        reason: HandoffReason = HandoffReason.MANUAL_HANDOFF,
+        note: str = "",
+        resume_with_adapter: bool = False,
+        timeout_s: float = 180.0,
+    ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None]:
+        """Seamlessly hand off an active node (Worktree + Merge Buffer + compressed context) in-place."""
+        run_lock = self._get_run_lock(run_id)
+        with run_lock:
+            node = self.store.get_node(run_id, node_id)
+            if node is None:
+                raise RuntimeError(f"Node {node_id!r} not found in run {run_id!r}")
+
+            if to_model != node.model:
+                self._enforce_parallel_quota(run_id, to_model)
+
+            # Stop any currently running predecessor OS process tree cleanly first
+            with self._lock:
+                live_tree = self._live_trees.pop((run_id, node_id), None)
+            if live_tree is not None:
+                live_tree.terminate_tree(exit_code=143)
+                live_tree.close()
+
+            # Create WIP savepoint commit in the node's isolated Worktree so zero work is lost
+            savepoint, diff_stat = self._create_handoff_savepoint(node, node.model, to_model, reason)
+
+            # Capture completed direct children already merged into this node's Merge Buffer
+            all_nodes = self.store.list_nodes(run_id)
+            merged_children = sorted(
+                n.node_id
+                for n in all_nodes.values()
+                if n.parent_id == node_id and n.status == NodeStatus.COMPLETED
+            )
+
+            # Snapshot predecessor's cumulative tokens on this node before switching
+            metrics = self.get_run_metrics(run_id)
+            node_tok = metrics.by_node.get(node_id)
+            from_tokens = (
+                int(node_tok.by_model.get(node.model.value, node_tok.total_tokens))
+                if node_tok is not None
+                else 0
+            )
+
+            # Build compact structured Handoff Packet (low token overhead for successor)
+            summary_lines = [
+                f"[Handoff {node.model.value} -> {to_model.value} | reason={reason.value}]",
+                f"Contract: {node.contract.title} — {node.contract.goal}",
+            ]
+            if savepoint:
+                summary_lines.append(f"Savepoint: {savepoint[:10]}")
+            if node.buffer_branch:
+                summary_lines.append(
+                    f"Buffer Authority Transferred: {node.buffer_branch} (merged children: {merged_children or 'none'})"
+                )
+            if diff_stat:
+                summary_lines.append(f"WIP Diff Stat:\n{diff_stat}")
+            if note.strip():
+                summary_lines.append(f"Note: {note.strip()}")
+            context_summary = "\n".join(summary_lines)[:3800]
+
+            record = HandoffRecord(
+                handoff_id=f"ho-{secrets.token_hex(5)}",
+                run_id=run_id,
+                node_id=node_id,
+                from_model=node.model,
+                from_effort=node.effort,
+                to_model=to_model,
+                to_effort=to_effort,
+                reason=reason,
+                savepoint_commit=savepoint,
+                transferred_buffer=bool(node.buffer_branch),
+                merged_children_snapshot=merged_children,
+                context_summary=context_summary,
+                from_tokens=from_tokens,
+            )
+            updated_node = self.store.record_handoff(record)
+
+        exec_res: ExecutionResult | None = None
+        if resume_with_adapter and updated_node.worktree_path and Path(updated_node.worktree_path).is_dir():
+            adapter = get_adapter(to_model)
+            wt_path = Path(updated_node.worktree_path)
+            prepared = adapter.prepare(updated_node, wt_path, context_summary)
+            tree = ManagedProcessTree(
+                prepared.cmd,
+                cwd=wt_path,
+                env=prepared.env,
+                stdin_text=prepared.stdin_text,
+                suppress_stderr=prepared.suppress_stderr,
+                shell=False,
+            )
+            with self._lock:
+                self._live_trees[(run_id, node_id)] = tree
+                self._prompt_bytes[(run_id, node_id)] = len(context_summary.encode("utf-8"))
+            exec_res = self.wait_child(
+                run_id=run_id,
+                node_id=node_id,
+                prompt=context_summary,
+                timeout_s=timeout_s,
+            )
+            updated_node = self.store.get_node(run_id, node_id) or updated_node
+
+        return updated_node, record, exec_res
+
+    def handle_codex_quota_fallback(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        exec_res: ExecutionResult,
+        fallback_effort: EffortLevel = EffortLevel.HIGH,
+        resume_with_adapter: bool = False,
+    ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
+        """If Codex failed due to quota/rate-limit and policy allows, seamlessly hand off to DSH V4 Pro."""
+        meta = self.store.get_run_meta(run_id)
+        if meta is None or not meta["policy"].auto_handoff_codex_to_dsh_pro:
+            return None
+        node = self.store.get_node(run_id, node_id)
+        if node is None or node.model != ModelKind.CODEX:
+            return None
+        if not is_codex_quota_exhausted(exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail):
+            return None
+        return self.handoff_node(
+            run_id=run_id,
+            node_id=node_id,
+            to_model=ModelKind.DSH_PRO,
+            to_effort=fallback_effort,
+            reason=HandoffReason.QUOTA_EXHAUSTED,
+            note="Codex subscription quota/rate-limit reached; auto-transferred Worktree & Merge Buffer to DeepSeek-V4-Pro.",
+            resume_with_adapter=resume_with_adapter,
+        )
 
     def get_tree_view(self, run_id: str) -> dict[str, Any]:
         """Compact structured tree summary for low-token Root consumption & Stage 2 GUI."""

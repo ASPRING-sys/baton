@@ -78,12 +78,19 @@ class ModelKind(str, Enum):
     ANTIGRAVITY = "antigravity"
     CODEX = "codex"
     DSH = "dsh"
+    DSH_PRO = "dsh_pro"
     MOCK = "mock"
     HUMAN = "human"
 
 
 ROOT_AGENT_KINDS: frozenset[ModelKind] = frozenset(
-    {ModelKind.ANTIGRAVITY, ModelKind.CODEX, ModelKind.DSH, ModelKind.HUMAN}
+    {
+        ModelKind.ANTIGRAVITY,
+        ModelKind.CODEX,
+        ModelKind.DSH,
+        ModelKind.DSH_PRO,
+        ModelKind.HUMAN,
+    }
 )
 
 
@@ -159,6 +166,44 @@ class ControlAction(str, Enum):
     REPLAN = "REPLAN"
 
 
+class HandoffReason(str, Enum):
+    QUOTA_EXHAUSTED = "QUOTA_EXHAUSTED"
+    AUTO_ESCALATE = "AUTO_ESCALATE"
+    MANUAL_HANDOFF = "MANUAL_HANDOFF"
+    ERROR_FALLBACK = "ERROR_FALLBACK"
+
+
+class HandoffRecord(BaseModel):
+    """Immutable audit record of an in-place model handoff on a single logical node."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    handoff_id: str = Field(min_length=1)
+    run_id: str
+    node_id: str
+    from_model: ModelKind
+    from_effort: EffortLevel | None = None
+    to_model: ModelKind
+    to_effort: EffortLevel | None = None
+    reason: HandoffReason
+    savepoint_commit: str | None = None
+    transferred_buffer: bool = False
+    merged_children_snapshot: list[str] = Field(default_factory=list)
+    context_summary: str = Field(default="", max_length=4000)
+    from_tokens: int = Field(default=0, ge=0)
+    created_at: datetime = Field(default_factory=utc_now)
+
+    @field_validator("run_id")
+    @classmethod
+    def _validate_run_id(cls, value: str) -> str:
+        return validate_run_id_str(value)
+
+    @field_validator("node_id")
+    @classmethod
+    def _validate_node_id(cls, value: str) -> str:
+        return validate_node_id_str(value)
+
+
 class NodeContract(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -228,7 +273,7 @@ class AgentNode(BaseModel):
             if self.depth < 1:
                 raise ValueError("Non-ROOT node must have depth >= 1")
 
-        if self.model == ModelKind.DSH and self.effort is not None:
+        if self.model in (ModelKind.DSH, ModelKind.DSH_PRO) and self.effort is not None:
             if self.effort not in DSH_SUPPORTED_EFFORTS:
                 raise ValueError(
                     f"DSH does not support effort={self.effort.value!r}; "
@@ -268,10 +313,12 @@ class RunPolicy(BaseModel):
     max_depth: int = Field(default=3, ge=1, le=8)
     max_parallel_codex: int = Field(default=2, ge=0, le=16)
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
+    max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
     human_gate_levels: list[Literal["L1", "L2", "L3", "L4"]] = Field(
         default_factory=lambda: ["L3", "L4"]
     )
     auto_merge_on_clean_pass: bool = True
+    auto_handoff_codex_to_dsh_pro: bool = True
 
 
 class SessionHandshake(BaseModel):

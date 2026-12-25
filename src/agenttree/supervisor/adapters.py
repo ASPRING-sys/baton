@@ -38,6 +38,22 @@ DSH_PROFILE_FILES: dict[EffortLevel, str] = {
     EffortLevel.MAX: "account-max.yml",
 }
 
+DEFAULT_DSH_PRO_MODEL = "deepseek-v4-pro"
+
+_QUOTA_ERROR_RE = re.compile(
+    r"(rate[\s_-]?limit|too many requests|429|usage limit|quota exceeded|"
+    r"insufficient_quota|5-hour|weekly limit|out of quota|limit reached)",
+    re.IGNORECASE,
+)
+
+
+def is_codex_quota_exhausted(exit_code: int, stdout: str, stderr: str) -> bool:
+    """Detect whether a Codex CLI failure indicates subscription quota / rate-limit exhaustion."""
+    if exit_code == 0:
+        return False
+    combined = f"{stdout}\n{stderr}"
+    return bool(_QUOTA_ERROR_RE.search(combined))
+
 
 class AdapterConfigError(RuntimeError):
     """Raised when an adapter's local binary, effort profile, or permissions are invalid."""
@@ -213,13 +229,96 @@ class DshAdapter:
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=None, suppress_stderr=True)
 
 
-def get_adapter(model: ModelKind) -> MockAdapter | CodexAdapter | DshAdapter:
+class DshProAdapter(DshAdapter):
+    """DeepSeek-V4-Pro headless adapter using a self-contained local overlay (never mutates ~/.agents)."""
+
+    name = "dsh_pro"
+
+    def __init__(
+        self,
+        *,
+        dsh_exe: Path | None = None,
+        dsh_cli_js: Path | None = None,
+        overlay_dir: Path | None = None,
+        model_id: str | None = None,
+    ) -> None:
+        super().__init__(dsh_exe=dsh_exe, dsh_cli_js=dsh_cli_js)
+        self.model_id = model_id or os.environ.get("ATREE_DSH_PRO_MODEL", DEFAULT_DSH_PRO_MODEL)
+        self.overlay_dir = overlay_dir
+
+    def _ensure_pro_patch(self, effort: EffortLevel, worktree_path: Path) -> Path:
+        if effort not in DSH_SUPPORTED_EFFORTS:
+            raise AdapterConfigError(
+                f"DSH V4 Pro does not support effort={effort.value!r}; allowed: low, high, max"
+            )
+        base_dir = self.overlay_dir or (worktree_path / ".agenttree-overlay")
+        base_dir.mkdir(parents=True, exist_ok=True)
+        patch = base_dir / f"dsh-pro-{effort.value}.yml"
+        content = (
+            "- id: credentials\n"
+            "  disabled: false\n"
+            "- id: authorization\n"
+            "  disabled: false\n"
+            "- id: deepseek-account\n"
+            "  disabled: false\n"
+            "- id: agent-default-model\n"
+            "  config:\n"
+            "    provider: deepseek-account\n"
+            f"    model: {self.model_id}\n"
+            f"    reasoningEffort: {effort.value}\n"
+        )
+        patch.write_text(content, encoding="utf-8", newline="\n")
+        return patch
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not self.dsh_exe.is_file():
+            raise AdapterConfigError(f"DSH NEXT executable not found at {self.dsh_exe}")
+
+        effort = node.effort or EffortLevel.HIGH
+        patch = self._ensure_pro_patch(effort, worktree_path)
+        perm_mode = (
+            "workspace-write"
+            if node.contract.write_mode == WriteMode.WORKTREE_WRITE
+            else "read-only"
+        )
+
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        env["ATREE_DSH_PRO_MODEL"] = self.model_id
+
+        cmd = [
+            str(self.dsh_exe),
+            str(self.dsh_cli_js),
+            "--profile",
+            "headless",
+            "--patch",
+            str(patch),
+            "--permission-mode",
+            perm_mode,
+            prompt,
+        ]
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=None, suppress_stderr=True)
+
+
+def get_adapter(model: ModelKind) -> MockAdapter | CodexAdapter | DshAdapter | DshProAdapter:
     if model == ModelKind.MOCK:
         return MockAdapter()
     if model == ModelKind.CODEX:
         return CodexAdapter()
     if model == ModelKind.DSH:
         return DshAdapter()
+    if model == ModelKind.DSH_PRO:
+        return DshProAdapter()
     raise AdapterConfigError(
         f"Model {model.value!r} is an entry/interactive role and has no headless subprocess adapter"
     )

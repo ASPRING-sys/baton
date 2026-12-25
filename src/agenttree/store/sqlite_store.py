@@ -20,8 +20,10 @@ from agenttree.metrics import NodeTelemetry
 from agenttree.models import (
     AgentNode,
     ControlAction,
+    DSH_SUPPORTED_EFFORTS,
     EffortLevel,
     EscalationEvent,
+    HandoffRecord,
     ModelKind,
     NodeContract,
     NodeRole,
@@ -29,6 +31,7 @@ from agenttree.models import (
     RunPolicy,
 )
 from agenttree.state_machine import (
+    TERMINAL_STATUSES,
     can_transition,
     compute_prune_plan,
     route_escalation,
@@ -132,6 +135,19 @@ CREATE TABLE IF NOT EXISTS telemetry (
 );
 
 CREATE INDEX IF NOT EXISTS idx_telemetry_run ON telemetry(run_id, id);
+
+CREATE TABLE IF NOT EXISTS handoffs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    handoff_id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (run_id) REFERENCES runs(run_id) ON DELETE CASCADE,
+    FOREIGN KEY (run_id, node_id) REFERENCES nodes(run_id, node_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_handoffs_run_node ON handoffs(run_id, node_id, id);
 """
 
 
@@ -795,6 +811,94 @@ class SQLiteTreeStore:
                 (run_id,),
             ).fetchall()
             return [NodeTelemetry.model_validate_json(r["payload_json"]) for r in rows]
+
+    def record_handoff(self, record: HandoffRecord) -> AgentNode:
+        """Atomically switch a node's active model/effort in-place and audit the handoff."""
+        if record.to_model in (ModelKind.DSH, ModelKind.DSH_PRO) and record.to_effort is not None:
+            if record.to_effort not in DSH_SUPPORTED_EFFORTS:
+                raise InvariantViolationError(
+                    f"DSH/V4-Pro does not support effort={record.to_effort.value!r}"
+                )
+        with self._write_tx() as conn:
+            self._get_policy_in_tx(conn, record.run_id)
+            row = conn.execute(
+                "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
+                (record.run_id, record.node_id),
+            ).fetchone()
+            if row is None:
+                raise NodeNotFoundError(
+                    f"Node {record.node_id!r} not found in run {record.run_id!r}"
+                )
+            node = self._row_to_node(row)
+            if node.status in TERMINAL_STATUSES:
+                raise InvariantViolationError(
+                    f"Cannot hand off terminal node {record.node_id!r} in status {node.status.value}"
+                )
+            if node.terminating:
+                raise InvariantViolationError(
+                    f"Cannot hand off terminating node {record.node_id!r}"
+                )
+
+            now = _utc_iso()
+            # If node was FAILED or PAUSED (e.g. quota exhausted), resume to RUNNING upon handoff
+            next_status = node.status
+            if node.status in (NodeStatus.FAILED, NodeStatus.PAUSED, NodeStatus.ESCALATED):
+                next_status = NodeStatus.RUNNING
+
+            conn.execute(
+                """
+                UPDATE nodes
+                SET model = ?, effort = ?, status = ?, updated_at = ?
+                WHERE run_id = ? AND node_id = ?
+                """,
+                (
+                    record.to_model.value,
+                    record.to_effort.value if record.to_effort else None,
+                    next_status.value,
+                    now,
+                    record.run_id,
+                    record.node_id,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO handoffs (handoff_id, run_id, node_id, payload_json, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    record.handoff_id,
+                    record.run_id,
+                    record.node_id,
+                    record.model_dump_json(),
+                    record.created_at.isoformat(),
+                ),
+            )
+            self._append_event(
+                conn,
+                run_id=record.run_id,
+                node_id=record.node_id,
+                event_type="NODE_HANDOFF",
+                payload=record.model_dump(mode="json"),
+            )
+            updated = conn.execute(
+                "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
+                (record.run_id, record.node_id),
+            ).fetchone()
+            return self._row_to_node(updated)
+
+    def list_handoffs(self, run_id: str, node_id: str | None = None) -> list[HandoffRecord]:
+        with self._read_conn() as conn:
+            if node_id is not None:
+                rows = conn.execute(
+                    "SELECT payload_json FROM handoffs WHERE run_id = ? AND node_id = ? ORDER BY id ASC",
+                    (run_id, node_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT payload_json FROM handoffs WHERE run_id = ? ORDER BY id ASC",
+                    (run_id,),
+                ).fetchall()
+            return [HandoffRecord.model_validate_json(r["payload_json"]) for r in rows]
 
     def list_events(
         self,

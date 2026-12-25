@@ -168,6 +168,7 @@ html, body {
 .ms-antigravity { border-color: rgba(59, 130, 246, 0.45); color: #bfdbfe; }
 .ms-codex { border-color: rgba(16, 185, 129, 0.45); color: #a7f3d0; }
 .ms-dsh { border-color: rgba(139, 92, 246, 0.45); color: #ddd6fe; }
+.ms-dsh_pro { border-color: rgba(217, 70, 239, 0.55); color: #f5d0fe; background: rgba(217, 70, 239, 0.1); }
 .ms-mock { border-color: rgba(148, 163, 184, 0.35); color: #cbd5e1; }
 .ms-share { color: var(--text-dim); font-size: 10px; }
 
@@ -451,8 +452,91 @@ html, body {
 .pill-antigravity { background: rgba(59, 130, 246, 0.22); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.35); }
 .pill-codex { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.35); }
 .pill-dsh { background: rgba(139, 92, 246, 0.24); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.4); }
+.pill-dsh_pro { background: rgba(217, 70, 239, 0.22); color: #f5d0fe; border: 1px solid rgba(217, 70, 239, 0.5); }
 .pill-mock { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
 .pill-human { background: rgba(245, 158, 11, 0.2); color: #fde68a; border: 1px solid rgba(245, 158, 11, 0.35); }
+
+/* In-Place Handoff Collapsible / 2-Layer Stacked Card */
+.node-card.has-handoff {
+  border-color: rgba(217, 70, 239, 0.55);
+}
+.node-card.handoff-expanded {
+  z-index: 12;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  gap: 0;
+}
+.handoff-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.handoff-arrow {
+  color: #f0abfc;
+  font-weight: 700;
+  font-size: 11px;
+}
+.handoff-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(217, 70, 239, 0.16);
+  border: 1px solid rgba(217, 70, 239, 0.45);
+  color: #f5d0fe;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.handoff-toggle-btn:hover {
+  background: rgba(217, 70, 239, 0.28);
+}
+.handoff-layer-prev {
+  background: rgba(17, 24, 39, 0.94);
+  border: 1px dashed rgba(148, 163, 184, 0.45);
+  border-bottom: none;
+  border-radius: 12px 12px 0 0;
+  padding: 9px 12px;
+  opacity: 0.86;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.handoff-bridge {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.18), rgba(217, 70, 239, 0.24));
+  border-left: 1px solid rgba(217, 70, 239, 0.45);
+  border-right: 1px solid rgba(217, 70, 239, 0.45);
+  padding: 4px 10px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #f5d0fe;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.handoff-layer-curr {
+  background: var(--bg-card);
+  border: 1.5px solid rgba(217, 70, 239, 0.78);
+  border-top: 1px solid rgba(217, 70, 239, 0.45);
+  border-radius: 0 0 12px 12px;
+  padding: 10px 12px;
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.handoff-hist-card {
+  background: rgba(217, 70, 239, 0.08);
+  border: 1px solid rgba(217, 70, 239, 0.35);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  font-size: 11px;
+}
 
 .node-task {
   font-weight: 600;

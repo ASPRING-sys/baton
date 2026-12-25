@@ -18,6 +18,7 @@ from agenttree.models import (
     EffortLevel,
     EscalationErrorType,
     EscalationEvent,
+    HandoffReason,
     ModelKind,
     NodeContract,
     NodeRole,
@@ -245,6 +246,31 @@ def cmd_prune(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_handoff(args: argparse.Namespace) -> int:
+    rt = TreeRuntime(args.repo)
+    run_id = _resolve_run_id(args.repo, args.run_id)
+    node, record, exec_res = rt.handoff_node(
+        run_id=run_id,
+        node_id=args.node,
+        to_model=ModelKind(args.to_model),
+        to_effort=EffortLevel(args.to_effort) if args.to_effort else None,
+        reason=HandoffReason(args.reason),
+        note=args.note,
+        resume_with_adapter=args.resume,
+    )
+    payload = {
+        "run_id": run_id,
+        "node_id": node.node_id,
+        "active_model": node.model.value,
+        "active_effort": node.effort.value if node.effort else None,
+        "status": node.status.value,
+        "handoff": record.model_dump(mode="json"),
+        "resumed": exec_res is not None,
+    }
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_metrics(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     if args.trend:
@@ -288,7 +314,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument(
         "--root-agent",
         default="antigravity",
-        choices=["antigravity", "codex", "dsh", "human"],
+        choices=["antigravity", "codex", "dsh", "dsh_pro", "human"],
     )
     p_init.add_argument("--run-id", default=None)
     p_init.add_argument("--workflow-version", default="v0.1")
@@ -302,7 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--parent", default="root")
     p_spawn.add_argument("--node-id", required=True)
     p_spawn.add_argument("--role", default="leaf", choices=["manager", "leaf"])
-    p_spawn.add_argument("--model", required=True, choices=["mock", "codex", "dsh"])
+    p_spawn.add_argument("--model", required=True, choices=["mock", "codex", "dsh", "dsh_pro"])
     p_spawn.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_spawn.add_argument("--title", required=True)
     p_spawn.add_argument("--goal", required=True)
@@ -351,6 +377,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--action", required=True, choices=["PAUSE", "CANCEL", "REPLAN", "KILL"])
     p_prune.add_argument("--reason", default="")
 
+    p_handoff = sub.add_parser("handoff", help="Seamlessly hand off a node (Worktree + Buffer + context) to another model")
+    p_handoff.add_argument("--repo", type=Path, default=Path.cwd())
+    p_handoff.add_argument("--run-id", default=None)
+    p_handoff.add_argument("--node", required=True)
+    p_handoff.add_argument("--to-model", required=True, choices=["dsh_pro", "dsh", "codex", "antigravity", "mock"])
+    p_handoff.add_argument("--to-effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
+    p_handoff.add_argument(
+        "--reason",
+        default="QUOTA_EXHAUSTED",
+        choices=[r.value for r in HandoffReason],
+    )
+    p_handoff.add_argument("--note", default="")
+    p_handoff.add_argument("--resume", action="store_true")
+
     p_metrics = sub.add_parser("metrics", help="Show passive zero-quota efficiency metrics or version trend")
     p_metrics.add_argument("--repo", type=Path, default=Path.cwd())
     p_metrics.add_argument("--run-id", default=None)
@@ -383,6 +423,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_merge(args)
     if args.command == "prune":
         return cmd_prune(args)
+    if args.command == "handoff":
+        return cmd_handoff(args)
     if args.command == "metrics":
         return cmd_metrics(args)
     if args.command == "serve":
