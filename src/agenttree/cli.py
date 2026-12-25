@@ -332,7 +332,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 def cmd_finalize(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
-    res = rt.finalize_run_to_base(run_id)
+    res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup)
     print(json.dumps({"run_id": run_id, **res}, indent=2, ensure_ascii=False))
     return 0
 
@@ -448,17 +448,26 @@ def cmd_report(args: argparse.Namespace) -> int:
         f"## AgentTree Run Report · `{run_id}` ({meta['workflow_version']})",
         f"- **Base Branch**: `{base_branch}` | **Commits Ahead in `root/buffer`**: `{commits_ahead}`",
         f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
-        (
-            f"- **Token Efficiency**: Useful `{_fmt_pct(metrics.useful_token_ratio)}` | "
-            f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}` | "
-            f"First-Pass Merge `{_fmt_pct(metrics.first_pass_auto_merge_rate)}` | "
-            f"Est. Quota Saving `{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
-        ),
-        "",
-        "### Nodes",
-        "| Node | Role | Model | Status | Handoffs | Tokens |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
+    if metrics.cache_hit_ratio is not None:
+        lines.append(
+            f"- **Cache Efficiency**: Hit `{_fmt_pct(metrics.cache_hit_ratio)}` "
+            f"(Cached `{metrics.cached_input_tokens:,}` / New Input `{metrics.uncached_input_tokens:,}`)"
+        )
+    lines.extend(
+        [
+            (
+                f"- **Token Efficiency**: Useful `{_fmt_pct(metrics.useful_token_ratio)}` | "
+                f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}` | "
+                f"First-Pass Merge `{_fmt_pct(metrics.first_pass_auto_merge_rate)}` | "
+                f"Est. Quota Saving `{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
+            ),
+            "",
+            "### Nodes",
+            "| Node | Role | Model | Status | Handoffs | Tokens |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- |",
+        ]
+    )
     for node in nodes.values():
         eff = f":{node.effort.value}" if node.effort else ""
         tok_s = metrics.by_node.get(node.node_id)
@@ -667,6 +676,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
+    p_fin.add_argument("--cleanup", action="store_true")
 
     p_rep = sub.add_parser("report", help="Render compact Chat-First Markdown summary (tree, tokens, diff, finalize status)")
     p_rep.add_argument("--repo", type=Path, default=Path.cwd())
