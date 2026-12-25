@@ -76,21 +76,25 @@ def _is_nonneg_int(val: object) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 0
 
 
-def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
-    """Passively parse real (input_tokens, output_tokens) from CLI stdout if present.
+def parse_provider_token_breakdown(
+    stdout: str,
+) -> tuple[int | None, int | None, int | None]:
+    """Passively parse (input_tokens, output_tokens, cache_read_tokens) from CLI stdout.
 
     1. Aggregates DSH NEXT `--json` multi-step `step_end` usage objects
-       (`inputTokens` + `cacheReadTokens` + `cacheWriteTokens`, `outputTokens`).
+       (`inputTokens` + `cacheReadTokens` + `cacheWriteTokens`, `outputTokens`,
+       `cacheReadTokens`).
     2. Scans generic JSON lines from bottom up (snake_case or camelCase usage fields).
     3. Checks plain-text CLI usage summary lines.
-    Returns (None, None) when unavailable so measured vs. estimated coverage stays honest.
+    Returns (None, None, None) when unavailable so measured vs. estimated coverage stays honest.
     """
     if not stdout:
-        return None, None
+        return None, None, None
 
     # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
     step_in_total = 0
     step_out_total = 0
+    step_cache_read_total = 0
     step_count = 0
     parsed_json_objs: list[dict[str, object]] = []
 
@@ -117,10 +121,11 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
                     c_write = int(cache_write) if _is_nonneg_int(cache_write) else 0
                     step_in_total += int(raw_in) + c_read + c_write
                     step_out_total += int(raw_out)
+                    step_cache_read_total += c_read
                     step_count += 1
 
     if step_count > 0:
-        return step_in_total, step_out_total
+        return step_in_total, step_out_total, step_cache_read_total
 
     # 2. Scan JSON lines from bottom up (final summary line usually carries total usage)
     for obj in reversed(parsed_json_objs):
@@ -136,19 +141,24 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
         if out_val is None:
             out_val = usage.get("outputTokens")
         if _is_nonneg_int(in_val) and _is_nonneg_int(out_val):
-            return int(in_val), int(out_val)
+            return int(in_val), int(out_val), None
 
     # 3. Check structured plain-text usage summaries
     m_paren = _PAREN_USAGE_RE.search(stdout)
     if m_paren:
-        return _parse_int_token(m_paren.group(1)), _parse_int_token(m_paren.group(2))
+        return _parse_int_token(m_paren.group(1)), _parse_int_token(m_paren.group(2)), None
 
     m_in = _KV_INPUT_RE.search(stdout)
     m_out = _KV_OUTPUT_RE.search(stdout)
     if m_in and m_out:
-        return _parse_int_token(m_in.group(1)), _parse_int_token(m_out.group(1))
+        return _parse_int_token(m_in.group(1)), _parse_int_token(m_out.group(1)), None
 
-    return None, None
+    return None, None, None
+
+
+def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
+    in_tok, out_tok, _ = parse_provider_token_breakdown(stdout)
+    return in_tok, out_tok
 
 
 def extract_provider_final_text(stdout: str) -> str:
@@ -252,6 +262,7 @@ class NodeTelemetry(BaseModel):
     # Provider-reported token counts (None when CLI does not expose usage)
     measured_input_tokens: int | None = Field(default=None, ge=0)
     measured_output_tokens: int | None = Field(default=None, ge=0)
+    measured_cache_read_tokens: int | None = Field(default=None, ge=0)
 
     # Deterministic fallback estimates
     estimated_input_tokens: int | None = Field(default=None, ge=0)
@@ -330,6 +341,9 @@ class RunEfficiencyReport(BaseModel):
     useful_tokens: int = Field(ge=0)
     wasted_tokens: int = Field(ge=0)
     useful_token_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+    cached_input_tokens: int = Field(default=0, ge=0)
+    uncached_input_tokens: int = Field(default=0, ge=0)
+    cache_hit_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
 
     # Structural workflow levers (unclamped lower bound on isolation to expose context bloat)
     context_isolation_ratio: float | None = Field(default=None, le=1.0)
@@ -365,6 +379,9 @@ def compute_run_efficiency(
     total_tokens = 0
     useful_tokens = 0
     wasted_tokens = 0
+    total_in_tokens = 0
+    cached_in_tokens = 0
+    has_cache_metric = False
     measured_slots = 0
     weighted_cost = 0.0
 
@@ -378,6 +395,10 @@ def compute_run_efficiency(
         out_tok, out_measured = rec.effective_output_tokens()
         node_tok = in_tok + out_tok
         both_measured = in_measured and out_measured
+        total_in_tokens += in_tok
+        if rec.measured_cache_read_tokens is not None:
+            cached_in_tokens += rec.measured_cache_read_tokens
+            has_cache_metric = True
         total_tokens += node_tok
         if in_measured:
             measured_slots += 1
@@ -488,6 +509,14 @@ def compute_run_efficiency(
     useful_ratio: float | None = (
         round(useful_tokens / total_tokens, 4) if total_tokens > 0 else None
     )
+    uncached_in = (
+        max(0, total_in_tokens - cached_in_tokens) if has_cache_metric else total_in_tokens
+    )
+    cache_hit: float | None = (
+        round(min(1.0, cached_in_tokens / total_in_tokens), 4)
+        if has_cache_metric and total_in_tokens > 0
+        else None
+    )
 
     non_root = [r for r in records if not r.is_root]
     context_isolation: float | None = None
@@ -546,6 +575,9 @@ def compute_run_efficiency(
         useful_tokens=useful_tokens,
         wasted_tokens=wasted_tokens,
         useful_token_ratio=useful_ratio,
+        cached_input_tokens=cached_in_tokens,
+        uncached_input_tokens=uncached_in,
+        cache_hit_ratio=cache_hit,
         context_isolation_ratio=context_isolation,
         first_pass_auto_merge_rate=first_pass_rate,
         dsh_offload_ratio=dsh_offload,
