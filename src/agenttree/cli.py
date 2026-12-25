@@ -9,6 +9,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from agenttree import __version__
@@ -35,6 +36,7 @@ from agenttree.models import (
     WriteMode,
 )
 from agenttree.supervisor.runner import TreeRuntime
+from agenttree.setup_installer import install_root_skill
 from agenttree.worktree import GitWorktreeManager
 
 
@@ -114,6 +116,11 @@ def cmd_config(args: argparse.Namespace) -> int:
     elif args.disable_codex:
         updates["codex_enabled"] = False
 
+    if args.enable_claude:
+        updates["claude_enabled"] = True
+    elif args.disable_claude:
+        updates["claude_enabled"] = False
+
     if args.default_leaf:
         updates["default_leaf_model"] = args.default_leaf
     if args.default_leaf_effort:
@@ -143,6 +150,95 @@ def cmd_config(args: argparse.Namespace) -> int:
             ensure_ascii=False,
         )
     )
+    return 0
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Initialize global config, detect local CLIs, and install the root skill."""
+    cfg, cfg_path = ensure_global_config()
+    adapter_info = detect_local_adapters(cfg)
+    skill_dirs = [Path(p) for p in args.skill_dir] if args.skill_dir else None
+    installed_skills = install_root_skill(skill_dirs=skill_dirs)
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "config_path": str(cfg_path),
+                    "installed_skills": installed_skills,
+                    "available_models": adapter_info["available_models"],
+                    "disabled_by_config": adapter_info["disabled_by_config"],
+                    "recommended_routing": adapter_info["recommended_routing"],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    print("AgentTree setup complete.")
+    print(f"- Global config: {cfg_path}")
+    print("- Installed root skill:")
+    for path in installed_skills:
+        print(f"    {path}")
+    detected = adapter_info["detected"]
+    print("- Detected CLIs:")
+    for key, value in detected.items():
+        print(f"    {key}: {value}")
+    print(f"- Available models: {', '.join(adapter_info['available_models'])}")
+    if adapter_info["disabled_by_config"]:
+        print(
+            "- Disabled by config: "
+            + ", ".join(adapter_info["disabled_by_config"])
+            + " (toggle via `atree config --enable-<name>` / `--disable-<name>`)"
+        )
+    routing = adapter_info["recommended_routing"]
+    print(
+        "- Recommended routing: "
+        f"leaf={routing['leaf']['model']}:{routing['leaf']['effort']}, "
+        f"heavy={routing['heavy']['model']}:{routing['heavy']['effort']}"
+    )
+    print("- Next steps:")
+    print("    1. Run `atree demo` to explore the interactive zero-token GUI.")
+    print("    2. Or ask your Agent in chat to use AgentTree for your next task.")
+    return 0
+
+
+def cmd_demo(args: argparse.Namespace) -> int:
+    """Launch the interactive GUI backed by a clean zero-token demo sandbox repo."""
+    import threading
+    import webbrowser
+
+    from fastapi.testclient import TestClient
+
+    from agenttree.server.app import create_app
+
+    demo_repo = Path(tempfile.gettempdir()) / "agenttree-demo-sandbox"
+    GitWorktreeManager.ensure_git_repo(demo_repo)
+    app = create_app(demo_repo)
+
+    rt = TreeRuntime(demo_repo)
+    with rt.store._read_conn() as conn:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM runs").fetchone()
+    has_runs = bool(row is not None and int(row["cnt"]) > 0)
+    if not has_runs:
+        client = TestClient(app)
+        response = client.post("/api/demo/mock-tree")
+        if response.status_code != 200:
+            raise SystemExit(
+                f"Failed to build demo tree: HTTP {response.status_code} {response.text}"
+            )
+
+    url = f"http://{args.host}:{args.port}"
+    print(f"AgentTree interactive demo running at {url} (sandbox={demo_repo})")
+    if not args.no_browser:
+        timer = threading.Timer(1.0, webbrowser.open, args=(url,))
+        timer.daemon = True
+        timer.start()
+
+    import uvicorn
+
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 
@@ -578,12 +674,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg = sub.add_parser("config", help="View or update global ~/.agenttree/config.yaml routing and quota switches")
     p_cfg.add_argument("--enable-codex", action="store_true", help="Enable Codex CLI in automatic routing")
     p_cfg.add_argument("--disable-codex", action="store_true", help="Disable Codex CLI (protect exhausted quota)")
-    p_cfg.add_argument("--default-leaf", choices=["dsh", "dsh_pro", "codex", "mock"], default=None)
+    p_cfg.add_argument("--enable-claude", action="store_true", help="Enable Claude Code CLI in automatic routing")
+    p_cfg.add_argument("--disable-claude", action="store_true", help="Disable Claude Code CLI (protect exhausted quota)")
+    p_cfg.add_argument("--default-leaf", choices=["dsh", "dsh_pro", "codex", "claude", "mock"], default=None)
     p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
-    p_cfg.add_argument("--heavy-model", choices=["dsh", "dsh_pro", "codex", "mock"], default=None)
+    p_cfg.add_argument("--heavy-model", choices=["dsh", "dsh_pro", "codex", "claude", "mock"], default=None)
     p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
     p_cfg.add_argument("--auto-init-git", dest="auto_init_git", action="store_true", default=None)
     p_cfg.add_argument("--no-auto-init-git", dest="auto_init_git", action="store_false")
+
+    p_setup = sub.add_parser("setup", help="Initialize global config, detect local CLIs, and install the root skill")
+    p_setup.add_argument("--json", action="store_true", help="Output machine-readable setup summary")
+    p_setup.add_argument(
+        "--skill-dir",
+        action="append",
+        default=[],
+        help="Target skills directory to install agent-tree-root into (repeatable)",
+    )
+
+    p_demo = sub.add_parser("demo", help="Launch the interactive GUI with a zero-token demo sandbox tree")
+    p_demo.add_argument("--host", default="127.0.0.1")
+    p_demo.add_argument("--port", type=int, default=18731)
+    p_demo.add_argument("--no-browser", action="store_true")
 
     p_sess = sub.add_parser("session", help="Inspect active workspace handshake session")
     p_sess.add_argument("--repo", type=Path, default=Path.cwd())
@@ -595,7 +707,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument(
         "--root-agent",
         default="antigravity",
-        choices=["antigravity", "codex", "dsh", "dsh_pro", "human"],
+        choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "human"],
     )
     p_init.add_argument("--run-id", default=None)
     p_init.add_argument("--workflow-version", default="v0.5-chat-first")
@@ -611,7 +723,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--parent", default="root")
     p_spawn.add_argument("--node-id", required=True)
     p_spawn.add_argument("--role", default="leaf", choices=["manager", "leaf"])
-    p_spawn.add_argument("--model", required=True, choices=["mock", "codex", "dsh", "dsh_pro"])
+    p_spawn.add_argument("--model", required=True, choices=["mock", "codex", "claude", "dsh", "dsh_pro"])
     p_spawn.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_spawn.add_argument("--title", required=True)
     p_spawn.add_argument("--goal", required=True)
@@ -664,7 +776,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--repo", type=Path, default=Path.cwd())
     p_handoff.add_argument("--run-id", default=None)
     p_handoff.add_argument("--node", required=True)
-    p_handoff.add_argument("--to-model", required=True, choices=["dsh_pro", "dsh", "codex", "antigravity", "mock"])
+    p_handoff.add_argument("--to-model", required=True, choices=["dsh_pro", "dsh", "codex", "claude", "antigravity", "mock"])
     p_handoff.add_argument("--to-effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_handoff.add_argument(
         "--reason",
@@ -704,6 +816,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args.repo)
     if args.command == "config":
         return cmd_config(args)
+    if args.command == "setup":
+        return cmd_setup(args)
+    if args.command == "demo":
+        return cmd_demo(args)
     if args.command == "session":
         return cmd_session(args.repo)
     if args.command == "init-run":
