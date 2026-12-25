@@ -54,3 +54,21 @@ class TreeStore(Protocol):
         *,
         reason: str = "",
     ) -> Sequence[str]: ...
+
+
+from agenttree.store.sqlite_store import (  # noqa: E402
+    InvariantViolationError,
+    NodeNotFoundError,
+    RunNotFoundError,
+    SQLiteTreeStore,
+    StoreError,
+)
+
+__all__ = [
+    "InvariantViolationError",
+    "NodeNotFoundError",
+    "RunNotFoundError",
+    "SQLiteTreeStore",
+    "StoreError",
+    "TreeStore",
+]

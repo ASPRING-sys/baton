@@ -9,7 +9,7 @@
 | 对象 | 格式 | 示例 |
 | --- | --- | --- |
 | Run ID | `run-<YYYYMMDD>-<6位小写十六进制>` | `run-20261224-a1b2c3` |
-| Node ID | Root 固定 `root`；子节点为 `n-<parent短链>-<序号>` 或 `n-<8位十六进制>`，全 Run 唯一 | `root`, `n-a1`, `n-a1-1` |
+| Node ID | Root 固定 `root`；子节点为 `n-<slug>`（如 `n-a1`、`n-a1-1` 或 `n-<8位十六进制>`，正则 `^n-[a-z0-9][a-z0-9_-]{0,31}\Z`），全 Run 唯一 | `root`, `n-a1`, `n-a1-1` |
 | Workspace 分支 | `atree/<run_id>/<node_id>/work` | `atree/run-20261224-a1b2c3/n-a1/work` |
 | Merge Buffer 分支 | `atree/<run_id>/<node_id>/buffer`（仅非叶子节点按需创建） | `atree/run-20261224-a1b2c3/root/buffer` |
 | Worktree 目录 | `<repo>/.agenttree/worktrees/<run_id>/<node_id>/work` 与 `.../buffer` | 隔离在 `.agenttree/` 下且被 `.git/info/exclude` 忽略 |
@@ -117,3 +117,19 @@
 - `policy`: `{ max_depth, max_parallel_codex, human_gate_levels: ["L3", "L4"] }`
 
 **安全要求**：写入前必须确保 `.agenttree/` 已出现在目标仓库的 `.git/info/exclude` 中，防止任何 Agent 的 `git add .` 误将运行态文件提交进 Git 历史。
+
+---
+
+## 7. 零额外额度消耗的效率量度（Passive Efficiency Telemetry）
+
+为回答「随着工作流迭代，Token 效率是否变高、同等任务消耗额度是否变少」且**不消耗用户真实额度跑测试**，Runtime 在日常运行中被动采集并计算以下指标（详见 `src/agenttree/metrics.py`）：
+
+1. **实测运营指标（Measured）**：
+   - `total_attempts` / `accepted_attempts` / `rework_attempts`（失败/取消/回滚次数）
+   - `prompt_bytes` / `context_bytes` / `output_bytes` 及供应商回传的真实 Token（缺失时用确定性字节估算并明确标注 `measured_token_coverage`）
+   - **有效 Token 占比（`useful_token_ratio`）** = `accepted_tokens / total_tokens`（`total_tokens == 0` 时返回 `null`，不得虚报 1.0）
+   - **上下文隔离率（`context_isolation_ratio`）** = `1 - avg(non_root_node_context_bytes / repo_code_bytes)`（仅统计非 Root 子节点，不截断负值以便暴露上下文膨胀）
+   - **一次通过自动合并率（`first_pass_auto_merge_rate`）** = `first_pass_auto_merged_count / total_terminal_non_root_attempts`（分母包含 `ACCEPTED`、`FAILED`、`ROLLED_BACK`，防止剔除失败尝试导致虚高）
+   - **低成本卸载率（`dsh_offload_ratio`）** = 由 DSH 完成并验收的子任务占比
+2. **等价额度估算与反事实基线（Estimated Counterfactual，零额外调用）**：
+   - 使用可配置模型×档位权重（默认 `dsh:low=0.3`, `dsh:high=1.0`, `antigravity=4.0`, `codex:medium=5.0`, `codex:high=10.0`）汇总真实树运行总成本（含协调与返工开销），对比「同一批验收子任务若全由 `codex:high` 加载全仓上下文串行执行」的反事实基线，按 `workflow_version` 输出趋势曲线。

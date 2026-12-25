@@ -24,7 +24,7 @@
     "base_commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
     "root_agent": {
       "type": "string",
-      "enum": ["antigravity", "codex", "dsh", "mock", "human"]
+      "enum": ["antigravity", "codex", "dsh", "human"]
     },
     "runtime_url": { "type": "string", "pattern": "^https?://.+" },
     "db_path": { "type": "string", "minLength": 1 },

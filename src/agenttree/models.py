@@ -10,22 +10,44 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from enum import Enum
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-RUN_ID_PATTERN = re.compile(r"^run-[0-9]{8}-[0-9a-f]{6}$")
-COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{7,40}$")
-NODE_ID_PATTERN = re.compile(r"^(root|n-[a-z0-9][a-z0-9_-]{0,31})$")
+# Use \Z (not $) so trailing newlines are strictly rejected in Python regexes.
+RUN_ID_PATTERN = re.compile(r"^run-([0-9]{8})-[0-9a-f]{6}\Z")
+COMMIT_SHA_PATTERN = re.compile(r"^[0-9a-f]{7,40}\Z")
+NODE_ID_PATTERN = re.compile(r"^(root|n-[a-z0-9][a-z0-9_-]{0,31})\Z")
 
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def validate_run_id_str(value: str) -> str:
+    """Validate Run ID format including real calendar YYYYMMDD date and no trailing newline."""
+    match = RUN_ID_PATTERN.match(value)
+    if not match:
+        raise ValueError(f"Invalid run_id format: {value!r}")
+    date_part = match.group(1)
+    try:
+        datetime.strptime(date_part, "%Y%m%d")
+    except ValueError as exc:
+        raise ValueError(f"Invalid calendar date in run_id: {value!r}") from exc
+    return value
+
+
+def validate_node_id_str(value: str) -> str:
+    if not NODE_ID_PATTERN.match(value):
+        raise ValueError(f"Invalid node_id format: {value!r}")
+    return value
+
+
 def normalize_repo_rel_pattern(raw: str) -> str:
-    """Normalize a repository-relative path or glob pattern and reject escapes."""
+    """Normalize a contract path/glob pattern and reject absolute paths, escapes, or control chars."""
+    if "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ValueError(f"Control characters are forbidden in pattern: {raw!r}")
     text = raw.strip().replace("\\", "/")
     if not text:
         raise ValueError("Path pattern must not be empty")
@@ -40,12 +62,29 @@ def normalize_repo_rel_pattern(raw: str) -> str:
     return normalized
 
 
+def validate_git_changed_path(raw: str) -> str:
+    """Strictly validate an actual changed file path from Git without stripping whitespace or rewriting backslashes."""
+    if not raw or "\x00" in raw or "\n" in raw or "\r" in raw:
+        raise ValueError(f"Invalid changed file path: {raw!r}")
+    if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+        raise ValueError(f"Changed file path must be repository-relative: {raw!r}")
+    parts = raw.split("/")
+    if any(part in ("..", "") for part in parts):
+        raise ValueError(f"Malformed or escaping changed file path: {raw!r}")
+    return raw
+
+
 class ModelKind(str, Enum):
     ANTIGRAVITY = "antigravity"
     CODEX = "codex"
     DSH = "dsh"
     MOCK = "mock"
     HUMAN = "human"
+
+
+ROOT_AGENT_KINDS: frozenset[ModelKind] = frozenset(
+    {ModelKind.ANTIGRAVITY, ModelKind.CODEX, ModelKind.DSH, ModelKind.HUMAN}
+)
 
 
 class EffortLevel(str, Enum):
@@ -151,6 +190,7 @@ class AgentNode(BaseModel):
     effort: EffortLevel | None = None
     status: NodeStatus = NodeStatus.PENDING
     terminating: bool = False
+    dirty_worktree: bool = False
     can_escalate_root: bool = False
     retry_count: int = Field(default=0, ge=0)
     worktree_path: str | None = None
@@ -163,16 +203,12 @@ class AgentNode(BaseModel):
     @field_validator("node_id")
     @classmethod
     def _validate_node_id(cls, value: str) -> str:
-        if not NODE_ID_PATTERN.match(value):
-            raise ValueError(f"Invalid node_id format: {value!r}")
-        return value
+        return validate_node_id_str(value)
 
     @field_validator("run_id")
     @classmethod
     def _validate_run_id(cls, value: str) -> str:
-        if not RUN_ID_PATTERN.match(value):
-            raise ValueError(f"Invalid run_id format: {value!r}")
-        return value
+        return validate_run_id_str(value)
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> AgentNode:
@@ -222,9 +258,7 @@ class EscalationEvent(BaseModel):
     @field_validator("run_id")
     @classmethod
     def _validate_run_id(cls, value: str) -> str:
-        if not RUN_ID_PATTERN.match(value):
-            raise ValueError(f"Invalid run_id format: {value!r}")
-        return value
+        return validate_run_id_str(value)
 
 
 class RunPolicy(BaseModel):
@@ -256,8 +290,32 @@ class SessionHandshake(BaseModel):
     @field_validator("run_id")
     @classmethod
     def _validate_run_id(cls, value: str) -> str:
-        if not RUN_ID_PATTERN.match(value):
-            raise ValueError(f"Invalid run_id format: {value!r}")
+        return validate_run_id_str(value)
+
+    @field_validator("repo_root")
+    @classmethod
+    def _validate_repo_root(cls, value: str) -> str:
+        if "\x00" in value or "\n" in value or "\r" in value:
+            raise ValueError(f"Invalid control character in repo_root: {value!r}")
+        normalized = value.replace("\\", "/")
+        is_abs = Path(value).is_absolute() or normalized.startswith("/") or bool(
+            re.match(r"^[A-Za-z]:/", normalized)
+        )
+        if not is_abs:
+            raise ValueError(f"repo_root must be an absolute path, got: {value!r}")
+        parts = [p for p in normalized.split("/") if p != ""]
+        if any(p in (".", "..") for p in parts):
+            raise ValueError(f"repo_root must be normalized without '.' or '..', got: {value!r}")
+        return value
+
+    @field_validator("root_agent")
+    @classmethod
+    def _validate_root_agent(cls, value: ModelKind) -> ModelKind:
+        if value not in ROOT_AGENT_KINDS:
+            raise ValueError(
+                f"root_agent must be one of {[k.value for k in sorted(ROOT_AGENT_KINDS, key=lambda x: x.value)]}, "
+                f"got: {value.value!r}"
+            )
         return value
 
     @field_validator("base_commit")

@@ -149,3 +149,49 @@ def test_escalation_and_handshake_models_match_schema_required_keys() -> None:
     hs_dump = hs.model_dump(mode="json")
     for key in hs_schema["required"]:
         assert key in hs_dump
+
+
+def test_dsh_audit_regressions_in_models() -> None:
+    # Trailing newline & invalid calendar date rejected (\Z instead of $)
+    with pytest.raises(ValidationError):
+        SessionHandshake(
+            run_id="run-20261224-a1b2c3\n",
+            repo_root="d:/agentTree",
+            base_branch="main",
+            base_commit="1234567",
+            db_path="d:/agentTree/.agenttree/state.db",
+        )
+    with pytest.raises(ValidationError):
+        SessionHandshake(
+            run_id="run-20261340-a1b2c3",
+            repo_root="d:/agentTree",
+            base_branch="main",
+            base_commit="1234567",
+            db_path="d:/agentTree/.agenttree/state.db",
+        )
+    # root_agent rejects mock, repo_root rejects relative / unnormalized paths
+    with pytest.raises(ValidationError):
+        SessionHandshake(
+            run_id="run-20261224-a1b2c3",
+            repo_root="d:/agentTree",
+            base_branch="main",
+            base_commit="1234567",
+            root_agent=ModelKind.MOCK,
+            db_path="d:/agentTree/.agenttree/state.db",
+        )
+    with pytest.raises(ValidationError):
+        SessionHandshake(
+            run_id="run-20261224-a1b2c3",
+            repo_root="relative/repo",
+            base_branch="main",
+            base_commit="1234567",
+            db_path="x.db",
+        )
+    with pytest.raises(ValidationError):
+        SessionHandshake(
+            run_id="run-20261224-a1b2c3",
+            repo_root="d:/repo/../repo2",
+            base_branch="main",
+            base_commit="1234567",
+            db_path="x.db",
+        )

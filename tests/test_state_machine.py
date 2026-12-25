@@ -298,3 +298,72 @@ def test_scope_guard_detects_violations() -> None:
         forbidden_paths=["src/agenttree/models.py"],
     )
     assert violations == ["src/agenttree/models.py", "README.md"]
+
+
+def test_dsh_audit_regressions_globstar_spaces_overlap_and_lca() -> None:
+    # Leading whitespace on git path must NOT be stripped into allowed_paths
+    assert check_changed_files_in_scope([" src/allowed.py"], ["src/allowed.py"]) == [" src/allowed.py"]
+
+    # Single `*` must NOT cross directory separator
+    assert check_changed_files_in_scope(["src/sub/deep.py"], ["src/*.py"]) == ["src/sub/deep.py"]
+    assert check_changed_files_in_scope(["src/top.py"], ["src/*.py"]) == []
+
+    # Globstar `**/` must match zero-level AND nested paths
+    assert check_changed_files_in_scope(["secrets/key"], ["**"], ["secrets/**/*"]) == ["secrets/key"]
+    assert check_changed_files_in_scope(["secrets/key"], ["**"], ["secrets/**/"]) == ["secrets/key"]
+    assert check_changed_files_in_scope(["src/file.py"], ["src/**/*"]) == []
+
+    # Parent forbidden_paths overlap blocked unless child inherits forbidden_paths
+    tree = _make_sample_tree()
+    parent_with_secret = tree["n-a"].model_copy(
+        update={
+            "contract": NodeContract(
+                title="Mgr",
+                goal="Work",
+                allowed_paths=["src/**"],
+                forbidden_paths=["src/secret/**"],
+            )
+        }
+    )
+    ok, _ = validate_spawn(
+        parent_with_secret,
+        NodeContract(title="BadChild", goal="Widen", allowed_paths=["src/**"]),
+        RunPolicy(max_depth=3),
+    )
+    assert not ok
+
+    ok_inherited, _ = validate_spawn(
+        parent_with_secret,
+        NodeContract(
+            title="GoodChild",
+            goal="Keep forbid",
+            allowed_paths=["src/**"],
+            forbidden_paths=["src/secret/**"],
+        ),
+        RunPolicy(max_depth=3),
+    )
+    assert ok_inherited
+
+    # Cross-node L2 conflict routes to LCA(n-a1, n-b) == root
+    d_cross = route_escalation(
+        tree,
+        EscalationEvent(
+            event_id="e-lca",
+            run_id=RUN_ID,
+            source_node_id="n-a1",
+            severity=SeverityLevel.L2,
+            error_type=EscalationErrorType.CONTRACT_VIOLATION,
+            scope=["n-a1", "n-b"],
+            summary="Cross-subtree interface conflict",
+            requested_action=RequestedAction.REPLAN,
+        ),
+        RunPolicy(),
+    )
+    assert d_cross.target_node_id == "root"
+    assert d_cross.cc_node_ids == ("n-a",)
+
+    # PAUSE skips non-pausable MERGING/FAILED nodes explicitly instead of misreporting them
+    tree["n-b"] = tree["n-b"].model_copy(update={"status": NodeStatus.MERGING})
+    pause_plan = compute_prune_plan(tree, "root", ControlAction.PAUSE)
+    assert "n-b" not in pause_plan.affected_bottom_up
+    assert "n-b" in pause_plan.skipped_non_pausable

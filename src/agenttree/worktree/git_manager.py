@@ -1,0 +1,459 @@
+"""Git Worktree & Hierarchical Merge Buffer engine (Stage 1 Packet B).
+
+Enforces docs/PROTOCOL.md Sections 1 & 5 with strict path containment and branch identity guards:
+- Run ID and Node ID validated via strict patterns before constructing any branch or path
+- Every worktree path verified to reside strictly inside `<repo>/.agenttree/worktrees/`
+- Every Merge Buffer operation verifies worktree toplevel & checked-out branch match `atree/<run_id>/<parent>/buffer`
+- Four deterministic merge gates:
+  1. Scope Guard (including rename source + destination checks)
+  2. Savepoint capture on parent Merge Buffer
+  3. Clean merge trial (`git merge --no-ff --no-edit`) with immediate `--abort` + `clean -fdx` on conflict
+  4. Automated verification (`verify_cmd`), tracked-file cleanliness check, and full `reset --hard` + `clean -fdx` rollback on failure
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from agenttree.handshake import ensure_git_exclude
+from agenttree.models import (
+    NodeContract,
+    validate_node_id_str,
+    validate_run_id_str,
+)
+from agenttree.state_machine import check_changed_files_in_scope
+from agenttree.worktree import MergeResult, WorktreeInfo
+
+
+class GitWorktreeError(RuntimeError):
+    """Raised when a Git worktree or merge buffer operation fails unexpectedly."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorktreeStats:
+    worktree_path: Path
+    branch_name: str
+    head_commit: str
+    files_changed: int
+    insertions: int
+    deletions: int
+    is_dirty: bool
+
+
+class GitWorktreeManager:
+    """Deterministic Git Worktree and Merge Buffer engine for a target repository."""
+
+    def __init__(
+        self,
+        repo_root: str | Path,
+        *,
+        verify_timeout_s: int = 120,
+        git_timeout_s: int = 60,
+    ) -> None:
+        self.repo_root = Path(repo_root).resolve()
+        self.worktrees_root = (self.repo_root / ".agenttree" / "worktrees").resolve()
+        self.verify_timeout_s = verify_timeout_s
+        self.git_timeout_s = git_timeout_s
+        if not (self.repo_root / ".git").exists():
+            raise GitWorktreeError(f"Not a Git repository: {self.repo_root}")
+
+    @staticmethod
+    def _validate_ids(run_id: str, node_id: str) -> tuple[str, str]:
+        try:
+            return validate_run_id_str(run_id), validate_node_id_str(node_id)
+        except ValueError as exc:
+            raise GitWorktreeError(str(exc)) from exc
+
+    @classmethod
+    def work_branch_name(cls, run_id: str, node_id: str) -> str:
+        rid, nid = cls._validate_ids(run_id, node_id)
+        return f"atree/{rid}/{nid}/work"
+
+    @classmethod
+    def buffer_branch_name(cls, run_id: str, node_id: str) -> str:
+        rid, nid = cls._validate_ids(run_id, node_id)
+        return f"atree/{rid}/{nid}/buffer"
+
+    def _assert_contained_path(self, candidate: Path) -> Path:
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(self.worktrees_root) or resolved == self.worktrees_root:
+            raise GitWorktreeError(
+                f"Path escapes worktrees root {self.worktrees_root}: {resolved}"
+            )
+        return resolved
+
+    def work_dir(self, run_id: str, node_id: str) -> Path:
+        rid, nid = self._validate_ids(run_id, node_id)
+        return self._assert_contained_path(self.worktrees_root / rid / nid / "work")
+
+    def buffer_dir(self, run_id: str, node_id: str) -> Path:
+        rid, nid = self._validate_ids(run_id, node_id)
+        return self._assert_contained_path(self.worktrees_root / rid / nid / "buffer")
+
+    def _run_git(
+        self,
+        args: list[str],
+        *,
+        cwd: Path | None = None,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd or self.repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=self.git_timeout_s,
+            check=False,
+        )
+        if check and proc.returncode != 0:
+            raise GitWorktreeError(
+                f"git {' '.join(args)} failed (exit {proc.returncode}): "
+                f"{(proc.stderr or proc.stdout).strip()}"
+            )
+        return proc
+
+    def _rev_parse(self, ref: str, *, cwd: Path | None = None) -> str:
+        if ref.startswith("-"):
+            raise GitWorktreeError(f"Refusing option-like git ref: {ref!r}")
+        return self._run_git(["rev-parse", "--verify", ref], cwd=cwd).stdout.strip()
+
+    def _branch_exists(self, branch_name: str) -> bool:
+        proc = self._run_git(
+            ["show-ref", "--verify", "--quiet", f"refs/heads/{branch_name}"],
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def _assert_worktree_identity(self, wt_dir: Path, expected_branch: str) -> None:
+        """Verify wt_dir is a real dedicated Git worktree on expected_branch (never main repo)."""
+        self._assert_contained_path(wt_dir)
+        if not wt_dir.is_dir() or not (wt_dir / ".git").exists():
+            raise GitWorktreeError(
+                f"Directory is not a valid AgentTree Git worktree: {wt_dir}"
+            )
+        toplevel = Path(
+            self._run_git(["rev-parse", "--show-toplevel"], cwd=wt_dir).stdout.strip()
+        ).resolve()
+        if toplevel != wt_dir.resolve():
+            raise GitWorktreeError(
+                f"Worktree toplevel mismatch: expected {wt_dir.resolve()}, got {toplevel}"
+            )
+        current_branch = self._run_git(
+            ["rev-parse", "--abbrev-ref", "HEAD"], cwd=wt_dir
+        ).stdout.strip()
+        if current_branch != expected_branch:
+            raise GitWorktreeError(
+                f"Worktree branch mismatch in {wt_dir}: expected {expected_branch!r}, got {current_branch!r}"
+            )
+
+    def create_node_worktree(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        base_ref: str,
+    ) -> WorktreeInfo:
+        branch = self.work_branch_name(run_id, node_id)
+        target_dir = self.work_dir(run_id, node_id)
+        base_commit = self._rev_parse(base_ref)
+        ensure_git_exclude(self.repo_root)
+
+        if target_dir.exists():
+            raise GitWorktreeError(f"Worktree directory already exists: {target_dir}")
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+
+        if self._branch_exists(branch):
+            self._run_git(["worktree", "add", str(target_dir), branch])
+        else:
+            self._run_git(["worktree", "add", "-b", branch, str(target_dir), base_commit])
+
+        self._assert_worktree_identity(target_dir, branch)
+        return WorktreeInfo(
+            node_id=node_id,
+            worktree_path=target_dir,
+            branch_name=branch,
+            base_commit=base_commit,
+        )
+
+    def ensure_merge_buffer(
+        self,
+        *,
+        run_id: str,
+        parent_node_id: str,
+        base_ref: str,
+    ) -> WorktreeInfo:
+        branch = self.buffer_branch_name(run_id, parent_node_id)
+        target_dir = self.buffer_dir(run_id, parent_node_id)
+        base_commit = self._rev_parse(base_ref)
+        ensure_git_exclude(self.repo_root)
+
+        if target_dir.exists():
+            self._assert_worktree_identity(target_dir, branch)
+            head = self._rev_parse("HEAD", cwd=target_dir)
+            return WorktreeInfo(
+                node_id=parent_node_id,
+                worktree_path=target_dir,
+                branch_name=branch,
+                base_commit=head,
+            )
+
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        if self._branch_exists(branch):
+            self._run_git(["worktree", "add", str(target_dir), branch])
+        else:
+            self._run_git(["worktree", "add", "-b", branch, str(target_dir), base_commit])
+
+        self._assert_worktree_identity(target_dir, branch)
+        return WorktreeInfo(
+            node_id=parent_node_id,
+            worktree_path=target_dir,
+            branch_name=branch,
+            base_commit=base_commit,
+        )
+
+    def _collect_changed_paths(self, base_commit: str, child_branch: str) -> list[str]:
+        """Collect all touched repo-relative paths, including both sides of renames/copies."""
+        proc = self._run_git(
+            ["diff", "--name-status", "-z", "-M", f"{base_commit}..{child_branch}"]
+        )
+        raw = proc.stdout
+        if not raw:
+            return []
+        tokens = [t for t in raw.split("\0") if t != ""]
+        paths: list[str] = []
+        idx = 0
+        while idx < len(tokens):
+            status = tokens[idx]
+            idx += 1
+            if status.startswith(("R", "C")):
+                if idx + 1 < len(tokens):
+                    paths.append(tokens[idx])
+                    paths.append(tokens[idx + 1])
+                    idx += 2
+                else:
+                    break
+            else:
+                if idx < len(tokens):
+                    paths.append(tokens[idx])
+                    idx += 1
+        return paths
+
+    def merge_child_to_parent_buffer(
+        self,
+        *,
+        run_id: str,
+        parent_node_id: str,
+        child_node_id: str,
+        child_branch: str,
+        child_base_commit: str,
+        contract: NodeContract,
+    ) -> MergeResult:
+        expected_child_branch = self.work_branch_name(run_id, child_node_id)
+        if child_branch != expected_child_branch:
+            raise GitWorktreeError(
+                f"child_branch mismatch: expected {expected_child_branch!r}, got {child_branch!r}"
+            )
+        expected_buf_branch = self.buffer_branch_name(run_id, parent_node_id)
+        buf_dir = self.buffer_dir(run_id, parent_node_id)
+        self._assert_worktree_identity(buf_dir, expected_buf_branch)
+
+        # Ensure child_base_commit is an ancestor of child_branch so Scope Guard cannot be bypassed
+        anc_check = self._run_git(
+            ["merge-base", "--is-ancestor", child_base_commit, child_branch],
+            check=False,
+        )
+        if anc_check.returncode != 0:
+            raise GitWorktreeError(
+                f"child_base_commit {child_base_commit!r} is not an ancestor of {child_branch!r}"
+            )
+
+        # Ensure parent Merge Buffer starts clean before attempting merge
+        dirty_check = self._run_git(["status", "--porcelain"], cwd=buf_dir).stdout.strip()
+        if dirty_check:
+            raise GitWorktreeError(
+                f"Parent Merge Buffer {buf_dir} is dirty before merge: {dirty_check}"
+            )
+
+        # Gate 1: Scope Guard (strictly before touching Merge Buffer)
+        changed_paths = self._collect_changed_paths(child_base_commit, child_branch)
+        violations = check_changed_files_in_scope(
+            changed_paths,
+            contract.allowed_paths,
+            contract.forbidden_paths,
+        )
+        if violations:
+            return MergeResult(
+                status="SCOPE_VIOLATION",
+                savepoint_commit=self._rev_parse("HEAD", cwd=buf_dir),
+                violating_files=tuple(sorted(set(violations))),
+            )
+
+        # Gate 2: Record savepoint commit on Merge Buffer
+        savepoint = self._rev_parse("HEAD", cwd=buf_dir)
+
+        # Gate 3: Merge trial (`--no-ff` guarantees a distinct merge commit per child)
+        merge_msg = f"atree({run_id}): merge {child_node_id} into {parent_node_id}/buffer"
+        merge_proc = self._run_git(
+            ["merge", "--no-ff", "--no-edit", "-m", merge_msg, child_branch],
+            cwd=buf_dir,
+            check=False,
+        )
+        if merge_proc.returncode != 0:
+            unmerged = self._run_git(
+                ["diff", "--name-only", "--diff-filter=U"],
+                cwd=buf_dir,
+                check=False,
+            ).stdout.splitlines()
+            conflict_files = tuple(sorted(f.strip() for f in unmerged if f.strip()))
+            self._run_git(["merge", "--abort"], cwd=buf_dir, check=False)
+            self._run_git(["reset", "--hard", savepoint], cwd=buf_dir, check=True)
+            self._run_git(["clean", "-fdx"], cwd=buf_dir, check=True)
+            if not conflict_files:
+                raise GitWorktreeError(
+                    f"git merge failed without unmerged conflict files: "
+                    f"{(merge_proc.stderr or merge_proc.stdout).strip()}"
+                )
+            return MergeResult(
+                status="MERGE_CONFLICT",
+                savepoint_commit=savepoint,
+                conflict_files=conflict_files,
+                verify_output_tail=(merge_proc.stderr or merge_proc.stdout)[-2000:],
+            )
+
+        merge_commit = self._rev_parse("HEAD", cwd=buf_dir)
+
+        # Gate 4: Automated verification command inside Merge Buffer
+        if contract.verify_cmd:
+            try:
+                verify_proc = subprocess.run(
+                    contract.verify_cmd,
+                    cwd=str(buf_dir),
+                    shell=True,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=self.verify_timeout_s,
+                    check=False,
+                )
+                combined_tail = (
+                    (verify_proc.stdout or "") + "\n" + (verify_proc.stderr or "")
+                ).strip()[-2000:]
+                exit_code = verify_proc.returncode
+            except subprocess.TimeoutExpired as exc:
+                combined_tail = f"Verification timed out after {self.verify_timeout_s}s: {exc}"
+                exit_code = 124
+
+            if exit_code != 0:
+                self.rollback_buffer_to_savepoint(
+                    run_id=run_id,
+                    parent_node_id=parent_node_id,
+                    savepoint_commit=savepoint,
+                )
+                return MergeResult(
+                    status="VERIFY_FAILED",
+                    savepoint_commit=savepoint,
+                    verify_exit_code=exit_code,
+                    verify_output_tail=combined_tail,
+                )
+
+            # Ensure verification did not mutate tracked files; clean untracked/ignored build artifacts
+            tracked_dirty = (
+                self._run_git(["diff", "--name-only"], cwd=buf_dir).stdout.strip()
+                or self._run_git(["diff", "--cached", "--name-only"], cwd=buf_dir).stdout.strip()
+            )
+            if tracked_dirty:
+                self.rollback_buffer_to_savepoint(
+                    run_id=run_id,
+                    parent_node_id=parent_node_id,
+                    savepoint_commit=savepoint,
+                )
+                return MergeResult(
+                    status="VERIFY_FAILED",
+                    savepoint_commit=savepoint,
+                    verify_exit_code=1,
+                    verify_output_tail=f"verify_cmd modified tracked files: {tracked_dirty}",
+                )
+            self._run_git(["clean", "-fdx"], cwd=buf_dir, check=True)
+
+        return MergeResult(
+            status="MERGED",
+            merge_commit=merge_commit,
+            savepoint_commit=savepoint,
+            verify_exit_code=0 if contract.verify_cmd else None,
+        )
+
+    def rollback_buffer_to_savepoint(
+        self,
+        *,
+        run_id: str,
+        parent_node_id: str,
+        savepoint_commit: str,
+    ) -> None:
+        expected_buf_branch = self.buffer_branch_name(run_id, parent_node_id)
+        buf_dir = self.buffer_dir(run_id, parent_node_id)
+        self._assert_worktree_identity(buf_dir, expected_buf_branch)
+        self._run_git(["reset", "--hard", savepoint_commit], cwd=buf_dir)
+        self._run_git(["clean", "-fdx"], cwd=buf_dir)
+
+    def remove_worktree(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        delete_branch: bool = False,
+        include_buffer: bool = False,
+    ) -> None:
+        targets: list[tuple[Path, str]] = [
+            (self.work_dir(run_id, node_id), self.work_branch_name(run_id, node_id))
+        ]
+        if include_buffer:
+            targets.append(
+                (self.buffer_dir(run_id, node_id), self.buffer_branch_name(run_id, node_id))
+            )
+
+        for wt_dir, branch in targets:
+            safe_dir = self._assert_contained_path(wt_dir)
+            if safe_dir.exists():
+                proc = self._run_git(["worktree", "remove", "--force", str(safe_dir)], check=False)
+                if proc.returncode != 0 and safe_dir.exists():
+                    # Double-check containment before fallback rmtree
+                    self._assert_contained_path(safe_dir)
+                    shutil.rmtree(safe_dir, ignore_errors=True)
+            self._run_git(["worktree", "prune"], check=False)
+            if delete_branch and self._branch_exists(branch):
+                self._run_git(["branch", "-D", branch], check=False)
+
+    def get_worktree_stats(self, worktree_path: str | Path, base_ref: str) -> WorktreeStats:
+        wt = self._assert_contained_path(Path(worktree_path))
+        branch = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=wt).stdout.strip()
+        head = self._rev_parse("HEAD", cwd=wt)
+        is_dirty = bool(self._run_git(["status", "--porcelain"], cwd=wt).stdout.strip())
+
+        numstat = self._run_git(["diff", "--numstat", base_ref, "HEAD"], cwd=wt).stdout.splitlines()
+        files_changed = 0
+        insertions = 0
+        deletions = 0
+        for line in numstat:
+            parts = line.split("\t")
+            if len(parts) >= 3:
+                files_changed += 1
+                if parts[0].isdigit():
+                    insertions += int(parts[0])
+                if parts[1].isdigit():
+                    deletions += int(parts[1])
+
+        return WorktreeStats(
+            worktree_path=wt,
+            branch_name=branch,
+            head_commit=head,
+            files_changed=files_changed,
+            insertions=insertions,
+            deletions=deletions,
+            is_dirty=is_dirty,
+        )

@@ -73,3 +73,19 @@ class WorktreeManager(Protocol):
         node_id: str,
         delete_branch: bool = False,
     ) -> None: ...
+
+
+from agenttree.worktree.git_manager import (  # noqa: E402
+    GitWorktreeError,
+    GitWorktreeManager,
+    WorktreeStats,
+)
+
+__all__ = [
+    "GitWorktreeError",
+    "GitWorktreeManager",
+    "MergeResult",
+    "WorktreeInfo",
+    "WorktreeManager",
+    "WorktreeStats",
+]
