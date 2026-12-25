@@ -20,6 +20,14 @@ from agenttree.metrics import (
     extract_provider_final_text,
     parse_provider_token_usage,
 )
+try:
+    from agenttree.metrics import parse_provider_token_breakdown
+except ImportError:  # pragma: no cover - fallback when running against older metrics module
+    def parse_provider_token_breakdown(
+        stdout: str,
+    ) -> tuple[int | None, int | None, int | None]:
+        in_tokens, out_tokens = parse_provider_token_usage(stdout)
+        return in_tokens, out_tokens, None
 from agenttree.models import (
     AgentNode,
     ControlAction,
@@ -91,7 +99,12 @@ def _estimate_scope_context_bytes(
     return total
 
 
-def _compose_effective_prompt(node: AgentNode, raw_prompt: str) -> str:
+def _compose_effective_prompt(
+    node: AgentNode,
+    raw_prompt: str,
+    *,
+    repo_root: Path | None = None,
+) -> str:
     """Inject concise deterministic role & contract constraints for real model adapters.
 
     MockAdapter receives raw JSON payloads unchanged so tests and zero-token simulations work cleanly.
@@ -104,11 +117,22 @@ def _compose_effective_prompt(node: AgentNode, raw_prompt: str) -> str:
     allow_str = ", ".join(node.contract.allowed_paths) if node.contract.allowed_paths else "(unrestricted)"
     forbid_str = ", ".join(node.contract.forbidden_paths) if node.contract.forbidden_paths else "none"
     verify_str = node.contract.verify_cmd or "none"
-    delegation_rule = (
-        "You are a LEAF worker: handle the task directly and do NOT delegate or spawn subagents."
-        if node.role == NodeRole.LEAF
-        else "You are a MANAGER node: only delegate via `atree spawn`, never spawn untracked shadow subagents."
-    )
+    repo_hint = repo_root or "."
+    if node.role == NodeRole.LEAF:
+        delegation_rule = (
+            "You are a LEAF worker: handle the task directly and do NOT delegate or spawn subagents."
+        )
+    elif node.role == NodeRole.MANAGER:
+        delegation_rule = (
+            f"You are a MANAGER node: delegate child tasks via `atree spawn --repo {repo_hint} "
+            f"--run-id {node.run_id} --parent {node.node_id} ...` and merge finished children via "
+            f"`atree merge --repo {repo_hint} --run-id {node.run_id} --child <child_id>`. "
+            "Never spawn untracked shadow subagents."
+        )
+    else:
+        delegation_rule = (
+            "You are a MANAGER node: only delegate via `atree spawn`, never spawn untracked shadow subagents."
+        )
     write_rule = (
         "Edit/create files directly in your current working directory (isolated Git Worktree). "
         "Do NOT touch `.git` or run `git commit`, and do NOT loop running verify_cmd/pytest repeatedly; "
@@ -153,7 +177,7 @@ class TreeRuntime:
         self._live_trees: dict[tuple[str, str], ManagedProcessTree] = {}
         self._prompt_bytes: dict[tuple[str, str], int] = {}
         self._last_exec_stats: dict[
-            tuple[str, str], tuple[int, int, int, int | None, int | None]
+            tuple[str, str], tuple[int, int, int, int | None, int | None, int | None]
         ] = {}
         self._telemetry_recorded: set[tuple[str, str, int]] = set()
         self._run_locks: dict[str, threading.RLock] = {}
@@ -474,7 +498,7 @@ class TreeRuntime:
             # Register node in SQLite (validates spawn invariants atomically)
             self.store.add_child_node(child)
 
-            effective_prompt = _compose_effective_prompt(child, prompt)
+            effective_prompt = _compose_effective_prompt(child, prompt, repo_root=self.repo_root)
 
             try:
                 with buf_lock:
@@ -576,7 +600,7 @@ class TreeRuntime:
                 self._live_trees.pop((run_id, node_id), None)
 
         duration_ms = int((time.monotonic() - start) * 1000)
-        measured_in, measured_out = parse_provider_token_usage(stdout)
+        measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
         clean_stdout = extract_provider_final_text(stdout)
         out_bytes = len(clean_stdout.encode("utf-8"))
         with self._lock:
@@ -586,6 +610,7 @@ class TreeRuntime:
                 duration_ms,
                 measured_in,
                 measured_out,
+                measured_cache_read,
             )
 
         node = self.store.get_node(run_id, node_id)
@@ -620,6 +645,7 @@ class TreeRuntime:
                         duration_ms=duration_ms,
                         measured_input_tokens=measured_in,
                         measured_output_tokens=measured_out,
+                        measured_cache_read_tokens=measured_cache_read,
                     )
                 )
             elif node.contract.write_mode == WriteMode.READ_ONLY and node.status == NodeStatus.RUNNING:
@@ -642,6 +668,7 @@ class TreeRuntime:
                         duration_ms=duration_ms,
                         measured_input_tokens=measured_in,
                         measured_output_tokens=measured_out,
+                        measured_cache_read_tokens=measured_cache_read,
                         first_pass_auto_merged=(node.retry_count == 0),
                     )
                 )
@@ -660,6 +687,7 @@ class TreeRuntime:
                             "duration_ms": duration_ms,
                             "measured_input_tokens": measured_in,
                             "measured_output_tokens": measured_out,
+                            "measured_cache_read_tokens": measured_cache_read,
                         },
                     )
 
@@ -720,7 +748,7 @@ class TreeRuntime:
 
     def _load_persisted_exec_stats(
         self, run_id: str, node_id: str
-    ) -> tuple[int, int, int, int | None, int | None]:
+    ) -> tuple[int, int, int, int | None, int | None, int | None]:
         with self.store._read_conn() as conn:
             row = conn.execute(
                 """
@@ -733,7 +761,7 @@ class TreeRuntime:
                 (run_id, node_id),
             ).fetchone()
         if row is None:
-            return (0, 0, 0, None, None)
+            return (0, 0, 0, None, None, None)
         p = json.loads(row["payload_json"])
         return (
             int(p.get("prompt_bytes", 0)),
@@ -741,6 +769,7 @@ class TreeRuntime:
             int(p.get("duration_ms", 0)),
             p.get("measured_input_tokens"),
             p.get("measured_output_tokens"),
+            p.get("measured_cache_read_tokens"),
         )
 
     def merge_child(
@@ -771,7 +800,7 @@ class TreeRuntime:
             stats = self._last_exec_stats.get((run_id, child_node_id))
         if stats is None:
             stats = self._load_persisted_exec_stats(run_id, child_node_id)
-        cached_p, cached_o, cached_d, cached_min, cached_mout = stats
+        cached_p, cached_o, cached_d, cached_min, cached_mout, cached_mread = stats
         p_bytes = cached_p if prompt_bytes is None else prompt_bytes
         o_bytes = cached_o if output_bytes is None else output_bytes
         d_ms = cached_d if duration_ms is None else duration_ms
@@ -789,11 +818,69 @@ class TreeRuntime:
                 )
 
             try:
+                source_branch = child.work_branch
+                if child.role == NodeRole.MANAGER and child.buffer_branch:
+                    buf_ahead_proc = subprocess.run(
+                        ["git", "rev-list", "--count", f"{base_commit}..{child.buffer_branch}"],
+                        cwd=str(self.repo_root),
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=30,
+                        check=False,
+                    )
+                    buf_ahead = (
+                        int(buf_ahead_proc.stdout.strip() or "0")
+                        if buf_ahead_proc.returncode == 0
+                        else 0
+                    )
+                    if buf_ahead > 0:
+                        work_ahead_proc = subprocess.run(
+                            ["git", "rev-list", "--count", f"{child.buffer_branch}..{child.work_branch}"],
+                            cwd=str(self.repo_root),
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=30,
+                            check=False,
+                        )
+                        work_ahead = (
+                            int(work_ahead_proc.stdout.strip() or "0")
+                            if work_ahead_proc.returncode == 0
+                            else 0
+                        )
+                        if work_ahead > 0:
+                            fold_proc = subprocess.run(
+                                [
+                                    "git",
+                                    "merge",
+                                    "--no-ff",
+                                    "--no-edit",
+                                    "-m",
+                                    "atree: fold manager work into buffer",
+                                    child.work_branch,
+                                ],
+                                cwd=str(self.worktrees.buffer_dir(run_id, child_node_id)),
+                                capture_output=True,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=60,
+                                check=False,
+                            )
+                            if fold_proc.returncode != 0:
+                                raise RuntimeError(
+                                    "Failed to fold manager work branch into manager buffer: "
+                                    f"{(fold_proc.stderr or fold_proc.stdout).strip()}"
+                                )
+                        source_branch = child.buffer_branch
                 res = self.worktrees.merge_child_to_parent_buffer(
                     run_id=run_id,
                     parent_node_id=parent_id,
                     child_node_id=child_node_id,
-                    child_branch=child.work_branch,
+                    child_branch=source_branch,
                     child_base_commit=base_commit,
                     contract=child.contract,
                 )
@@ -866,6 +953,7 @@ class TreeRuntime:
                             duration_ms=d_ms,
                             measured_input_tokens=cached_min,
                             measured_output_tokens=cached_mout,
+                            measured_cache_read_tokens=cached_mread,
                             accepted_files_changed=files_changed,
                             accepted_lines_changed=lines_changed,
                             first_pass_auto_merged=(child.retry_count == 0),
@@ -891,6 +979,7 @@ class TreeRuntime:
                             duration_ms=d_ms,
                             measured_input_tokens=cached_min,
                             measured_output_tokens=cached_mout,
+                            measured_cache_read_tokens=cached_mread,
                             first_pass_auto_merged=False,
                         )
                     )
@@ -1102,7 +1191,9 @@ class TreeRuntime:
         if resume_with_adapter and updated_node.worktree_path and Path(updated_node.worktree_path).is_dir():
             adapter = get_adapter(to_model)
             wt_path = Path(updated_node.worktree_path)
-            resume_prompt = _compose_effective_prompt(updated_node, context_summary)
+            resume_prompt = _compose_effective_prompt(
+                updated_node, context_summary, repo_root=self.repo_root
+            )
             prepared = adapter.prepare(updated_node, wt_path, resume_prompt)
             tree = ManagedProcessTree(
                 prepared.cmd,
@@ -1165,7 +1256,7 @@ class TreeRuntime:
             timeout_s=timeout_s,
         )
 
-    def finalize_run_to_base(self, run_id: str) -> dict[str, Any]:
+    def finalize_run_to_base(self, run_id: str, *, cleanup: bool = False) -> dict[str, Any]:
         """Human-confirmed final step: merge verified `root/buffer` onto `base_branch` and mark root COMPLETED."""
         run_lock = self._get_run_lock(run_id)
         with run_lock:
@@ -1234,6 +1325,13 @@ class TreeRuntime:
             hs = load_active_session(self.repo_root)
             if hs is not None and hs.run_id == run_id:
                 clear_active_session(self.repo_root)
+            if cleanup:
+                cleaned = self.cleanup_run_worktrees(
+                    run_id,
+                    delete_branches=True,
+                    force_cancel_active=False,
+                )
+                result["cleaned_nodes"] = cleaned
             return result
 
     def get_tree_view(self, run_id: str) -> dict[str, Any]:
