@@ -10,12 +10,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from agenttree.handshake import write_active_session
+from agenttree.handshake import clear_active_session, load_active_session, write_active_session
 from agenttree.metrics import (
     NodeTelemetry,
     RunEfficiencyReport,
     aggregate_version_trend,
     compute_run_efficiency,
+    extract_provider_final_text,
     parse_provider_token_usage,
 )
 from agenttree.models import (
@@ -89,6 +90,44 @@ def _estimate_scope_context_bytes(
     return total
 
 
+def _compose_effective_prompt(node: AgentNode, raw_prompt: str) -> str:
+    """Inject concise deterministic role & contract constraints for real model adapters.
+
+    MockAdapter receives raw JSON payloads unchanged so tests and zero-token simulations work cleanly.
+    """
+    if node.model == ModelKind.MOCK:
+        return raw_prompt
+    if raw_prompt.lstrip().startswith("[AGENTTREE NODE CONTRACT]"):
+        return raw_prompt
+
+    allow_str = ", ".join(node.contract.allowed_paths) if node.contract.allowed_paths else "(unrestricted)"
+    forbid_str = ", ".join(node.contract.forbidden_paths) if node.contract.forbidden_paths else "none"
+    verify_str = node.contract.verify_cmd or "none"
+    delegation_rule = (
+        "You are a LEAF worker: handle the task directly and do NOT delegate or spawn subagents."
+        if node.role == NodeRole.LEAF
+        else "You are a MANAGER node: only delegate via `atree spawn`, never spawn untracked shadow subagents."
+    )
+    write_rule = (
+        "Edit/create files directly in your current working directory (isolated Git Worktree). "
+        "Do NOT touch `.git` or run `git commit`; AgentTree Runtime auto-commits clean work on exit 0."
+        if node.contract.write_mode == WriteMode.WORKTREE_WRITE
+        else "This is a READ-ONLY task: do NOT modify any files."
+    )
+    header = (
+        "[AGENTTREE NODE CONTRACT]\n"
+        f"- run_id: {node.run_id} | node_id: {node.node_id} | role: {node.role.value} | write_mode: {node.contract.write_mode.value}\n"
+        f"- title: {node.contract.title}\n"
+        f"- allowed_paths: {allow_str}\n"
+        f"- forbidden_paths: {forbid_str}\n"
+        f"- verify_cmd: {verify_str}\n"
+        f"- rule_delegation: {delegation_rule}\n"
+        f"- rule_workspace: {write_rule}\n"
+        "[TASK]\n"
+    )
+    return header + raw_prompt
+
+
 class TreeRuntime:
     """Deterministic local Control Plane tying Store + Worktrees + Process Trees + Telemetry."""
 
@@ -117,6 +156,7 @@ class TreeRuntime:
         self._telemetry_recorded: set[tuple[str, str, int]] = set()
         self._run_locks: dict[str, threading.RLock] = {}
         self._buffer_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._bg_threads: dict[tuple[str, str], threading.Thread] = {}
 
     def _get_run_lock(self, run_id: str) -> threading.RLock:
         with self._lock:
@@ -266,6 +306,127 @@ class TreeRuntime:
                 f"DSH-Pro parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh_pro})"
             )
 
+    def _auto_commit_worktree_if_dirty(self, node: AgentNode) -> str | None:
+        """Auto-commit uncommitted changes inside a writable child Worktree on clean exit 0."""
+        if not node.worktree_path or not Path(node.worktree_path).is_dir():
+            return None
+        wt_path = self.worktrees._assert_contained_path(Path(node.worktree_path))
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        dirty_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
+        if not dirty_lines:
+            return None
+
+        subprocess.run(
+            ["git", "add", "-A"],
+            cwd=str(wt_path),
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        msg = f"atree(auto-commit): {node.node_id} {node.contract.title}"
+        commit_proc = subprocess.run(
+            ["git", "commit", "-m", msg],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=False,
+        )
+        if commit_proc.returncode != 0:
+            # Fallback if repo/global git user identity is unset
+            commit_proc = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=AgentTree Runtime",
+                    "-c",
+                    "user.email=agenttree@local",
+                    "commit",
+                    "-m",
+                    msg,
+                ],
+                cwd=str(wt_path),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=20,
+                check=False,
+            )
+        if commit_proc.returncode != 0:
+            return None
+
+        head_proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(wt_path),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        commit_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+        if commit_sha:
+            with self.store._write_tx() as conn:
+                self.store._append_event(
+                    conn,
+                    run_id=node.run_id,
+                    node_id=node.node_id,
+                    event_type="WORKTREE_AUTO_COMMITTED",
+                    payload={"commit": commit_sha, "files_touched": len(dirty_lines)},
+                )
+        return commit_sha
+
+    def _start_background_collector(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        prompt: str,
+        timeout_s: float = 300.0,
+    ) -> threading.Thread:
+        def _worker() -> None:
+            try:
+                exec_res = self.wait_child(
+                    run_id=run_id,
+                    node_id=node_id,
+                    prompt=prompt,
+                    timeout_s=timeout_s,
+                )
+                # Auto-handoff Codex -> DSH-Pro and resume in background when quota exhausted
+                if exec_res.exit_code != 0 and not exec_res.cancelled:
+                    self.handle_codex_quota_fallback(
+                        run_id=run_id,
+                        node_id=node_id,
+                        exec_res=exec_res,
+                        resume_with_adapter=True,
+                        background_resume=True,
+                        timeout_s=timeout_s,
+                    )
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._bg_threads.pop((run_id, node_id), None)
+
+        t = threading.Thread(
+            target=_worker,
+            name=f"atree-collect-{run_id}-{node_id}",
+            daemon=True,
+        )
+        with self._lock:
+            self._bg_threads[(run_id, node_id)] = t
+        t.start()
+        return t
+
     def spawn_child_async(
         self,
         *,
@@ -278,6 +439,8 @@ class TreeRuntime:
         prompt: str,
         effort: EffortLevel | None = None,
         can_escalate_root: bool = False,
+        background_collect: bool = False,
+        timeout_s: float = 300.0,
     ) -> tuple[AgentNode, ManagedProcessTree]:
         """Atomically enforce quota/invariants, allocate Worktree, prepare adapter, and start process tree."""
         run_lock = self._get_run_lock(run_id)
@@ -308,6 +471,8 @@ class TreeRuntime:
             adapter = get_adapter(model)
             # Register node in SQLite (validates spawn invariants atomically)
             self.store.add_child_node(child)
+
+            effective_prompt = _compose_effective_prompt(child, prompt)
 
             try:
                 with buf_lock:
@@ -342,7 +507,7 @@ class TreeRuntime:
                 )
 
                 # Prepare adapter invocation BEFORE transitioning to RUNNING
-                prepared = adapter.prepare(child, wt_info.worktree_path, prompt)
+                prepared = adapter.prepare(child, wt_info.worktree_path, effective_prompt)
 
                 # Re-verify parent & child were not terminated before launching OS process
                 fresh_parent = self.store.get_node(run_id, parent_id)
@@ -373,9 +538,17 @@ class TreeRuntime:
             )
             with self._lock:
                 self._live_trees[(run_id, node_id)] = tree
-                self._prompt_bytes[(run_id, node_id)] = len(prompt.encode("utf-8"))
+                self._prompt_bytes[(run_id, node_id)] = len(effective_prompt.encode("utf-8"))
 
-            return running_child, tree
+        if background_collect:
+            self._start_background_collector(
+                run_id=run_id,
+                node_id=node_id,
+                prompt=effective_prompt,
+                timeout_s=timeout_s,
+            )
+
+        return running_child, tree
 
     def wait_child(
         self,
@@ -401,8 +574,9 @@ class TreeRuntime:
                 self._live_trees.pop((run_id, node_id), None)
 
         duration_ms = int((time.monotonic() - start) * 1000)
-        out_bytes = len(stdout.encode("utf-8"))
         measured_in, measured_out = parse_provider_token_usage(stdout)
+        clean_stdout = extract_provider_final_text(stdout)
+        out_bytes = len(clean_stdout.encode("utf-8"))
         with self._lock:
             self._last_exec_stats[(run_id, node_id)] = (
                 p_bytes,
@@ -469,11 +643,14 @@ class TreeRuntime:
                         first_pass_auto_merged=(node.retry_count == 0),
                     )
                 )
+            elif node.contract.write_mode == WriteMode.WORKTREE_WRITE and node.status == NodeStatus.RUNNING:
+                # Auto-commit any clean uncommitted edits inside the child's isolated Worktree
+                self._auto_commit_worktree_if_dirty(node)
 
         return ExecutionResult(
             node_id=node_id,
             exit_code=exit_code,
-            stdout_tail=stdout[-4000:],
+            stdout_tail=clean_stdout[-4000:],
             stderr_tail="" if tree.suppress_stderr else stderr[-2000:],
             timed_out=timed_out,
             cancelled=cancelled,
@@ -507,9 +684,21 @@ class TreeRuntime:
         exec_res = self.wait_child(
             run_id=run_id,
             node_id=node_id,
-            prompt=prompt,
+            prompt=None,
             timeout_s=timeout_s,
         )
+        # If Codex hit quota/rate-limit and policy allows, auto-handoff to DeepSeek-V4-Pro and continue seamlessly!
+        if model == ModelKind.CODEX and exec_res.exit_code != 0 and not exec_res.cancelled:
+            fb = self.handle_codex_quota_fallback(
+                run_id=run_id,
+                node_id=node_id,
+                exec_res=exec_res,
+                resume_with_adapter=True,
+                timeout_s=timeout_s,
+            )
+            if fb is not None:
+                fb_node, _ho, fb_exec = fb
+                return fb_node, (fb_exec or exec_res)
         updated = self.store.get_node(run_id, node_id) or child
         return updated, exec_res
 
@@ -793,6 +982,7 @@ class TreeRuntime:
         reason: HandoffReason = HandoffReason.MANUAL_HANDOFF,
         note: str = "",
         resume_with_adapter: bool = False,
+        background_resume: bool = False,
         timeout_s: float = 180.0,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None]:
         """Seamlessly hand off an active node (Worktree + Merge Buffer + compressed context) in-place."""
@@ -870,7 +1060,8 @@ class TreeRuntime:
         if resume_with_adapter and updated_node.worktree_path and Path(updated_node.worktree_path).is_dir():
             adapter = get_adapter(to_model)
             wt_path = Path(updated_node.worktree_path)
-            prepared = adapter.prepare(updated_node, wt_path, context_summary)
+            resume_prompt = _compose_effective_prompt(updated_node, context_summary)
+            prepared = adapter.prepare(updated_node, wt_path, resume_prompt)
             tree = ManagedProcessTree(
                 prepared.cmd,
                 cwd=wt_path,
@@ -881,14 +1072,22 @@ class TreeRuntime:
             )
             with self._lock:
                 self._live_trees[(run_id, node_id)] = tree
-                self._prompt_bytes[(run_id, node_id)] = len(context_summary.encode("utf-8"))
-            exec_res = self.wait_child(
-                run_id=run_id,
-                node_id=node_id,
-                prompt=context_summary,
-                timeout_s=timeout_s,
-            )
-            updated_node = self.store.get_node(run_id, node_id) or updated_node
+                self._prompt_bytes[(run_id, node_id)] = len(resume_prompt.encode("utf-8"))
+            if background_resume:
+                self._start_background_collector(
+                    run_id=run_id,
+                    node_id=node_id,
+                    prompt=resume_prompt,
+                    timeout_s=timeout_s,
+                )
+            else:
+                exec_res = self.wait_child(
+                    run_id=run_id,
+                    node_id=node_id,
+                    prompt=resume_prompt,
+                    timeout_s=timeout_s,
+                )
+                updated_node = self.store.get_node(run_id, node_id) or updated_node
 
         return updated_node, record, exec_res
 
@@ -900,6 +1099,8 @@ class TreeRuntime:
         exec_res: ExecutionResult,
         fallback_effort: EffortLevel = EffortLevel.HIGH,
         resume_with_adapter: bool = False,
+        background_resume: bool = False,
+        timeout_s: float = 180.0,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
         """If Codex failed due to quota/rate-limit and policy allows, seamlessly hand off to DSH V4 Pro."""
         meta = self.store.get_run_meta(run_id)
@@ -918,7 +1119,80 @@ class TreeRuntime:
             reason=HandoffReason.QUOTA_EXHAUSTED,
             note="Codex subscription quota/rate-limit reached; auto-transferred Worktree & Merge Buffer to DeepSeek-V4-Pro.",
             resume_with_adapter=resume_with_adapter,
+            background_resume=background_resume,
+            timeout_s=timeout_s,
         )
+
+    def finalize_run_to_base(self, run_id: str) -> dict[str, Any]:
+        """Human-confirmed final step: merge verified `root/buffer` onto `base_branch` and mark root COMPLETED."""
+        run_lock = self._get_run_lock(run_id)
+        with run_lock:
+            meta = self.store.get_run_meta(run_id)
+            if meta is None:
+                raise RuntimeError(f"Run {run_id!r} not found")
+            nodes = self.store.list_nodes(run_id)
+            active_children = [
+                n.node_id
+                for n in nodes.values()
+                if n.node_id != "root"
+                and n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED, NodeStatus.FAILED)
+            ]
+            if active_children:
+                raise InvariantViolationError(
+                    f"Cannot finalize run while non-terminal children remain: {sorted(active_children)}"
+                )
+
+            # Enforce zero unresolved escalations in both CLI and HTTP API
+            with self.store._read_conn() as conn:
+                esc_rows = conn.execute(
+                    """
+                    SELECT event_type, payload_json
+                    FROM events
+                    WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
+                    """,
+                    (run_id,),
+                ).fetchall()
+            import json as _json
+
+            recorded_eids: set[str] = set()
+            resolved_eids: set[str] = set()
+            for r in esc_rows:
+                p = _json.loads(r["payload_json"])
+                if r["event_type"] == "ESCALATION_RESOLVED":
+                    eid = p.get("event_id")
+                    if isinstance(eid, str):
+                        resolved_eids.add(eid)
+                else:
+                    eid = p.get("escalation", {}).get("event_id")
+                    if isinstance(eid, str):
+                        recorded_eids.add(eid)
+            unresolved = recorded_eids - resolved_eids
+            if unresolved:
+                raise InvariantViolationError(
+                    f"Cannot finalize run while unresolved escalation(s) remain: {sorted(unresolved)}"
+                )
+
+            result = self.worktrees.finalize_root_buffer_to_base(
+                run_id=run_id,
+                base_branch=str(meta["base_branch"]),
+            )
+            root_node = nodes.get("root")
+            if root_node is not None and root_node.status != NodeStatus.COMPLETED:
+                self.store.transition_node(
+                    run_id, "root", NodeStatus.COMPLETED, reason="finalized_to_base"
+                )
+            with self.store._write_tx() as conn:
+                self.store._append_event(
+                    conn,
+                    run_id=run_id,
+                    node_id="root",
+                    event_type="RUN_FINALIZED",
+                    payload=result,
+                )
+            hs = load_active_session(self.repo_root)
+            if hs is not None and hs.run_id == run_id:
+                clear_active_session(self.repo_root)
+            return result
 
     def get_tree_view(self, run_id: str) -> dict[str, Any]:
         """Compact structured tree summary for low-token Root consumption & Stage 2 GUI."""

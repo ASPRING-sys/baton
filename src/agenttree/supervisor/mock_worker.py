@@ -44,6 +44,23 @@ def main() -> int:
         print(spec.get("message", "mock simulated failure"), file=sys.stderr)
         return int(spec.get("exit_code", 1))
 
+    if mode == "write_only":
+        rel_path = spec["file"]
+        content = spec.get("content", "mock-uncommitted\n")
+        target = cwd / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        print(
+            json.dumps(
+                {
+                    "mock": "written_without_commit",
+                    "file": rel_path,
+                    "node_id": os.environ.get("ATREE_NODE_ID"),
+                }
+            )
+        )
+        return 0
+
     if mode == "commit":
         rel_path = spec["file"]
         content = spec.get("content", "mock-ok\n")

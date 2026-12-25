@@ -568,8 +568,52 @@ function renderInspectorContract(detail) {
           <option value="MANUAL_HANDOFF">原因：手动指定切换</option>
         </select>
         <input name="note" type="text" placeholder="交接备注（可选，例如剩余待办）" />
+        <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-muted);cursor:pointer;">
+          <input type="checkbox" name="resume" checked />
+          <span>交接后立即在后台拉起接班模型续跑</span>
+        </label>
         <button type="submit" class="btn btn-sm btn-accent">🔄 封存 Savepoint 并立即交接</button>
       </form>
+    </div>`
+    : "";
+
+  const canSpawnChild =
+    (nodeObj?.role === "root" || nodeObj?.role === "manager") &&
+    (detail.status === "RUNNING" || detail.status === "WAITING_CHILDREN");
+
+  const spawnChildHtml = canSpawnChild
+    ? `
+    <div class="section-block">
+      <details>
+        <summary class="section-label" style="cursor:pointer;margin-bottom:0;">➕ 派发真实子任务（独立 Worktree 后台执行）</summary>
+        <form id="form-spawn-child" style="display:flex;flex-direction:column;gap:6px;margin-top:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <input name="node_id" type="text" required placeholder="node_id，如 n-feat-1" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" />
+            <select name="model" class="select-input">
+              <option value="dsh" selected>V4.1-Flash</option>
+              <option value="dsh_pro">V4-Pro</option>
+              <option value="codex">Codex (GPT)</option>
+              <option value="mock">Mock (0额度)</option>
+            </select>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+            <select name="effort" class="select-input">
+              <option value="low" selected>effort: low</option>
+              <option value="high">effort: high</option>
+              <option value="max">effort: max</option>
+            </select>
+            <select name="write_mode" class="select-input">
+              <option value="worktree-write" selected>worktree-write</option>
+              <option value="read-only">read-only</option>
+            </select>
+          </div>
+          <input name="title" type="text" required placeholder="简短任务标题" />
+          <input name="allowed_paths" type="text" placeholder="allowed_paths（逗号分隔，如 tests/test_x.py）" />
+          <input name="verify_cmd" type="text" placeholder="verify_cmd（可选，如 python -m pytest tests/test_x.py）" />
+          <textarea name="prompt" rows="3" required placeholder="发给子 Agent 的精确任务指令..."></textarea>
+          <button type="submit" class="btn btn-sm btn-primary">🚀 启动后台子任务</button>
+        </form>
+      </details>
     </div>`
     : "";
 
@@ -588,6 +632,7 @@ function renderInspectorContract(detail) {
 
     ${handoffHistoryHtml}
     ${handoffFormHtml}
+    ${spawnChildHtml}
 
     <div class="section-block">
       <div class="section-label">任务契约</div>
@@ -643,6 +688,7 @@ function renderInspectorContract(detail) {
     hoForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const wantResume = fd.get("resume") === "on";
       try {
         const res = await api(`/api/runs/${state.currentRunId}/nodes/${detail.node_id}/handoff`, {
           method: "POST",
@@ -651,15 +697,49 @@ function renderInspectorContract(detail) {
             to_effort: fd.get("to_effort") || null,
             reason: fd.get("reason"),
             note: fd.get("note") || "",
+            resume: wantResume,
           }),
         });
         state.tree = res.tree;
         state.expandedHandoffs.add(detail.node_id);
         renderTree();
-        toast(`已将 ${detail.node_id} 无缝交接给 ${fmtModelBadge(res.handoff.to_model, res.handoff.to_effort)}`);
+        const suffix = res.resumed_in_background ? "，接班模型已在后台续跑" : "";
+        toast(`已将 ${detail.node_id} 无缝交接给 ${fmtModelBadge(res.handoff.to_model, res.handoff.to_effort)}${suffix}`);
         selectNode(detail.node_id);
       } catch (err) {
         toast(`交接失败: ${err.message}`, true);
+      }
+    });
+  }
+
+  const spawnForm = panel.querySelector("#form-spawn-child");
+  if (spawnForm) {
+    spawnForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const rawPaths = String(fd.get("allowed_paths") || "").trim();
+      const allowed = rawPaths ? rawPaths.split(",").map((s) => s.trim()).filter(Boolean) : [];
+      const title = String(fd.get("title") || "").trim();
+      try {
+        await api(`/api/runs/${state.currentRunId}/nodes/${detail.node_id}/spawn`, {
+          method: "POST",
+          body: JSON.stringify({
+            node_id: String(fd.get("node_id") || "").trim(),
+            role: "leaf",
+            model: fd.get("model"),
+            effort: fd.get("effort") || null,
+            title,
+            goal: title,
+            prompt: String(fd.get("prompt") || ""),
+            allowed_paths: allowed,
+            verify_cmd: String(fd.get("verify_cmd") || "").trim() || null,
+            write_mode: fd.get("write_mode"),
+            async_mode: true,
+          }),
+        });
+        toast(`子任务 ${fd.get("node_id")} 已在独立 Worktree 后台启动`);
+      } catch (err) {
+        toast(`派发失败: ${err.message}`, true);
       }
     });
   }
@@ -953,6 +1033,27 @@ function initInteractions() {
       toast(`Demo 树 ${tree.run_id} 已就绪（0 真实模型额度）`);
     } catch (err) {
       toast(`Demo 生成失败: ${err.message}`, true);
+    }
+  });
+
+  $("btn-finalize-run").addEventListener("click", async () => {
+    if (!state.currentRunId || !state.tree) return;
+    const baseBranch = state.tree.base_branch || "main";
+    const ok = window.confirm(
+      `确认将 Run ${state.currentRunId} 已验收的 root/buffer 合入主分支 ${baseBranch} 吗？\n（仅在确认 Diff 与自动化测试通过后执行）`
+    );
+    if (!ok) return;
+    try {
+      const res = await api(`/api/runs/${state.currentRunId}/finalize`, { method: "POST" });
+      state.tree = res.tree;
+      renderTree();
+      const f = res.finalize || {};
+      toast(
+        `✅ 已通过 ${f.strategy || "merge"} 将 root/buffer 合入 ${f.base_branch || baseBranch} (HEAD: ${(f.new_head || "").slice(0, 8)})`
+      );
+      await refreshStatus(state.currentRunId);
+    } catch (err) {
+      toast(`合入主分支失败: ${err.message}`, true);
     }
   });
 

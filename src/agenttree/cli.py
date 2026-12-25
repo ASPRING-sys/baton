@@ -271,6 +271,14 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_finalize(args: argparse.Namespace) -> int:
+    rt = TreeRuntime(args.repo)
+    run_id = _resolve_run_id(args.repo, args.run_id)
+    res = rt.finalize_run_to_base(run_id)
+    print(json.dumps({"run_id": run_id, **res}, indent=2, ensure_ascii=False))
+    return 0
+
+
 def cmd_metrics(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     if args.trend:
@@ -391,6 +399,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--note", default="")
     p_handoff.add_argument("--resume", action="store_true")
 
+    p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
+    p_fin.add_argument("--repo", type=Path, default=Path.cwd())
+    p_fin.add_argument("--run-id", default=None)
+
     p_metrics = sub.add_parser("metrics", help="Show passive zero-quota efficiency metrics or version trend")
     p_metrics.add_argument("--repo", type=Path, default=Path.cwd())
     p_metrics.add_argument("--run-id", default=None)
@@ -425,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_prune(args)
     if args.command == "handoff":
         return cmd_handoff(args)
+    if args.command == "finalize":
+        return cmd_finalize(args)
     if args.command == "metrics":
         return cmd_metrics(args)
     if args.command == "serve":

@@ -65,7 +65,7 @@ class CreateRunRequest(BaseModel):
 
     goal: str = Field(min_length=1, max_length=2000)
     root_agent: Literal["antigravity", "codex", "dsh", "dsh_pro", "human"] = "antigravity"
-    workflow_version: str = Field(default="v0.3-handoff", min_length=1, max_length=40)
+    workflow_version: str = Field(default="v0.4-bootstrap", min_length=1, max_length=40)
     max_depth: int = Field(default=3, ge=1, le=8)
     max_parallel_codex: int = Field(default=2, ge=0, le=16)
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
@@ -126,6 +126,7 @@ class HandoffNodeRequest(BaseModel):
     to_effort: EffortLevel | None = None
     reason: HandoffReason = HandoffReason.MANUAL_HANDOFF
     note: str = Field(default="", max_length=500)
+    resume: bool = False
 
 
 class EscalateRequest(BaseModel):
@@ -536,6 +537,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                     contract=contract,
                     prompt=req.prompt,
                     can_escalate_root=req.can_escalate_root,
+                    background_collect=True,
                 )
                 return {"node": node.model_dump(mode="json"), "async": True}
             node, exec_res = runtime.spawn_and_run(
@@ -609,13 +611,15 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 to_effort=req.to_effort,
                 reason=req.reason,
                 note=req.note,
-                resume_with_adapter=False,
+                resume_with_adapter=req.resume,
+                background_resume=req.resume,
             )
-        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, RuntimeError) as exc:
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, AdapterConfigError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "node": node.model_dump(mode="json"),
             "handoff": record.model_dump(mode="json"),
+            "resumed_in_background": req.resume,
             "tree": _build_rich_tree_payload(runtime, rid),
         }
 
@@ -768,6 +772,27 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     @app.get("/api/metrics/trend")
     def api_metrics_trend() -> list[dict[str, object]]:
         return runtime.get_version_trend()
+
+    @app.post("/api/runs/{run_id}/finalize")
+    def api_finalize_run(run_id: str) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        if runtime.store.get_run_meta(rid) is None:
+            raise HTTPException(status_code=404, detail=f"Run {rid!r} not found")
+        pending = _list_pending_escalations(runtime, rid)
+        if pending:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Cannot finalize run while {len(pending)} pending escalation(s) remain unresolved",
+            )
+        try:
+            res = runtime.finalize_run_to_base(rid)
+        except (InvariantViolationError, GitWorktreeError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "run_id": rid,
+            "finalize": res,
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
 
     @app.post("/api/runs/{run_id}/cleanup")
     def api_cleanup_run(run_id: str) -> dict[str, Any]:

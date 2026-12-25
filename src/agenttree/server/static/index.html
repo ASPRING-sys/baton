@@ -32,6 +32,7 @@
       <div class="topbar-right">
         <button class="btn btn-primary" id="btn-new-run">+ 指定总负责人</button>
         <button class="btn btn-accent" id="btn-demo-tree">⚡ 零额度 Demo</button>
+        <button class="btn btn-emerald" id="btn-finalize-run" title="人工确认后将已验收的 root/buffer 合入主分支">✅ 合入 main</button>
         <button class="btn btn-ghost" id="btn-cleanup-run" title="清理当前 Run 的临时 Worktree 与分支（保留效率历史）">🧹 清理 Worktree</button>
         <button class="btn btn-ghost" id="btn-toggle-metrics">📊 趋势详情</button>
         <div class="ws-badge" id="ws-badge">
@@ -186,7 +187,7 @@
         <div class="form-row-3">
           <label>
             <span>工作流版本标签</span>
-            <input name="workflow_version" type="text" value="v0.2-gui" required />
+            <input name="workflow_version" type="text" value="v0.4-bootstrap" required />
           </label>
           <label>
             <span>最大树深度</span>

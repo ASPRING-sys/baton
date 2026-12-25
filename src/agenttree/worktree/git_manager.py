@@ -395,6 +395,82 @@ class GitWorktreeManager:
         self._run_git(["reset", "--hard", savepoint_commit], cwd=buf_dir)
         self._run_git(["clean", "-fdx"], cwd=buf_dir)
 
+    def finalize_root_buffer_to_base(
+        self,
+        *,
+        run_id: str,
+        base_branch: str,
+    ) -> dict[str, str]:
+        """Merge verified `root/buffer` onto `base_branch` after explicit human confirmation."""
+        buf_branch = self.buffer_branch_name(run_id, "root")
+        buf_dir = self.buffer_dir(run_id, "root")
+        self._assert_worktree_identity(buf_dir, buf_branch)
+
+        buf_dirty = self._run_git(["status", "--porcelain"], cwd=buf_dir).stdout.strip()
+        if buf_dirty:
+            raise GitWorktreeError(f"root/buffer worktree is dirty: {buf_dirty}")
+
+        current_branch = self._run_git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+        if current_branch != base_branch:
+            raise GitWorktreeError(
+                f"Main repository is on {current_branch!r}, expected base_branch {base_branch!r}"
+            )
+
+        main_dirty = self._run_git(["status", "--porcelain"]).stdout.strip()
+        if main_dirty:
+            raise GitWorktreeError(
+                f"Main repository working tree is dirty; commit or stash before finalizing:\n{main_dirty}"
+            )
+
+        ahead_raw = self._run_git(
+            ["rev-list", "--count", f"{base_branch}..{buf_branch}"]
+        ).stdout.strip()
+        if int(ahead_raw or "0") == 0:
+            raise GitWorktreeError(
+                f"root/buffer ({buf_branch}) has no new commits ahead of {base_branch!r}"
+            )
+
+        prev_head = self._rev_parse("HEAD")
+        can_ff = (
+            self._run_git(
+                ["merge-base", "--is-ancestor", base_branch, buf_branch],
+                check=False,
+            ).returncode
+            == 0
+        )
+
+        if can_ff:
+            self._run_git(["merge", "--ff-only", buf_branch])
+            strategy = "ff-only"
+        else:
+            merge_proc = self._run_git(
+                [
+                    "merge",
+                    "--no-ff",
+                    "--no-edit",
+                    "-m",
+                    f"atree({run_id}): finalize root/buffer into {base_branch}",
+                    buf_branch,
+                ],
+                check=False,
+            )
+            if merge_proc.returncode != 0:
+                self._run_git(["merge", "--abort"], check=False)
+                raise GitWorktreeError(
+                    f"Finalizing {buf_branch} into {base_branch} conflicted: "
+                    f"{(merge_proc.stderr or merge_proc.stdout).strip()}"
+                )
+            strategy = "no-ff"
+
+        new_head = self._rev_parse("HEAD")
+        return {
+            "base_branch": base_branch,
+            "buffer_branch": buf_branch,
+            "previous_head": prev_head,
+            "new_head": new_head,
+            "strategy": strategy,
+        }
+
     def remove_worktree(
         self,
         *,

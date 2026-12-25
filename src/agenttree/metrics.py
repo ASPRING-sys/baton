@@ -72,18 +72,29 @@ def _parse_int_token(raw: str) -> int:
     return int(raw.replace(",", ""))
 
 
+def _is_nonneg_int(val: object) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
 def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
     """Passively parse real (input_tokens, output_tokens) from CLI stdout if present.
 
-    Checks JSON lines (usage/input_tokens/prompt_tokens) first, then common key-value
-    or parenthesized CLI summary lines. Returns (None, None) when unavailable so
-    measured vs. estimated coverage remains strictly honest.
+    1. Aggregates DSH NEXT `--json` multi-step `step_end` usage objects
+       (`inputTokens` + `cacheReadTokens` + `cacheWriteTokens`, `outputTokens`).
+    2. Scans generic JSON lines from bottom up (snake_case or camelCase usage fields).
+    3. Checks plain-text CLI usage summary lines.
+    Returns (None, None) when unavailable so measured vs. estimated coverage stays honest.
     """
     if not stdout:
         return None, None
 
-    # 1. Scan JSON lines from bottom up (final summary line usually carries total usage)
-    for line in reversed(stdout.splitlines()):
+    # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
+    step_in_total = 0
+    step_out_total = 0
+    step_count = 0
+    parsed_json_objs: list[dict[str, object]] = []
+
+    for line in stdout.splitlines():
         stripped = line.strip()
         if not (stripped.startswith("{") and stripped.endswith("}")):
             continue
@@ -93,18 +104,41 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
             continue
         if not isinstance(obj, dict):
             continue
+        parsed_json_objs.append(obj)
+        if obj.get("type") == "status" and obj.get("phase") == "step_end":
+            usage = obj.get("usage")
+            if isinstance(usage, dict):
+                raw_in = usage.get("inputTokens")
+                raw_out = usage.get("outputTokens")
+                if _is_nonneg_int(raw_in) and _is_nonneg_int(raw_out):
+                    cache_read = usage.get("cacheReadTokens", 0)
+                    cache_write = usage.get("cacheWriteTokens", 0)
+                    c_read = int(cache_read) if _is_nonneg_int(cache_read) else 0
+                    c_write = int(cache_write) if _is_nonneg_int(cache_write) else 0
+                    step_in_total += int(raw_in) + c_read + c_write
+                    step_out_total += int(raw_out)
+                    step_count += 1
+
+    if step_count > 0:
+        return step_in_total, step_out_total
+
+    # 2. Scan JSON lines from bottom up (final summary line usually carries total usage)
+    for obj in reversed(parsed_json_objs):
         usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else obj
         in_val = usage.get("input_tokens")
         if in_val is None:
             in_val = usage.get("prompt_tokens")
+        if in_val is None:
+            in_val = usage.get("inputTokens")
         out_val = usage.get("output_tokens")
         if out_val is None:
             out_val = usage.get("completion_tokens")
-        if isinstance(in_val, int) and not isinstance(in_val, bool) and in_val >= 0:
-            if isinstance(out_val, int) and not isinstance(out_val, bool) and out_val >= 0:
-                return in_val, out_val
+        if out_val is None:
+            out_val = usage.get("outputTokens")
+        if _is_nonneg_int(in_val) and _is_nonneg_int(out_val):
+            return int(in_val), int(out_val)
 
-    # 2. Check structured plain-text usage summaries
+    # 3. Check structured plain-text usage summaries
     m_paren = _PAREN_USAGE_RE.search(stdout)
     if m_paren:
         return _parse_int_token(m_paren.group(1)), _parse_int_token(m_paren.group(2))
@@ -115,6 +149,54 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
         return _parse_int_token(m_in.group(1)), _parse_int_token(m_out.group(1))
 
     return None, None
+
+
+def extract_provider_final_text(stdout: str) -> str:
+    """Extract clean assistant output from DSH NEXT `--json` NDJSON streams, stripping thinking events.
+
+    Non-NDJSON stdout (e.g. Mock or plain CLI output) is returned unchanged.
+    """
+    if not stdout:
+        return ""
+
+    dsh_events: list[dict[str, object]] = []
+    for line in stdout.splitlines():
+        stripped = line.strip()
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            continue
+        try:
+            obj = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") in {
+            "session",
+            "status",
+            "thinking",
+            "text",
+            "tool_call",
+            "tool_result",
+            "final",
+            "error",
+        }:
+            dsh_events.append(obj)
+
+    if not dsh_events:
+        return stdout
+
+    # Prefer final event's text if present
+    for ev in reversed(dsh_events):
+        if ev.get("type") == "final" and isinstance(ev.get("text"), str):
+            return ev["text"]
+
+    # Otherwise concatenate non-thinking text/error chunks
+    chunks: list[str] = []
+    for ev in dsh_events:
+        if ev.get("type") == "text" and isinstance(ev.get("text"), str):
+            chunks.append(ev["text"])
+        elif ev.get("type") == "error":
+            msg = ev.get("message") or ev.get("error") or str(ev)
+            chunks.append(f"[error] {msg}")
+    return "\n".join(c for c in chunks if c)
 
 
 def estimate_tokens_from_text(text: str) -> int:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -223,10 +224,14 @@ class DshAdapter:
             str(patch),
             "--permission-mode",
             perm_mode,
-            prompt,
+            "--approval-policy",
+            "never",
+            "--json",
+            "-",
         ]
-        # Never expose raw stderr reasoning/credentials into structured reports
-        return PreparedInvocation(cmd=cmd, env=env, stdin_text=None, suppress_stderr=True)
+        # Pass prompt via stdin (`-`) to avoid argv length/flag-injection hazards;
+        # --json emits per-step real measured token usage; never expose stderr reasoning/credentials.
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
 
 
 class DshProAdapter(DshAdapter):
@@ -246,12 +251,22 @@ class DshProAdapter(DshAdapter):
         self.model_id = model_id or os.environ.get("ATREE_DSH_PRO_MODEL", DEFAULT_DSH_PRO_MODEL)
         self.overlay_dir = overlay_dir
 
+    def _resolve_overlay_dir(self, worktree_path: Path) -> Path:
+        """Keep generated overlays outside the child Git worktree so worktrees stay 100% clean."""
+        if self.overlay_dir is not None:
+            return self.overlay_dir
+        resolved = worktree_path.resolve()
+        for parent in resolved.parents:
+            if parent.name == ".agenttree":
+                return parent / "overlays"
+        return Path(tempfile.gettempdir()) / "agenttree-overlays"
+
     def _ensure_pro_patch(self, effort: EffortLevel, worktree_path: Path) -> Path:
         if effort not in DSH_SUPPORTED_EFFORTS:
             raise AdapterConfigError(
                 f"DSH V4 Pro does not support effort={effort.value!r}; allowed: low, high, max"
             )
-        base_dir = self.overlay_dir or (worktree_path / ".agenttree-overlay")
+        base_dir = self._resolve_overlay_dir(worktree_path)
         base_dir.mkdir(parents=True, exist_ok=True)
         patch = base_dir / f"dsh-pro-{effort.value}.yml"
         content = (
@@ -305,9 +320,12 @@ class DshProAdapter(DshAdapter):
             str(patch),
             "--permission-mode",
             perm_mode,
-            prompt,
+            "--approval-policy",
+            "never",
+            "--json",
+            "-",
         ]
-        return PreparedInvocation(cmd=cmd, env=env, stdin_text=None, suppress_stderr=True)
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
 
 
 def get_adapter(model: ModelKind) -> MockAdapter | CodexAdapter | DshAdapter | DshProAdapter:
