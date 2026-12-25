@@ -12,6 +12,8 @@ const state = {
   zoom: 1.0,
   pruneTargetNodeId: null,
   expandedHandoffs: new Set(),
+  lastActiveRunId: null,
+  autoFollowTimer: null,
 };
 
 const MODEL_LABEL = {
@@ -943,6 +945,7 @@ async function refreshStatus(preferRunId = null) {
   const status = await api("/api/status");
   state.repoRoot = status.repo_root;
   state.activeSession = status.active_session;
+  state.lastActiveRunId = status.active_session?.run_id || state.lastActiveRunId;
   state.runs = status.runs || [];
 
   $("repo-path-label").textContent = status.repo_root;
@@ -1130,5 +1133,31 @@ function initInteractions() {
   applyTransform();
 }
 
+function startActiveRunAutoFollow() {
+  if (state.autoFollowTimer) clearInterval(state.autoFollowTimer);
+  state.autoFollowTimer = setInterval(async () => {
+    try {
+      const status = await api("/api/status");
+      const activeId = status.active_session?.run_id || null;
+      if (activeId && activeId !== state.lastActiveRunId) {
+        state.lastActiveRunId = activeId;
+        await refreshStatus(activeId);
+        toast(`已自动切换至最新活跃会话 ${activeId}`);
+      } else if (status.runs && status.runs.length !== state.runs.length) {
+        state.runs = status.runs;
+        const sel = $("run-selector");
+        const prev = sel.value;
+        sel.innerHTML = state.runs
+          .map((r) => `<option value="${escapeHtml(r.run_id)}">${escapeHtml(r.run_id)} (${escapeHtml(r.workflow_version)})</option>`)
+          .join("");
+        if (prev) sel.value = prev;
+      }
+    } catch {
+      // Ignore transient poll errors
+    }
+  }, 3000);
+}
+
 initInteractions();
 refreshStatus().catch((err) => toast(`初始化失败: ${err.message}`, true));
+startActiveRunAutoFollow();
