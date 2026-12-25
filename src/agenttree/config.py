@@ -10,6 +10,7 @@ Designed for Chat-First zero-friction workflows:
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -31,13 +32,14 @@ class GlobalConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    default_leaf_model: Literal["dsh", "dsh_pro", "codex", "mock"] = "dsh"
+    default_leaf_model: Literal["dsh", "dsh_pro", "claude", "codex", "mock"] = "dsh"
     default_leaf_effort: EffortLevel = EffortLevel.LOW
-    heavy_task_model: Literal["dsh", "dsh_pro", "codex", "mock"] = "dsh_pro"
+    heavy_task_model: Literal["dsh", "dsh_pro", "claude", "codex", "mock"] = "dsh_pro"
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
 
     # Quota switches (prevent silent quota burn on exhausted/expensive tiers)
     codex_enabled: bool = False
+    claude_enabled: bool = True
     dsh_enabled: bool = True
     dsh_pro_enabled: bool = True
 
@@ -130,16 +132,58 @@ def detect_local_adapters(
     cfg: GlobalConfig,
     *,
     codex_cmd: Path | None = None,
+    claude_cmd: Path | None = None,
     dsh_exe: Path | None = None,
     dsh_skills_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Detect locally installed agent CLIs and compute active routing respecting quota switches."""
-    resolved_codex = (
-        codex_cmd
-        if codex_cmd is not None
-        else Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
-    )
-    resolved_dsh = dsh_exe if dsh_exe is not None else Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe")
+    if codex_cmd is not None:
+        resolved_codex = codex_cmd
+    elif os.environ.get("ATREE_CODEX_CMD", "").strip():
+        resolved_codex = Path(os.environ["ATREE_CODEX_CMD"])
+    else:
+        resolved_codex = None
+        for name in ("codex", "codex.cmd"):
+            found = shutil.which(name)
+            if found:
+                resolved_codex = Path(found)
+                break
+        if resolved_codex is None:
+            resolved_codex = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
+
+    if claude_cmd is not None:
+        resolved_claude = claude_cmd
+    elif os.environ.get("ATREE_CLAUDE_CMD", "").strip():
+        resolved_claude = Path(os.environ["ATREE_CLAUDE_CMD"])
+    else:
+        resolved_claude = None
+        for name in ("claude", "claude.cmd"):
+            found = shutil.which(name)
+            if found:
+                resolved_claude = Path(found)
+                break
+        if resolved_claude is None:
+            resolved_claude = Path("claude")
+
+    if dsh_exe is not None:
+        resolved_dsh = dsh_exe
+    elif os.environ.get("ATREE_DSH_EXE", "").strip():
+        resolved_dsh = Path(os.environ["ATREE_DSH_EXE"])
+    else:
+        resolved_dsh = None
+        found_dsh = shutil.which("dsh")
+        if found_dsh:
+            resolved_dsh = Path(found_dsh)
+        else:
+            dsh_candidates: list[Path] = []
+            localappdata = os.environ.get("LOCALAPPDATA", "")
+            if localappdata:
+                dsh_candidates.append(
+                    Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
+                )
+            dsh_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
+            resolved_dsh = next((p for p in dsh_candidates if p.is_file()), dsh_candidates[-1])
+
     resolved_dsh_skills = (
         dsh_skills_dir
         if dsh_skills_dir is not None
@@ -147,6 +191,9 @@ def detect_local_adapters(
     )
 
     codex_installed = resolved_codex.is_file()
+    claude_installed = resolved_claude.is_file() or bool(
+        shutil.which(str(resolved_claude))
+    )
     dsh_installed = resolved_dsh.is_file()
     dsh_profiles_ready = (resolved_dsh_skills / "account-low.yml").is_file()
 
@@ -158,6 +205,12 @@ def detect_local_adapters(
             available.append("codex")
         else:
             disabled_by_config.append("codex")
+
+    if claude_installed:
+        if cfg.claude_enabled:
+            available.append("claude")
+        else:
+            disabled_by_config.append("claude")
 
     if dsh_installed and dsh_profiles_ready:
         if cfg.dsh_enabled:
@@ -181,14 +234,15 @@ def detect_local_adapters(
                 return fb
         return "mock"
 
-    leaf_model = _pick(cfg.default_leaf_model, ("dsh", "dsh_pro", "codex", "mock"))
-    heavy_model = _pick(cfg.heavy_task_model, ("dsh_pro", "codex", "dsh", "mock"))
-    audit_model = _pick("dsh", ("dsh_pro", "codex", "mock"))
-    fallback_model = _pick("dsh_pro", ("dsh", "mock"))
+    leaf_model = _pick(cfg.default_leaf_model, ("dsh", "dsh_pro", "codex", "claude", "mock"))
+    heavy_model = _pick(cfg.heavy_task_model, ("dsh_pro", "codex", "dsh", "claude", "mock"))
+    audit_model = _pick("dsh", ("dsh_pro", "codex", "claude", "mock"))
+    fallback_model = _pick("dsh_pro", ("dsh", "claude", "mock"))
 
     return {
         "detected": {
             "codex_cmd": str(resolved_codex) if codex_installed else "not found",
+            "claude_cmd": str(resolved_claude) if claude_installed else "not found",
             "dsh_exe": str(resolved_dsh) if dsh_installed else "not found",
             "dsh_flash_profiles": str(resolved_dsh_skills) if dsh_profiles_ready else "not found",
         },

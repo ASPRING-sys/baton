@@ -76,6 +76,7 @@ def validate_git_changed_path(raw: str) -> str:
 
 class ModelKind(str, Enum):
     ANTIGRAVITY = "antigravity"
+    CLAUDE = "claude"
     CODEX = "codex"
     DSH = "dsh"
     DSH_PRO = "dsh_pro"
@@ -86,6 +87,7 @@ class ModelKind(str, Enum):
 ROOT_AGENT_KINDS: frozenset[ModelKind] = frozenset(
     {
         ModelKind.ANTIGRAVITY,
+        ModelKind.CLAUDE,
         ModelKind.CODEX,
         ModelKind.DSH,
         ModelKind.DSH_PRO,
