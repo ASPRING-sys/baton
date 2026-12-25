@@ -1,0 +1,238 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+try:
+    from collections.abc import AbstractSet, Sequence
+except ImportError:  # Python 3.13 removed the AbstractSet alias.
+    from collections.abc import Sequence
+    from collections.abc import Set as AbstractSet
+
+from pydantic import BaseModel, ConfigDict
+
+from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
+
+_QUOTA_EXHAUSTED_PATTERN = re.compile(
+    r"rate[\s_-]?limit|too many requests|429|402|usage limit|quota exceeded|"
+    r"insufficient_quota|insufficient_balance|balance.*(?:exhausted|insufficient|zero)|"
+    r"5-hour|weekly limit|out of quota|limit reached|余额不足|"
+    r"额度(?:已)?(?:耗尽|用完|不足)|请求过于频繁",
+    re.IGNORECASE,
+)
+
+
+def is_provider_quota_exhausted(
+    model: ModelKind,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+) -> bool:
+    if exit_code == 0:
+        return False
+    del model
+    combined = f"{stdout}\n{stderr}"
+    return _QUOTA_EXHAUSTED_PATTERN.search(combined) is not None
+
+
+CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
+    # Tier 1 (Heavy)
+    (ModelKind.CODEX, EffortLevel.HIGH): 1,
+    (ModelKind.CODEX, EffortLevel.XHIGH): 1,
+    (ModelKind.CODEX, EffortLevel.MAX): 1,
+    (ModelKind.DSH_PRO, EffortLevel.HIGH): 1,
+    (ModelKind.DSH_PRO, EffortLevel.MAX): 1,
+    # Tier 2 (Standard)
+    (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
+    (ModelKind.DSH_PRO, EffortLevel.LOW): 2,
+    (ModelKind.DSH, EffortLevel.HIGH): 2,
+    (ModelKind.DSH, EffortLevel.MAX): 2,
+    # Tier 3 (Fast)
+    (ModelKind.DSH, EffortLevel.LOW): 3,
+    (ModelKind.CODEX, EffortLevel.LOW): 3,
+}
+
+FallbackStrategy = Literal[
+    "PEER_SWAP",
+    "DOWNGRADE_FALLBACK",
+    "UPGRADE_FALLBACK",
+    "EXHAUSTED_NO_CANDIDATE",
+]
+
+_ELIGIBLE_MODELS = (ModelKind.CODEX, ModelKind.DSH_PRO, ModelKind.DSH)
+
+_MODEL_PREF: dict[ModelKind, int] = {
+    ModelKind.DSH_PRO: 0,
+    ModelKind.CODEX: 1,
+    ModelKind.DSH: 2,
+}
+
+_EFFORT_STRENGTH: dict[EffortLevel, int] = {
+    EffortLevel.MAX: 4,
+    EffortLevel.XHIGH: 3,
+    EffortLevel.HIGH: 2,
+    EffortLevel.MEDIUM: 1,
+    EffortLevel.LOW: 0,
+}
+
+
+class FallbackDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    strategy: FallbackStrategy
+    to_model: ModelKind | None = None
+    to_effort: EffortLevel | None = None
+    requires_escalation: bool = False
+    reason_text: str = ""
+
+
+def select_handoff_candidate(
+    *,
+    failed_model: ModelKind,
+    failed_effort: EffortLevel | None,
+    node_role: NodeRole,
+    write_mode: WriteMode = WriteMode.WORKTREE_WRITE,
+    available_models: Sequence[ModelKind],
+    cooled_down_models: AbstractSet[ModelKind] = frozenset(),
+    allow_upgrade: bool = True,
+    allow_downgrade_manager: bool = False,
+) -> FallbackDecision:
+    del write_mode
+    eff = failed_effort or (
+        EffortLevel.LOW if failed_model == ModelKind.DSH else EffortLevel.HIGH
+    )
+    failed_tier = CAPABILITY_TIERS.get((failed_model, eff), 2)
+
+    eligible = [
+        m
+        for m in available_models
+        if m != failed_model
+        and m not in cooled_down_models
+        and m in _ELIGIBLE_MODELS
+    ]
+
+    cands: list[tuple[ModelKind, EffortLevel, int]] = [
+        (model, effort, tier)
+        for (model, effort), tier in CAPABILITY_TIERS.items()
+        if model in eligible
+    ]
+
+    # Step 1: same-tier peer swap.
+    peers = [c for c in cands if c[2] == failed_tier]
+    peers.sort(
+        key=lambda c: (
+            0 if c[1] == eff else 1,
+            _MODEL_PREF[c[0]],
+            -_EFFORT_STRENGTH[c[1]],
+        )
+    )
+    if peers:
+        m, e, _ = peers[0]
+        return FallbackDecision(
+            strategy="PEER_SWAP",
+            to_model=m,
+            to_effort=e,
+            requires_escalation=False,
+            reason_text=(
+                f"Same-tier peer swap (Tier {failed_tier}): "
+                f"{failed_model.value} -> {m.value}:{e.value}"
+            ),
+        )
+
+    # Step 2: no same-tier peer available.
+    weaker = [c for c in cands if c[2] > failed_tier]
+    weaker.sort(
+        key=lambda c: (
+            c[2],
+            -_EFFORT_STRENGTH[c[1]],
+            _MODEL_PREF[c[0]],
+        )
+    )
+    stronger = [c for c in cands if c[2] < failed_tier]
+    stronger.sort(
+        key=lambda c: (
+            -c[2],
+            _EFFORT_STRENGTH[c[1]],
+            _MODEL_PREF[c[0]],
+        )
+    )
+
+    if node_role == NodeRole.MANAGER:
+        if stronger and allow_upgrade:
+            m, e, t = stronger[0]
+            return FallbackDecision(
+                strategy="UPGRADE_FALLBACK",
+                to_model=m,
+                to_effort=e,
+                requires_escalation=False,
+                reason_text=(
+                    f"No Tier {failed_tier} peer available for manager; "
+                    f"upgrade to Tier {t}: {m.value}:{e.value}"
+                ),
+            )
+        if weaker:
+            m, e, t = weaker[0]
+            return FallbackDecision(
+                strategy="DOWNGRADE_FALLBACK",
+                to_model=m,
+                to_effort=e,
+                requires_escalation=not allow_downgrade_manager,
+                reason_text=(
+                    f"Manager downgrade from Tier {failed_tier} to Tier {t}: "
+                    f"{m.value}:{e.value}; "
+                    + (
+                        "manager downgrade permitted."
+                        if allow_downgrade_manager
+                        else "manager downgrade requires escalation."
+                    )
+                ),
+            )
+    else:
+        if failed_tier <= 2 and weaker:
+            m, e, t = weaker[0]
+            return FallbackDecision(
+                strategy="DOWNGRADE_FALLBACK",
+                to_model=m,
+                to_effort=e,
+                requires_escalation=False,
+                reason_text=(
+                    f"No Tier {failed_tier} peer available; downgrade worker "
+                    f"from Tier {failed_tier} to Tier {t}: {m.value}:{e.value}"
+                ),
+            )
+        if stronger and allow_upgrade:
+            m, e, t = stronger[0]
+            return FallbackDecision(
+                strategy="UPGRADE_FALLBACK",
+                to_model=m,
+                to_effort=e,
+                requires_escalation=False,
+                reason_text=(
+                    f"No weaker Tier available; upgrade from Tier {failed_tier} "
+                    f"to Tier {t}: {m.value}:{e.value}"
+                ),
+            )
+        if weaker:
+            m, e, t = weaker[0]
+            return FallbackDecision(
+                strategy="DOWNGRADE_FALLBACK",
+                to_model=m,
+                to_effort=e,
+                requires_escalation=False,
+                reason_text=(
+                    f"No upgrade available; downgrade worker from Tier {failed_tier} "
+                    f"to Tier {t}: {m.value}:{e.value}"
+                ),
+            )
+
+    # Step 3: no candidate at all.
+    return FallbackDecision(
+        strategy="EXHAUSTED_NO_CANDIDATE",
+        to_model=None,
+        to_effort=None,
+        requires_escalation=True,
+        reason_text=(
+            "All eligible external CLI models are exhausted or cooling down; "
+            "escalate to Root/Human."
+        ),
+    )
