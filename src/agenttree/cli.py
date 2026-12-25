@@ -324,6 +324,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         "status": node.status.value,
         "handoff": record.model_dump(mode="json"),
         "resumed": exec_res is not None,
+        "stdout_tail": exec_res.stdout_tail if exec_res is not None else "",
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0
