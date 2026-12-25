@@ -41,6 +41,11 @@ dev = [
     "pytest>=8.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/ASPRING-sys/agentTree"
+Repository = "https://github.com/ASPRING-sys/agentTree"
+Issues = "https://github.com/ASPRING-sys/agentTree/issues"
+
 [project.scripts]
 atree = "agenttree.cli:main"
 

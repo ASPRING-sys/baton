@@ -11,7 +11,7 @@ AgentTree 把你已有的编程 Agent 变成可递归分权、事务化合并的
 ## 3 行零摩擦快速开始
 
 ```bash
-pip install git+https://github.com/<your-org>/agentTree.git
+pip install git+https://github.com/ASPRING-sys/agentTree.git
 atree demo    # 零 API Key，10 秒交互式 3 层树与 Handoff 演示
 atree setup   # 自动探测 Claude/Codex/DSH CLI 并安装全局 agent-tree-root skill
 ```

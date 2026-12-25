@@ -11,7 +11,7 @@ AgentTree turns your existing coding agents into a recursively delegated, transa
 ## 3-Line Zero-Friction Quickstart
 
 ```bash
-pip install git+https://github.com/<your-org>/agentTree.git
+pip install git+https://github.com/ASPRING-sys/agentTree.git
 atree demo    # Zero API keys, 10s interactive 3-level tree & handoff tour
 atree setup   # Auto-detect Claude/Codex/DSH CLIs & install global agent-tree-root skill
 ```

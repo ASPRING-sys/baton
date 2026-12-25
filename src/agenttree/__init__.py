@@ -34,4 +34,4 @@ __all__ = [
     "WriteMode",
 ]
 
-__version__ = "0.1.0a0"
+__version__ = "0.8.0"
