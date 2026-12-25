@@ -22,6 +22,7 @@ from agenttree.models import (
     DSH_SUPPORTED_EFFORTS,
     EffortLevel,
     ModelKind,
+    NodeRole,
     WriteMode,
 )
 
@@ -80,6 +81,11 @@ def _inject_atree_env(
     out["ATREE_DEPTH"] = str(node.depth)
     out["ATREE_WRITE_MODE"] = node.contract.write_mode.value
     out["ATREE_WORKTREE_PATH"] = str(worktree_path.resolve())
+    if "ATREE_REPO_ROOT" not in out:
+        for p in worktree_path.resolve().parents:
+            if p.name == ".agenttree":
+                out["ATREE_REPO_ROOT"] = str(p.parent)
+                break
     return out
 
 
@@ -227,8 +233,10 @@ class DshAdapter:
             "--approval-policy",
             "never",
             "--json",
-            "-",
         ]
+        if node.role == NodeRole.MANAGER and env.get("ATREE_REPO_ROOT"):
+            cmd += ["--add-dir", env["ATREE_REPO_ROOT"]]
+        cmd.append("-")
         # Pass prompt via stdin (`-`) to avoid argv length/flag-injection hazards;
         # --json emits per-step real measured token usage; never expose stderr reasoning/credentials.
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
@@ -334,8 +342,10 @@ class DshProAdapter(DshAdapter):
             "--approval-policy",
             "never",
             "--json",
-            "-",
         ]
+        if node.role == NodeRole.MANAGER and env.get("ATREE_REPO_ROOT"):
+            cmd += ["--add-dir", env["ATREE_REPO_ROOT"]]
+        cmd.append("-")
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
 
 
