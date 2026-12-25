@@ -256,6 +256,17 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    from agenttree.server.app import create_app
+
+    app = create_app(args.repo)
+    print(f"AgentTree Parallel GUI running at http://{args.host}:{args.port} (repo={args.repo.resolve()})")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atree",
@@ -344,7 +355,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_metrics.add_argument("--run-id", default=None)
     p_metrics.add_argument("--trend", action="store_true")
 
-    sub.add_parser("serve", help="[Stage 2] Start local FastAPI/WebSocket daemon & Web GUI")
+    p_serve = sub.add_parser("serve", help="Start local FastAPI/WebSocket daemon & Parallel Worktree GUI")
+    p_serve.add_argument("--repo", type=Path, default=Path.cwd())
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=18731)
 
     return parser
 
@@ -370,11 +384,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_prune(args)
     if args.command == "metrics":
         return cmd_metrics(args)
-    print(
-        f"Command {args.command!r} is scheduled for Stage 2. "
-        "See docs/tasks/STAGE2_PACKET_GUI_AND_HANDSHAKE.md.",
-        file=sys.stderr,
-    )
+    if args.command == "serve":
+        return cmd_serve(args)
     return 2
 
 
