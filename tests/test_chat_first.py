@@ -134,6 +134,7 @@ def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report
     assert "`n-hello`" in md
     assert "hello.py" in md
     assert "Ready — ask user for confirmation" in md
+    assert "### Workflow Efficiency Trend" in md
 
     # 4. Human confirms in chat -> `atree finalize` merges onto main
     rc_fin = cli_main(["finalize", "--repo", str(brand_new_dir), "--run-id", run_id])

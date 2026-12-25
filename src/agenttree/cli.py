@@ -357,6 +357,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
         )
     metrics = rt.get_run_metrics(run_id)
+    trend = rt.get_version_trend()
 
     # Check unresolved escalations
     with rt.store._read_conn() as conn:
@@ -435,6 +436,7 @@ def cmd_report(args: argparse.Namespace) -> int:
                     "pending_escalations": pending_escs,
                     "diff_stat": diff_stat,
                     "metrics": metrics.model_dump(mode="json"),
+                    "version_trend": trend,
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -492,6 +494,21 @@ def cmd_report(args: argparse.Namespace) -> int:
         for esc in pending_escs:
             lines.append(
                 f"- `{esc.get('event_id')}` [{esc.get('severity')}] from `{esc.get('source_node_id')}`: {esc.get('summary')}"
+            )
+
+    if trend:
+        lines.append("")
+        lines.append("### Workflow Efficiency Trend")
+        lines.append("| Version | Runs | Useful | Isolation | 1st-Pass Merge | Avg Cost/Task |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
+        for row in trend:
+            avg_cost = row.get("avg_weighted_cost_per_task")
+            cost_str = "N/A" if avg_cost is None else f"{float(avg_cost):.2f}"
+            lines.append(
+                f"| `{row['workflow_version']}` | {row['runs']} | "
+                f"{_fmt_pct(row.get('avg_useful_token_ratio'))} | "
+                f"{_fmt_pct(row.get('avg_context_isolation_ratio'))} | "
+                f"{_fmt_pct(row.get('avg_first_pass_auto_merge_rate'))} | {cost_str} |"
             )
 
     lines.append("")
