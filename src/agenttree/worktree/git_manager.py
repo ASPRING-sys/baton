@@ -25,7 +25,6 @@ from agenttree.models import (
     validate_run_id_str,
 )
 from agenttree.state_machine import check_changed_files_in_scope
-from agenttree.supervisor.job_windows import run_managed_command
 from agenttree.worktree import MergeResult, WorktreeInfo
 
 
@@ -330,6 +329,8 @@ class GitWorktreeManager:
 
         # Gate 4: Automated verification command inside Merge Buffer (Job Object managed!)
         if contract.verify_cmd:
+            from agenttree.supervisor.job_windows import run_managed_command
+
             out = run_managed_command(
                 contract.verify_cmd,
                 cwd=buf_dir,

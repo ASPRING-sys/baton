@@ -694,12 +694,40 @@ function initInteractions() {
     applyTransform();
   });
   $("btn-zoom-fit").addEventListener("click", () => {
+    fitTreeToViewport();
+  });
+
+  applyTransform();
+}
+
+function fitTreeToViewport() {
+  if (!state.tree || !state.tree.nodes.length) {
     state.panX = 60;
     state.panY = 88;
     state.zoom = 1.0;
     applyTransform();
-  });
-
+    return;
+  }
+  const positions = computeTreeLayout(state.tree.nodes);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const p of positions.values()) {
+    minX = Math.min(minX, p.x);
+    minY = Math.min(minY, p.y);
+    maxX = Math.max(maxX, p.x + CARD_W);
+    maxY = Math.max(maxY, p.y + CARD_H);
+  }
+  const vp = $("canvas-viewport").getBoundingClientRect();
+  const padX = 48;
+  const padTop = 76;
+  const padBottom = $("metrics-drawer").hidden ? 48 : 230;
+  const availW = Math.max(200, vp.width - padX * 2);
+  const availH = Math.max(160, vp.height - padTop - padBottom);
+  const treeW = Math.max(CARD_W, maxX - minX);
+  const treeH = Math.max(CARD_H, maxY - minY);
+  const scale = Math.max(0.45, Math.min(1.05, Math.min(availW / treeW, availH / treeH)));
+  state.zoom = scale;
+  state.panX = padX + (availW - treeW * scale) / 2 - minX * scale;
+  state.panY = padTop - minY * scale;
   applyTransform();
 }
 

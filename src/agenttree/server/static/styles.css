@@ -21,6 +21,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -44,18 +45,20 @@ html, body {
   height: 54px;
   background: rgba(17, 24, 39, 0.94);
   border-bottom: 1px solid var(--border);
-  padding: 0 16px;
+  padding: 0 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   z-index: 20;
+  overflow-x: auto;
 }
 
 .topbar-left, .topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .brand {
@@ -111,6 +114,8 @@ html, body {
   border-radius: 999px;
   font-size: 11px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ws-badge {
@@ -123,6 +128,8 @@ html, body {
   border-radius: 6px;
   background: #0d1320;
   border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .dot {
@@ -140,13 +147,15 @@ html, body {
 .btn {
   border: 1px solid transparent;
   border-radius: 7px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: 0.15s ease;
   color: var(--text);
   background: var(--bg-card);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .btn:hover { filter: brightness(1.12); }
 .btn-primary { background: linear-gradient(135deg, #2563eb, #0891b2); color: #fff; }
@@ -607,8 +616,8 @@ html, body {
   padding: 8px 10px;
 }
 .trend-title { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-bottom: 8px; }
-.trend-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; font-family: var(--font-mono); }
-.trend-bar-bg { flex: 1; height: 8px; background: #1e293b; border-radius: 999px; overflow: hidden; }
+.trend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 11px; font-family: var(--font-mono); }
+.trend-bar-bg { flex: 1; min-width: 56px; height: 8px; background: #1e293b; border-radius: 999px; overflow: hidden; }
 .trend-bar-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--emerald)); border-radius: 999px; }
 
 /* Empty state */

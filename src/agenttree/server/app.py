@@ -8,15 +8,17 @@ import secrets
 import subprocess
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agenttree import __version__
 from agenttree.handshake import load_active_session
 from agenttree.models import (
+    COMMIT_SHA_PATTERN,
     ControlAction,
     EffortLevel,
     EscalationErrorType,
@@ -32,7 +34,12 @@ from agenttree.models import (
     validate_node_id_str,
     validate_run_id_str,
 )
-from agenttree.state_machine import TERMINAL_STATUSES, _patterns_may_overlap, can_transition
+from agenttree.state_machine import (
+    TERMINAL_STATUSES,
+    _patterns_may_overlap,
+    can_transition,
+    get_ancestors,
+)
 from agenttree.store import InvariantViolationError, NodeNotFoundError, RunNotFoundError
 from agenttree.supervisor.adapters import AdapterConfigError
 from agenttree.supervisor.runner import TreeRuntime
@@ -40,6 +47,15 @@ from agenttree.worktree import GitWorktreeError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_DIFF_BYTES = 65_536
+LOCAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_loopback_origin(origin: str) -> bool:
+    try:
+        parsed = urlparse(origin)
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and (parsed.hostname in LOCAL_LOOPBACK_HOSTS)
 
 
 class CreateRunRequest(BaseModel):
@@ -54,7 +70,25 @@ class CreateRunRequest(BaseModel):
     human_gate_levels: list[Literal["L1", "L2", "L3", "L4"]] = Field(
         default_factory=lambda: ["L3", "L4"]
     )
-    runtime_url: str = Field(default="http://127.0.0.1:18731")
+    runtime_url: str = Field(default="http://127.0.0.1:18731", max_length=200)
+
+    @field_validator("runtime_url")
+    @classmethod
+    def _validate_loopback_runtime_url(cls, value: str) -> str:
+        if not _is_loopback_origin(value):
+            raise ValueError(f"runtime_url must target localhost/127.0.0.1, got: {value!r}")
+        return value
+
+    @field_validator("human_gate_levels")
+    @classmethod
+    def _ensure_l4_mandatory(
+        cls, levels: list[Literal["L1", "L2", "L3", "L4"]]
+    ) -> list[Literal["L1", "L2", "L3", "L4"]]:
+        # PROTOCOL.md §3: L4 ALWAYS requires mandatory human gate
+        dedup: list[Literal["L1", "L2", "L3", "L4"]] = list(dict.fromkeys(levels))
+        if "L4" not in dedup:
+            dedup.append("L4")
+        return dedup
 
 
 class SpawnChildRequest(BaseModel):
@@ -67,9 +101,9 @@ class SpawnChildRequest(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     goal: str = Field(min_length=1, max_length=4000)
     prompt: str = Field(min_length=1, max_length=16000)
-    allowed_paths: list[str] = Field(default_factory=list)
-    forbidden_paths: list[str] = Field(default_factory=list)
-    verify_cmd: str | None = None
+    allowed_paths: list[str] = Field(default_factory=list, max_length=64)
+    forbidden_paths: list[str] = Field(default_factory=list, max_length=64)
+    verify_cmd: str | None = Field(default=None, max_length=1000)
     write_mode: WriteMode = WriteMode.WORKTREE_WRITE
     max_retries: int = Field(default=1, ge=0, le=5)
     can_escalate_root: bool = False
@@ -89,9 +123,10 @@ class EscalateRequest(BaseModel):
     source_node_id: str
     severity: SeverityLevel
     error_type: EscalationErrorType = EscalationErrorType.CONTRACT_VIOLATION
-    scope: list[str] = Field(default_factory=list)
+    scope: list[str] = Field(default_factory=list, max_length=64)
     summary: str = Field(min_length=1, max_length=2000)
-    evidence_paths: list[str] = Field(default_factory=list)
+    evidence_paths: list[str] = Field(default_factory=list, max_length=32)
+    local_resolution_failed: bool = True
     requested_action: RequestedAction = RequestedAction.REPLAN
 
 
@@ -143,17 +178,44 @@ def _compute_sibling_overlaps(nodes: dict[str, Any]) -> dict[str, list[str]]:
     return overlaps
 
 
+def _get_latest_seq(runtime: TreeRuntime, run_id: str) -> int:
+    with runtime.store._read_conn() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM events WHERE run_id = ?",
+            (run_id,),
+        ).fetchone()
+        return int(row["max_seq"]) if row is not None else 0
+
+
 def _list_pending_escalations(runtime: TreeRuntime, run_id: str) -> list[dict[str, Any]]:
-    events = runtime.store.list_events(run_id, after_seq=0, limit=1000)
+    """Query all escalation/resolution events directly without 1000-row truncation."""
+    with runtime.store._read_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT seq, event_type, payload_json, created_at
+            FROM events
+            WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
+            ORDER BY seq ASC
+            """,
+            (run_id,),
+        ).fetchall()
+
     resolved_ids: set[str] = set()
     recorded: list[dict[str, Any]] = []
-    for ev in events:
-        if ev["event_type"] == "ESCALATION_RESOLVED":
-            eid = ev["payload"].get("event_id")
+    for row in rows:
+        payload = json.loads(row["payload_json"])
+        if row["event_type"] == "ESCALATION_RESOLVED":
+            eid = payload.get("event_id")
             if isinstance(eid, str):
                 resolved_ids.add(eid)
-        elif ev["event_type"] == "ESCALATION_RECORDED":
-            recorded.append(ev)
+        else:
+            recorded.append(
+                {
+                    "seq": row["seq"],
+                    "created_at": row["created_at"],
+                    "payload": payload,
+                }
+            )
 
     pending: list[dict[str, Any]] = []
     for ev in recorded:
@@ -173,6 +235,31 @@ def _list_pending_escalations(runtime: TreeRuntime, run_id: str) -> list[dict[st
     return pending
 
 
+def _list_recent_node_events(runtime: TreeRuntime, run_id: str, node_id: str, limit: int = 40) -> list[dict[str, Any]]:
+    with runtime.store._read_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT seq, run_id, node_id, event_type, payload_json, created_at
+            FROM events
+            WHERE run_id = ? AND node_id = ?
+            ORDER BY seq DESC
+            LIMIT ?
+            """,
+            (run_id, node_id, limit),
+        ).fetchall()
+    return [
+        {
+            "seq": r["seq"],
+            "run_id": r["run_id"],
+            "node_id": r["node_id"],
+            "event_type": r["event_type"],
+            "payload": json.loads(r["payload_json"]),
+            "created_at": r["created_at"],
+        }
+        for r in reversed(rows)
+    ]
+
+
 def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any]:
     meta = runtime.store.get_run_meta(run_id)
     if meta is None:
@@ -183,6 +270,7 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
     pending_escalations = _list_pending_escalations(runtime, run_id)
     escalated_sources = {item["escalation"].get("source_node_id") for item in pending_escalations}
     metrics = runtime.get_run_metrics(run_id)
+    latest_seq = _get_latest_seq(runtime, run_id)
 
     rich_nodes: list[dict[str, Any]] = []
     for node in nodes_map.values():
@@ -190,7 +278,8 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
         if node.worktree_path and Path(node.worktree_path).is_dir():
             base_ref = node.base_commit or str(meta["base_commit"])
             try:
-                st = runtime.worktrees.get_worktree_stats(node.worktree_path, base_ref)
+                safe_wt = runtime.worktrees._assert_contained_path(Path(node.worktree_path))
+                st = runtime.worktrees.get_worktree_stats(safe_wt, base_ref)
                 wt_stats = {
                     "branch_name": st.branch_name,
                     "head_commit": st.head_commit[:8],
@@ -231,9 +320,6 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
             }
         )
 
-    events = runtime.store.list_events(run_id, after_seq=0, limit=1000)
-    latest_seq = events[-1]["seq"] if events else 0
-
     return {
         "run_id": run_id,
         "repo_root": meta["repo_root"],
@@ -249,16 +335,19 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
 
 
 def _safe_git_output(args: list[str], cwd: Path, max_bytes: int = MAX_DIFF_BYTES) -> tuple[str, bool]:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return "[git command timed out after 15s]", True
     text = proc.stdout or ""
     raw = text.encode("utf-8", errors="replace")
     if len(raw) > max_bytes:
@@ -366,13 +455,14 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         if node.worktree_path and Path(node.worktree_path).is_dir():
             wt_path = runtime.worktrees._assert_contained_path(Path(node.worktree_path))
             base_ref = node.base_commit or str(meta["base_commit"])
-            committed_diff, trunc1 = _safe_git_output(["diff", f"{base_ref}..HEAD"], wt_path)
-            working_diff, trunc2 = _safe_git_output(["diff"], wt_path)
-            status_short, _ = _safe_git_output(["status", "--short"], wt_path, max_bytes=8192)
-            truncated = trunc1 or trunc2
+            if not COMMIT_SHA_PATTERN.match(base_ref):
+                raise HTTPException(status_code=400, detail=f"Invalid base_commit SHA: {base_ref!r}")
+            committed_diff, trunc1 = _safe_git_output(["diff", f"{base_ref}..HEAD", "--"], wt_path)
+            working_diff, trunc2 = _safe_git_output(["diff", "--"], wt_path)
+            status_short, trunc3 = _safe_git_output(["status", "--short"], wt_path, max_bytes=8192)
+            truncated = trunc1 or trunc2 or trunc3
 
-        all_events = runtime.store.list_events(rid, after_seq=0, limit=1000)
-        node_events = [e for e in all_events if e["node_id"] == nid][-40:]
+        node_events = _list_recent_node_events(runtime, rid, nid, limit=40)
 
         return {
             "run_id": rid,
@@ -467,7 +557,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 action=req.action,
                 reason=req.reason,
             )
-        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError) as exc:
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {
             "action": req.action.value,
@@ -480,15 +570,28 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     def api_create_escalation(run_id: str, req: EscalateRequest) -> dict[str, Any]:
         rid = _validate_run_id_or_400(run_id)
         src = _validate_node_id_or_400(req.source_node_id)
+        nodes = runtime.store.list_nodes(rid)
+        if src not in nodes:
+            raise HTTPException(status_code=404, detail=f"Source node {src!r} not found")
+
+        validated_scope: list[str] = []
+        for raw_sid in (req.scope or [src]):
+            sid = _validate_node_id_or_400(raw_sid)
+            if sid not in nodes:
+                raise HTTPException(status_code=400, detail=f"Scope node {sid!r} not found in run")
+            if sid not in validated_scope:
+                validated_scope.append(sid)
+
         event = EscalationEvent(
-            event_id=f"evt-{secrets.token_hex(4)}",
+            event_id=f"evt-{secrets.token_hex(6)}",
             run_id=rid,
             source_node_id=src,
             severity=req.severity,
             error_type=req.error_type,
-            scope=req.scope or [src],
+            scope=validated_scope,
             summary=req.summary,
             evidence_paths=req.evidence_paths,
+            local_resolution_failed=req.local_resolution_failed,
             requested_action=req.requested_action,
         )
         try:
@@ -505,56 +608,97 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         run_id: str, event_id: str, req: ResolveEscalationRequest
     ) -> dict[str, Any]:
         rid = _validate_run_id_or_400(run_id)
-        pending = _list_pending_escalations(runtime, rid)
-        match = next((p for p in pending if p["event_id"] == event_id), None)
-        if match is None:
-            raise HTTPException(status_code=404, detail=f"Pending escalation {event_id!r} not found")
+        if req.target_node_id == "":
+            raise HTTPException(status_code=400, detail="target_node_id must not be empty string")
 
-        source_id = str(match["escalation"]["source_node_id"])
-        target_id = _validate_node_id_or_400(req.target_node_id) if req.target_node_id else source_id
-
-        try:
-            if req.decision in ("REPLAN", "PAUSE", "CANCEL", "KILL"):
-                runtime.prune_subtree(
-                    run_id=rid,
-                    target_node_id=target_id,
-                    action=ControlAction(req.decision),
-                    reason=f"human_gate:{event_id} {req.note}".strip(),
+        # Serialize resolution per run to prevent concurrent double-resolution races
+        with runtime._get_run_lock(rid):
+            pending = _list_pending_escalations(runtime, rid)
+            match = next((p for p in pending if p["event_id"] == event_id), None)
+            if match is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Pending escalation {event_id!r} not found or already resolved",
                 )
-            elif req.decision == "APPROVE_CONTINUE":
-                node = runtime.store.get_node(rid, target_id)
-                if node is not None and can_transition(node.status, NodeStatus.RUNNING)[0]:
+
+            esc = match["escalation"]
+            source_id = str(esc["source_node_id"])
+            target_id = (
+                _validate_node_id_or_400(req.target_node_id)
+                if req.target_node_id is not None
+                else source_id
+            )
+
+            nodes = runtime.store.list_nodes(rid)
+            if target_id not in nodes:
+                raise HTTPException(status_code=404, detail=f"Target node {target_id!r} not found")
+
+            # Ensure target_node_id belongs to the escalation's authority domain (source, scope, or ancestors)
+            allowed_targets = {source_id, *esc.get("scope", []), *get_ancestors(nodes, source_id)}
+            if target_id not in allowed_targets:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Target node {target_id!r} is outside escalation scope/ancestry",
+                )
+
+            try:
+                if req.decision in ("REPLAN", "PAUSE", "CANCEL", "KILL"):
+                    runtime.prune_subtree(
+                        run_id=rid,
+                        target_node_id=target_id,
+                        action=ControlAction(req.decision),
+                        reason=f"human_gate:{event_id} {req.note}".strip(),
+                    )
+                elif req.decision == "APPROVE_CONTINUE":
+                    target_node = nodes[target_id]
+                    # Only resume ESCALATED or PAUSED nodes (never bypass PENDING depends_on!)
+                    if target_node.status not in (NodeStatus.ESCALATED, NodeStatus.PAUSED):
+                        raise InvariantViolationError(
+                            f"Cannot APPROVE_CONTINUE node {target_id!r} in status {target_node.status.value}"
+                        )
                     runtime.store.transition_node(
                         rid,
                         target_id,
                         NodeStatus.RUNNING,
                         reason=f"human_gate_approved:{event_id}",
                     )
-                for paused_nid in match.get("paused_nodes", []):
-                    p_node = runtime.store.get_node(rid, paused_nid)
-                    if p_node is not None and p_node.status == NodeStatus.PAUSED:
+                    for paused_nid in match.get("paused_nodes", []):
+                        p_node = runtime.store.get_node(rid, paused_nid)
+                        if p_node is not None and p_node.status == NodeStatus.PAUSED:
+                            runtime.store.transition_node(
+                                rid,
+                                paused_nid,
+                                NodeStatus.RUNNING,
+                                reason=f"human_gate_resumed:{event_id}",
+                            )
+                elif req.decision == "DISMISS":
+                    # Do not strand source node in ESCALATED with zero pending gates
+                    src_node = nodes[source_id]
+                    if src_node.status == NodeStatus.ESCALATED and can_transition(
+                        src_node.status, NodeStatus.RUNNING
+                    )[0]:
                         runtime.store.transition_node(
                             rid,
-                            paused_nid,
+                            source_id,
                             NodeStatus.RUNNING,
-                            reason=f"human_gate_resumed:{event_id}",
+                            reason=f"human_gate_dismissed:{event_id}",
                         )
-        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, RuntimeError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        with runtime.store._write_tx() as conn:
-            runtime.store._append_event(
-                conn,
-                run_id=rid,
-                node_id=target_id,
-                event_type="ESCALATION_RESOLVED",
-                payload={
-                    "event_id": event_id,
-                    "decision": req.decision,
-                    "target_node_id": target_id,
-                    "note": req.note,
-                },
-            )
+            with runtime.store._write_tx() as conn:
+                runtime.store._append_event(
+                    conn,
+                    run_id=rid,
+                    node_id=target_id,
+                    event_type="ESCALATION_RESOLVED",
+                    payload={
+                        "event_id": event_id,
+                        "decision": req.decision,
+                        "target_node_id": target_id,
+                        "note": req.note,
+                    },
+                )
         return _build_rich_tree_payload(runtime, rid)
 
     @app.get("/api/runs/{run_id}/events")
@@ -579,10 +723,9 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             goal="Zero-Token Interactive Demo: Worktree Isolation, Merge Buffer, Overlap Alert & L3 Human Gate",
             root_agent=ModelKind.ANTIGRAVITY,
             workflow_version="v0.2-gui-demo",
-            write_handshake=False,  # Do not overwrite user's real active session!
+            write_handshake=False,
         )
         rid = hs.run_id
-        # Manager A (Core) -> Leaf A1 (cleanly merged) + Leaf A2 (running with uncommitted diff)
         runtime.spawn_and_run(
             run_id=rid,
             parent_id="root",
@@ -639,7 +782,6 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             ),
         )
 
-        # Manager B (UI) -> two overlapping siblings (amber edge alert) + L3 privileged auditor (red Human Gate!)
         runtime.spawn_and_run(
             run_id=rid,
             parent_id="root",
@@ -691,7 +833,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         )
         runtime.escalate(
             EscalationEvent(
-                event_id=f"evt-demo-{secrets.token_hex(3)}",
+                event_id=f"evt-demo-{secrets.token_hex(4)}",
                 run_id=rid,
                 source_node_id="n-ui-audit",
                 severity=SeverityLevel.L3,
@@ -711,30 +853,40 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         run_id: str,
         after_seq: int = Query(default=0, ge=0),
     ) -> None:
+        # Block Cross-Site WebSocket Hijacking (CSWSH) from non-loopback web origins
+        origin = websocket.headers.get("origin")
+        if origin is not None and not _is_loopback_origin(origin):
+            await websocket.close(code=1008)
+            return
+
         try:
             rid = validate_run_id_str(run_id)
         except ValueError:
             await websocket.close(code=1008)
             return
 
-        if runtime.store.get_run_meta(rid) is None:
+        meta = await asyncio.to_thread(runtime.store.get_run_meta, rid)
+        if meta is None:
             await websocket.close(code=1008)
             return
 
         await websocket.accept()
-        cursor = after_seq
         try:
-            # Push initial snapshot immediately
-            initial = _build_rich_tree_payload(runtime, rid)
-            cursor = max(cursor, int(initial["latest_seq"]))
+            # Offload blocking SQLite + Git stats work to worker thread
+            initial = await asyncio.to_thread(_build_rich_tree_payload, runtime, rid)
+            latest = int(initial["latest_seq"])
+            # Clamp client cursor to <= latest so bogus high after_seq cannot permanently skip events
+            cursor = min(after_seq, latest) if after_seq > 0 else latest
             await websocket.send_json({"type": "snapshot", "tree": initial})
 
             while True:
                 await asyncio.sleep(0.35)
-                new_events = runtime.store.list_events(rid, after_seq=cursor, limit=200)
+                new_events = await asyncio.to_thread(
+                    runtime.store.list_events, rid, after_seq=cursor, limit=200
+                )
                 if new_events:
                     cursor = int(new_events[-1]["seq"])
-                    snapshot = _build_rich_tree_payload(runtime, rid)
+                    snapshot = await asyncio.to_thread(_build_rich_tree_payload, runtime, rid)
                     await websocket.send_json(
                         {"type": "update", "events": new_events, "tree": snapshot}
                     )

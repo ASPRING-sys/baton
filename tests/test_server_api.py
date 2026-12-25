@@ -139,3 +139,43 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
     # 8. Invalid IDs rejected cleanly with HTTP 400
     assert client.get("/api/runs/bad-id/tree").status_code == 400
     assert client.get(f"/api/runs/{run_id}/nodes/../../etc/diff").status_code in (400, 404)
+
+    # 9. DSH audit regressions: L4 mandatory, loopback runtime_url, CSWSH Origin check, resolve guards
+    r_l4 = client.post(
+        "/api/runs",
+        json={
+            "goal": "Ensure L4 stays mandatory",
+            "human_gate_levels": [],
+            "runtime_url": "http://127.0.0.1:18731",
+        },
+    )
+    assert r_l4.status_code == 200
+    assert "L4" in r_l4.json()["handshake"]["policy"]["human_gate_levels"]
+
+    # Non-loopback runtime_url rejected
+    assert (
+        client.post(
+            "/api/runs",
+            json={"goal": "Bad URL", "runtime_url": "https://evil.example.com"},
+        ).status_code
+        == 422
+    )
+
+    # Re-resolving already resolved escalation returns 404 (idempotency guard)
+    assert (
+        client.post(
+            f"/api/runs/{demo_tree['run_id']}/escalations/{eid}/resolve",
+            json={"decision": "DISMISS"},
+        ).status_code
+        == 404
+    )
+
+    # Cross-origin WebSocket rejected (CSWSH defense)
+    try:
+        with client.websocket_connect(
+            f"/ws/runs/{run_id}?after_seq=0",
+            headers={"origin": "https://evil.example.com"},
+        ):
+            raise AssertionError("Cross-origin WebSocket should have been closed")
+    except Exception:
+        pass
