@@ -183,6 +183,15 @@ class TreeRuntime:
         self._run_locks: dict[str, threading.RLock] = {}
         self._buffer_locks: dict[tuple[str, str], threading.Lock] = {}
         self._bg_threads: dict[tuple[str, str], threading.Thread] = {}
+        self._cooled_down_models: dict[str, set[ModelKind]] = {}
+
+    def get_cooled_down_models(self, run_id: str) -> set[ModelKind]:
+        with self._lock:
+            return set(self._cooled_down_models.get(run_id, set()))
+
+    def mark_model_cooled_down(self, run_id: str, model: ModelKind) -> None:
+        with self._lock:
+            self._cooled_down_models.setdefault(run_id, set()).add(model)
 
     def _get_run_lock(self, run_id: str) -> threading.RLock:
         with self._lock:
@@ -427,9 +436,9 @@ class TreeRuntime:
                     prompt=prompt,
                     timeout_s=timeout_s,
                 )
-                # Auto-handoff Codex -> DSH-Pro and resume in background when quota exhausted
+                # Auto-handoff on provider quota exhaustion and resume in background
                 if exec_res.exit_code != 0 and not exec_res.cancelled:
-                    self.handle_codex_quota_fallback(
+                    self.handle_provider_quota_fallback(
                         run_id=run_id,
                         node_id=node_id,
                         exec_res=exec_res,
@@ -731,9 +740,9 @@ class TreeRuntime:
             prompt=None,
             timeout_s=timeout_s,
         )
-        # If Codex hit quota/rate-limit and policy allows, auto-handoff to DeepSeek-V4-Pro and continue seamlessly!
-        if model == ModelKind.CODEX and exec_res.exit_code != 0 and not exec_res.cancelled:
-            fb = self.handle_codex_quota_fallback(
+        # If a real provider hit quota/rate-limit, hand off via resilience engine when possible
+        if model != ModelKind.MOCK and exec_res.exit_code != 0 and not exec_res.cancelled:
+            fb = self.handle_provider_quota_fallback(
                 run_id=run_id,
                 node_id=node_id,
                 exec_res=exec_res,
@@ -1251,6 +1260,79 @@ class TreeRuntime:
             to_effort=fallback_effort,
             reason=HandoffReason.QUOTA_EXHAUSTED,
             note="Codex subscription quota/rate-limit reached; auto-transferred Worktree & Merge Buffer to DeepSeek-V4-Pro.",
+            resume_with_adapter=resume_with_adapter,
+            background_resume=background_resume,
+            timeout_s=timeout_s,
+        )
+
+    def handle_provider_quota_fallback(
+        self,
+        *,
+        run_id: str,
+        node_id: str,
+        exec_res: ExecutionResult,
+        resume_with_adapter: bool = False,
+        background_resume: bool = False,
+        timeout_s: float = 180.0,
+    ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
+        """Universal multi-model quota/rate-limit fallback with cooldown tracking."""
+        from agenttree.config import detect_local_adapters, load_global_config
+        from agenttree.resilience import (
+            is_provider_quota_exhausted,
+            select_handoff_candidate,
+        )
+
+        meta = self.store.get_run_meta(run_id)
+        node = self.store.get_node(run_id, node_id)
+        if node is None:
+            return None
+        _ = meta
+        if not is_provider_quota_exhausted(
+            node.model,
+            exec_res.exit_code,
+            exec_res.stdout_tail,
+            exec_res.stderr_tail,
+        ):
+            return None
+        self.mark_model_cooled_down(run_id, node.model)
+        cfg = load_global_config()
+        available_strs = detect_local_adapters(cfg)["available_models"]
+        avail_models = [ModelKind(m) for m in available_strs if m != "mock"]
+        decision = select_handoff_candidate(
+            failed_model=node.model,
+            failed_effort=node.effort,
+            node_role=node.role,
+            write_mode=node.contract.write_mode,
+            available_models=avail_models,
+            cooled_down_models=self.get_cooled_down_models(run_id),
+            allow_upgrade=cfg.allow_upgrade_on_exhaustion,
+            allow_downgrade_manager=cfg.allow_downgrade_manager,
+        )
+        if decision.requires_escalation or decision.to_model is None:
+            with self.store._write_tx() as conn:
+                self.store._append_event(
+                    conn,
+                    run_id=run_id,
+                    node_id=node_id,
+                    event_type="PROVIDER_FALLBACK_ESCALATED",
+                    payload={
+                        "decision": decision.model_dump(mode="json"),
+                        "failed_model": node.model.value,
+                    },
+                )
+            return None
+        reason = (
+            HandoffReason.AUTO_ESCALATE
+            if decision.strategy == "UPGRADE_FALLBACK"
+            else HandoffReason.QUOTA_EXHAUSTED
+        )
+        return self.handoff_node(
+            run_id=run_id,
+            node_id=node_id,
+            to_model=decision.to_model,
+            to_effort=decision.to_effort,
+            reason=reason,
+            note=f"[{decision.strategy}] {decision.reason_text}",
             resume_with_adapter=resume_with_adapter,
             background_resume=background_resume,
             timeout_s=timeout_s,

@@ -42,6 +42,8 @@ class GlobalConfig(BaseModel):
     dsh_pro_enabled: bool = True
 
     auto_handoff_codex_to_dsh_pro: bool = True
+    allow_upgrade_on_exhaustion: bool = True
+    allow_downgrade_manager: bool = False
     auto_init_git: bool = True
 
     max_depth: int = Field(default=3, ge=1, le=8)
