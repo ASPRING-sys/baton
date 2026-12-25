@@ -358,10 +358,13 @@ class GitWorktreeManager:
         child_base_commit: str,
         contract: NodeContract,
     ) -> MergeResult:
-        expected_child_branch = self.work_branch_name(run_id, child_node_id)
-        if child_branch != expected_child_branch:
+        allowed_branches = {
+            self.work_branch_name(run_id, child_node_id),
+            self.buffer_branch_name(run_id, child_node_id),
+        }
+        if child_branch not in allowed_branches:
             raise GitWorktreeError(
-                f"child_branch mismatch: expected {expected_child_branch!r}, got {child_branch!r}"
+                f"child_branch mismatch: expected one of {sorted(allowed_branches)!r}, got {child_branch!r}"
             )
         expected_buf_branch = self.buffer_branch_name(run_id, parent_node_id)
         buf_dir = self.buffer_dir(run_id, parent_node_id)
