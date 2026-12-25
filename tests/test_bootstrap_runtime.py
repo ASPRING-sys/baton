@@ -324,3 +324,55 @@ def test_finalize_run_to_base_merges_buffer_and_blocks_unresolved_escalation(
     )
     with pytest.raises(InvariantViolationError, match="unresolved escalation"):
         rt.finalize_run_to_base(hs.run_id)
+
+
+def test_cross_process_merge_preserves_measured_tokens(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    rt1 = TreeRuntime(repo)
+    hs = rt1.init_run(goal="cross-process measured tokens")
+
+    prompt = json.dumps(
+        {"mode": "write_only", "file": "src/x.py", "content": "A = 1\n"}
+    )
+    node, exec_res = rt1.spawn_and_run(
+        run_id=hs.run_id,
+        parent_id="root",
+        node_id="n-xproc",
+        role=NodeRole.LEAF,
+        model=ModelKind.MOCK,
+        contract=NodeContract(
+            title="Cross Process",
+            goal="Write src/x.py",
+            allowed_paths=["src/x.py"],
+            write_mode=WriteMode.WORKTREE_WRITE,
+        ),
+        prompt=prompt,
+    )
+    assert exec_res.exit_code == 0
+    assert node.status == NodeStatus.RUNNING
+
+    # Simulate a real DSH `--json` CLI spawn in Process 1 that persisted measured tokens.
+    with rt1.store._write_tx() as conn:
+        rt1.store._append_event(
+            conn,
+            run_id=hs.run_id,
+            node_id="n-xproc",
+            event_type="NODE_EXEC_COMPLETED",
+            payload={
+                "prompt_bytes": 500,
+                "output_bytes": 200,
+                "duration_ms": 900,
+                "measured_input_tokens": 4321,
+                "measured_output_tokens": 123,
+            },
+        )
+
+    # Brand-new runtime simulates Process 2 running `atree merge` with empty in-memory stats.
+    rt2 = TreeRuntime(repo)
+    res = rt2.merge_child(run_id=hs.run_id, child_node_id="n-xproc")
+    assert res.status == "MERGED"
+    metrics = rt2.get_run_metrics(hs.run_id)
+    node_metrics = metrics.by_node["n-xproc"]
+    assert node_metrics.input_tokens == 4321
+    assert node_metrics.output_tokens == 123
+    assert node_metrics.is_measured is True
