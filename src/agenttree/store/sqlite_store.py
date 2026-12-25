@@ -845,16 +845,20 @@ class SQLiteTreeStore:
             if node.status in (NodeStatus.FAILED, NodeStatus.PAUSED, NodeStatus.ESCALATED):
                 next_status = NodeStatus.RUNNING
 
+            # Always advance retry_count on handoff so successor telemetry gets a distinct attempt slot
+            next_retry = node.retry_count + 1
+
             conn.execute(
                 """
                 UPDATE nodes
-                SET model = ?, effort = ?, status = ?, updated_at = ?
+                SET model = ?, effort = ?, status = ?, retry_count = ?, updated_at = ?
                 WHERE run_id = ? AND node_id = ?
                 """,
                 (
                     record.to_model.value,
                     record.to_effort.value if record.to_effort else None,
                     next_status.value,
+                    next_retry,
                     now,
                     record.run_id,
                     record.node_id,

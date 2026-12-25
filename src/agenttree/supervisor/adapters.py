@@ -251,22 +251,22 @@ class DshProAdapter(DshAdapter):
         self.model_id = model_id or os.environ.get("ATREE_DSH_PRO_MODEL", DEFAULT_DSH_PRO_MODEL)
         self.overlay_dir = overlay_dir
 
-    def _resolve_overlay_dir(self, worktree_path: Path) -> Path:
-        """Keep generated overlays outside the child Git worktree so worktrees stay 100% clean."""
+    def _resolve_overlay_dir(self, worktree_path: Path, node: AgentNode) -> Path:
+        """Keep generated overlays outside the child Git worktree and isolated per run/node."""
         if self.overlay_dir is not None:
             return self.overlay_dir
         resolved = worktree_path.resolve()
         for parent in resolved.parents:
             if parent.name == ".agenttree":
-                return parent / "overlays"
-        return Path(tempfile.gettempdir()) / "agenttree-overlays"
+                return parent / "overlays" / node.run_id / node.node_id
+        return Path(tempfile.gettempdir()) / "agenttree-overlays" / node.run_id / node.node_id
 
-    def _ensure_pro_patch(self, effort: EffortLevel, worktree_path: Path) -> Path:
+    def _ensure_pro_patch(self, effort: EffortLevel, worktree_path: Path, node: AgentNode) -> Path:
         if effort not in DSH_SUPPORTED_EFFORTS:
             raise AdapterConfigError(
                 f"DSH V4 Pro does not support effort={effort.value!r}; allowed: low, high, max"
             )
-        base_dir = self._resolve_overlay_dir(worktree_path)
+        base_dir = self._resolve_overlay_dir(worktree_path, node)
         base_dir.mkdir(parents=True, exist_ok=True)
         patch = base_dir / f"dsh-pro-{effort.value}.yml"
         content = (
@@ -282,7 +282,18 @@ class DshProAdapter(DshAdapter):
             f"    model: {self.model_id}\n"
             f"    reasoningEffort: {effort.value}\n"
         )
-        patch.write_text(content, encoding="utf-8", newline="\n")
+        # Atomic write via temporary file in the same directory to prevent partial reads under concurrency
+        fd, tmp_name = tempfile.mkstemp(prefix=".dsh-pro-", suffix=".tmp", dir=str(base_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(content)
+            os.replace(tmp_name, patch)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return patch
 
     def prepare(
@@ -298,7 +309,7 @@ class DshProAdapter(DshAdapter):
             raise AdapterConfigError(f"DSH NEXT executable not found at {self.dsh_exe}")
 
         effort = node.effort or EffortLevel.HIGH
-        patch = self._ensure_pro_patch(effort, worktree_path)
+        patch = self._ensure_pro_patch(effort, worktree_path, node)
         perm_mode = (
             "workspace-write"
             if node.contract.write_mode == WriteMode.WORKTREE_WRITE
