@@ -1,54 +1,63 @@
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 # AgentTree
 
-**树形 Agent 协作运行时与 Worktree 可视化控制台**（Hierarchical Agent Orchestration Runtime & Parallel Worktree GUI）。
+**Vendor-Agnostic Multi-Agent Quota Router & Git Worktree Transaction Engine** for Claude Code, Codex CLI, Gemini (Antigravity), and DeepSeek.
 
-AgentTree 将多 Agent 协作抽象为一棵严格的管理树，并与你现有的入口 Agent（Antigravity / Codex / DSH 等）**并行运行**：
-- **任务自上而下分解**：通过契约（Scope / 验收标准 / 预算 / 深度上限）向下派发。
-- **控制权自上而下传播**：支持在并行 GUI 或由父节点对任意子树执行 `PAUSE` / `CANCEL` / `REPLAN` / `KILL`。
-- **异常自下而上升级**：L0–L4 分级中断，优先在当前子树及最小公共祖先（LCA）解决，高权限节点支持受控越级上报 Root（越级上报 ≠ 越级管理）。
-- **成果自下而上提交**：每个节点拥有独立 Git Worktree（`Workspace`），每个非叶子节点拥有分层 `Merge Buffer`，实现自动化优先的嵌套事务提交。
+AgentTree turns your existing coding agents into a recursively delegated, transactionally merged engineering team: every node gets an isolated Git worktree, every parent owns a layered Merge Buffer, and scarce high-tier model quotas are routed only where they matter most.
 
----
+![AgentTree Live Worktree & Handoff Dashboard](docs/assets/dashboard-handoff.png)
 
-## 核心设计原则：薄 Skill + 厚 Runtime
+## 3-Line Zero-Friction Quickstart
 
-1. **复用原生入口与订阅额度**：用户在 GUI 中指定总负责人（例如 Antigravity），再进入对应入口开启会话，不重复造聊天客户端。
-2. **确定性控制平面**：Worktree 隔离、进程树生命周期、递归剪枝、权限校验、异常路由和 Merge Buffer 全部由本地 Python Runtime（`atree` + SQLite）硬性保证，不把系统可靠性押在 Prompt 软约束上。
-3. **自举式开发（Self-Hosting Bootstrap）**：每个阶段的交付成果会立刻回馈到下一阶段的开发流程中（见 [docs/BOOTSTRAP_PLAN.md](docs/BOOTSTRAP_PLAN.md)）。
-
----
-
-## 仓库结构
-
-```text
-agentTree/
-├── docs/
-│   ├── ARCHITECTURE.md      # 控制平面 / 决策层 / 执行平面分层与模块边界
-│   ├── PROTOCOL.md          # v0.1 冻结契约：状态机、Worktree/Merge Buffer、L0-L4 异常、剪枝与会话握手
-│   ├── BOOTSTRAP_PLAN.md    # Stage 0 -> 3 自举路线与 agent-team（Gemini/Codex/DSH）协作手册
-│   └── tasks/               # Codex 额度恢复后可直接派发的标准化任务包
-├── schemas/                 # JSON Schema 契约（供 CLI/GUI/DSH 独立校验）
-├── skills-draft/            # 薄 Skill 草案（Stage 1/2 落地后通过 SkillDesk 导入 ~/.agents）
-├── src/agenttree/           # Python 3.13 核心包（纯逻辑层与 I/O 接口严格分离）
-└── tests/                   # 契约与状态机自动化测试（当前即可零额度运行）
+```bash
+pip install git+https://github.com/<your-org>/agentTree.git
+atree demo    # Zero API keys, 10s interactive 3-level tree & handoff tour
+atree setup   # Auto-detect Claude/Codex/DSH CLIs & install global agent-tree-root skill
 ```
 
----
+## Measured A/B Benchmark
 
-## 快速检查（当前 Stage 0 即可运行）
+Real measured results on the **3-module LogPulse benchmark** (18 hidden acceptance tests), using the same `DeepSeek-V4-Pro:low` Root model:
 
-```powershell
-# 运行前置契约与状态机测试
-$env:PYTHONPATH = "src"
-python -m pytest -v
+| Metric | Solo Agent | AgentTree | Delta |
+| --- | ---: | ---: | ---: |
+| Hidden Acceptance Tests | 18/18 | 18/18 | Pass |
+| Wall-Clock Time | 93.97s | 72.42s | **-22.9%** |
+| Total Measured Tokens | 185,037 | 170,362 | **-7.9%** |
+| High-Tier Model (`V4-Pro`) Quota | 185,037 | 52,870 | **-71.4%** |
+| Weighted Quota Cost | 277.56 | 114.55 | **-58.7%** |
 
-# 检查本地运行环境与技能库连接
-python -m agenttree.cli doctor
-```
+In this run, 3 parallel leaves completed in **13.86s**, and the Root model spent most of its budget planning, reviewing, and merging instead of writing boilerplate.
 
----
+> **Honest trade-off:** AgentTree has a cold-start and orchestration overhead. It pays off best for 3+ parallel modules or when protecting scarce high-tier quotas — keep tiny single-file edits single-agent.
 
-## 下一步（Codex 额度恢复后）
+## Core Capabilities
 
-1. 先按 [docs/BOOTSTRAP_PLAN.md](docs/BOOTSTRAP_PLAN.md) 的 Stage 1 顺序派发 [docs/tasks/STAGE1_PACKET_A_STORE_AND_STATE.md](docs/tasks/STAGE1_PACKET_A_STORE_AND_STATE.md)、[STAGE1_PACKET_B_WORKTREE_ENGINE.md](docs/tasks/STAGE1_PACKET_B_WORKTREE_ENGINE.md) 与 [STAGE1_PACKET_C_SUPERVISOR_ADAPTERS.md](docs/tasks/STAGE1_PACKET_C_SUPERVISOR_ADAPTERS.md)。
-2. 也可以在 Codex 额度恢复**之前**，先用只读 DSH 对 [docs/PROTOCOL.md](docs/PROTOCOL.md) 与 `src/agenttree/state_machine.py` 做一轮无副作用的反例审计。
+- **Chat-First, Zero-Config Workflow** — stay in your existing agent chat. `atree setup` detects local CLIs and installs the global `agent-tree-root` skill; the runtime handles the rest.
+- **3-Level Recursive Merge Buffer with 4 Deterministic Gates** — scope validation, conflict detection, contract checks, and `verify_cmd` execution are enforced by the runtime, not by prompt hope.
+- **Universal Capability-Tier Quota Fallback** — `PEER_SWAP -> DOWNGRADE/UPGRADE -> ESCALATE` seamlessly reroutes work when a model hits quota, timeout, or capability limits, preserving the worktree and context via `atree handoff`.
+- **Cross-Platform Process-Tree Kill** — Windows Job Objects and POSIX process groups guarantee no orphaned agents survive `PAUSE`, `CANCEL`, or `KILL`.
+- **Real Measured Token & Cache-Hit Ledger** — per-model, per-node, and per-run accounting with cache-hit ratios and workflow efficiency trends, not estimates.
+- **Optional Pure-Visualizer Web GUI** — `atree serve` opens a real-time dashboard for worktrees, handoffs, tokens, and quota; it is strictly a viewer and never blocks the chat loop.
+
+## CLI Reference
+
+| Command | Purpose |
+| --- | --- |
+| `atree demo` | Zero-key 10-second interactive 3-level tree & handoff tour |
+| `atree setup` | Auto-detect Claude/Codex/DSH CLIs and install the global `agent-tree-root` skill |
+| `atree doctor` | Check local Python/Git/CLIs, skills, and routing config |
+| `atree config` | View or update global routing and quota switches (`~/.agenttree/config.yaml`) |
+| `atree init-run` | Initialize a new run and Root Merge Buffer (auto-inits Git on empty dirs) |
+| `atree spawn` | Spawn a manager or leaf child in an isolated Git worktree |
+| `atree merge` | Merge a verified child worktree into its parent Merge Buffer |
+| `atree handoff` | Hand off a node (worktree + buffer + context) to another model |
+| `atree prune` | Send `PAUSE`, `CANCEL`, `REPLAN`, or `KILL` to a subtree |
+| `atree report` | Render a Markdown summary: tree, tokens, diff, and finalize status |
+| `atree finalize --cleanup` | Human-confirmed merge of the verified root buffer into the base branch, then clean up |
+| `atree serve` | Start the local FastAPI/WebSocket daemon and optional worktree GUI |
+
+## License
+
+MIT © 2026 AgentTree Contributors. See [LICENSE](LICENSE).

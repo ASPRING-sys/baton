@@ -10,13 +10,13 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 ## 1. 一键自动接管（零配置冷启动）
 
 1. **自动探测环境与路由策略**：在当前工作区运行 `atree doctor --repo .`，读取：
-   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`mock`）；
+   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `claude`、`antigravity`、`codex`、`dsh_pro`、`dsh`、`mock`）；
    - `disabled_by_config`（在 `~/.agenttree/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` — **严禁擅自调用被关闭的模型**，除非用户明确要求开启 `atree config --enable-codex`）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
 2. **自动初始化或接管会话**：
    - 运行 `atree session --repo . --json`；
    - 若已有活跃会话，直接接管该 `run_id`；
-   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `codex` / `dsh_pro` / `dsh`），运行：
+   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`claude` / `antigravity` / `codex` / `dsh_pro` / `dsh`），运行：
      ```powershell
      atree init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
