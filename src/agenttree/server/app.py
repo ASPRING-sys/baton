@@ -1,0 +1,749 @@
+"""FastAPI REST & WebSocket Control Plane Server for AgentTree Parallel GUI (Stage 2)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import subprocess
+from pathlib import Path
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from agenttree import __version__
+from agenttree.handshake import load_active_session
+from agenttree.models import (
+    ControlAction,
+    EffortLevel,
+    EscalationErrorType,
+    EscalationEvent,
+    ModelKind,
+    NodeContract,
+    NodeRole,
+    NodeStatus,
+    RequestedAction,
+    RunPolicy,
+    SeverityLevel,
+    WriteMode,
+    validate_node_id_str,
+    validate_run_id_str,
+)
+from agenttree.state_machine import TERMINAL_STATUSES, _patterns_may_overlap, can_transition
+from agenttree.store import InvariantViolationError, NodeNotFoundError, RunNotFoundError
+from agenttree.supervisor.adapters import AdapterConfigError
+from agenttree.supervisor.runner import TreeRuntime
+from agenttree.worktree import GitWorktreeError
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_DIFF_BYTES = 65_536
+
+
+class CreateRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    goal: str = Field(min_length=1, max_length=2000)
+    root_agent: Literal["antigravity", "codex", "dsh", "human"] = "antigravity"
+    workflow_version: str = Field(default="v0.2-gui", min_length=1, max_length=40)
+    max_depth: int = Field(default=3, ge=1, le=8)
+    max_parallel_codex: int = Field(default=2, ge=0, le=16)
+    max_parallel_dsh: int = Field(default=4, ge=0, le=32)
+    human_gate_levels: list[Literal["L1", "L2", "L3", "L4"]] = Field(
+        default_factory=lambda: ["L3", "L4"]
+    )
+    runtime_url: str = Field(default="http://127.0.0.1:18731")
+
+
+class SpawnChildRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    node_id: str
+    role: NodeRole = NodeRole.LEAF
+    model: ModelKind = ModelKind.MOCK
+    effort: EffortLevel | None = None
+    title: str = Field(min_length=1, max_length=120)
+    goal: str = Field(min_length=1, max_length=4000)
+    prompt: str = Field(min_length=1, max_length=16000)
+    allowed_paths: list[str] = Field(default_factory=list)
+    forbidden_paths: list[str] = Field(default_factory=list)
+    verify_cmd: str | None = None
+    write_mode: WriteMode = WriteMode.WORKTREE_WRITE
+    max_retries: int = Field(default=1, ge=0, le=5)
+    can_escalate_root: bool = False
+    async_mode: bool = False
+
+
+class ControlNodeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: ControlAction
+    reason: str = Field(default="", max_length=500)
+
+
+class EscalateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_node_id: str
+    severity: SeverityLevel
+    error_type: EscalationErrorType = EscalationErrorType.CONTRACT_VIOLATION
+    scope: list[str] = Field(default_factory=list)
+    summary: str = Field(min_length=1, max_length=2000)
+    evidence_paths: list[str] = Field(default_factory=list)
+    requested_action: RequestedAction = RequestedAction.REPLAN
+
+
+class ResolveEscalationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["APPROVE_CONTINUE", "REPLAN", "PAUSE", "CANCEL", "KILL", "DISMISS"]
+    target_node_id: str | None = None
+    note: str = Field(default="", max_length=500)
+
+
+def _validate_run_id_or_400(run_id: str) -> str:
+    try:
+        return validate_run_id_str(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_node_id_or_400(node_id: str) -> str:
+    try:
+        return validate_node_id_str(node_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _compute_sibling_overlaps(nodes: dict[str, Any]) -> dict[str, list[str]]:
+    """Detect active sibling nodes whose allowed_paths overlap (amber edge warning in GUI)."""
+    by_parent: dict[str, list[Any]] = {}
+    for node in nodes.values():
+        if node.parent_id is None or node.status in TERMINAL_STATUSES:
+            continue
+        by_parent.setdefault(node.parent_id, []).append(node)
+
+    overlaps: dict[str, list[str]] = {nid: [] for nid in nodes}
+    for siblings in by_parent.values():
+        for i in range(len(siblings)):
+            for j in range(i + 1, len(siblings)):
+                a, b = siblings[i], siblings[j]
+                paths_a = a.contract.allowed_paths or ["**"]
+                paths_b = b.contract.allowed_paths or ["**"]
+                hit = any(
+                    _patterns_may_overlap(pa, pb)
+                    for pa in paths_a
+                    for pb in paths_b
+                )
+                if hit:
+                    overlaps[a.node_id].append(b.node_id)
+                    overlaps[b.node_id].append(a.node_id)
+    return overlaps
+
+
+def _list_pending_escalations(runtime: TreeRuntime, run_id: str) -> list[dict[str, Any]]:
+    events = runtime.store.list_events(run_id, after_seq=0, limit=1000)
+    resolved_ids: set[str] = set()
+    recorded: list[dict[str, Any]] = []
+    for ev in events:
+        if ev["event_type"] == "ESCALATION_RESOLVED":
+            eid = ev["payload"].get("event_id")
+            if isinstance(eid, str):
+                resolved_ids.add(eid)
+        elif ev["event_type"] == "ESCALATION_RECORDED":
+            recorded.append(ev)
+
+    pending: list[dict[str, Any]] = []
+    for ev in recorded:
+        esc = ev["payload"].get("escalation", {})
+        eid = esc.get("event_id")
+        if eid and eid not in resolved_ids:
+            pending.append(
+                {
+                    "seq": ev["seq"],
+                    "event_id": eid,
+                    "created_at": ev["created_at"],
+                    "require_human_gate": bool(ev["payload"].get("require_human_gate", False)),
+                    "paused_nodes": ev["payload"].get("paused_nodes", []),
+                    "escalation": esc,
+                }
+            )
+    return pending
+
+
+def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any]:
+    meta = runtime.store.get_run_meta(run_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found")
+
+    nodes_map = runtime.store.list_nodes(run_id)
+    overlaps = _compute_sibling_overlaps(nodes_map)
+    pending_escalations = _list_pending_escalations(runtime, run_id)
+    escalated_sources = {item["escalation"].get("source_node_id") for item in pending_escalations}
+    metrics = runtime.get_run_metrics(run_id)
+
+    rich_nodes: list[dict[str, Any]] = []
+    for node in nodes_map.values():
+        wt_stats: dict[str, Any] | None = None
+        if node.worktree_path and Path(node.worktree_path).is_dir():
+            base_ref = node.base_commit or str(meta["base_commit"])
+            try:
+                st = runtime.worktrees.get_worktree_stats(node.worktree_path, base_ref)
+                wt_stats = {
+                    "branch_name": st.branch_name,
+                    "head_commit": st.head_commit[:8],
+                    "files_changed": st.files_changed,
+                    "insertions": st.insertions,
+                    "deletions": st.deletions,
+                    "is_dirty": st.is_dirty,
+                }
+            except Exception:
+                wt_stats = None
+
+        with runtime._lock:
+            live = (run_id, node.node_id) in runtime._live_trees
+
+        rich_nodes.append(
+            {
+                "node_id": node.node_id,
+                "parent_id": node.parent_id,
+                "depth": node.depth,
+                "role": node.role.value,
+                "model": node.model.value,
+                "effort": node.effort.value if node.effort else None,
+                "status": node.status.value,
+                "terminating": node.terminating,
+                "dirty_worktree": node.dirty_worktree,
+                "can_escalate_root": node.can_escalate_root,
+                "retry_count": node.retry_count,
+                "live_process": live,
+                "worktree_path": node.worktree_path,
+                "work_branch": node.work_branch,
+                "buffer_branch": node.buffer_branch,
+                "base_commit": node.base_commit[:8] if node.base_commit else None,
+                "contract": node.contract.model_dump(mode="json"),
+                "worktree_stats": wt_stats,
+                "sibling_overlaps": overlaps.get(node.node_id, []),
+                "has_pending_escalation": node.node_id in escalated_sources,
+                "updated_at": node.updated_at.isoformat(),
+            }
+        )
+
+    events = runtime.store.list_events(run_id, after_seq=0, limit=1000)
+    latest_seq = events[-1]["seq"] if events else 0
+
+    return {
+        "run_id": run_id,
+        "repo_root": meta["repo_root"],
+        "base_branch": meta["base_branch"],
+        "base_commit": meta["base_commit"],
+        "workflow_version": meta["workflow_version"],
+        "policy": meta["policy"].model_dump(mode="json"),
+        "latest_seq": latest_seq,
+        "nodes": rich_nodes,
+        "pending_escalations": pending_escalations,
+        "metrics": metrics.model_dump(mode="json"),
+    }
+
+
+def _safe_git_output(args: list[str], cwd: Path, max_bytes: int = MAX_DIFF_BYTES) -> tuple[str, bool]:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=15,
+        check=False,
+    )
+    text = proc.stdout or ""
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) > max_bytes:
+        return raw[:max_bytes].decode("utf-8", errors="ignore") + "\n... [diff truncated at 64 KiB]", True
+    return text, False
+
+
+def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> FastAPI:
+    """Create the FastAPI Control Plane & Parallel Worktree GUI application."""
+    runtime = TreeRuntime(repo_root, db_path=db_path)
+
+    app = FastAPI(
+        title="AgentTree Control Plane & Parallel Worktree GUI",
+        version=__version__,
+    )
+    app.state.runtime = runtime
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        index_html = STATIC_DIR / "index.html"
+        if not index_html.is_file():
+            raise HTTPException(status_code=404, detail="GUI static assets not found")
+        return FileResponse(str(index_html))
+
+    @app.get("/api/status")
+    def api_status() -> dict[str, Any]:
+        hs = load_active_session(runtime.repo_root)
+        with runtime.store._read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT run_id, base_branch, workflow_version, created_at
+                FROM runs
+                ORDER BY created_at DESC
+                LIMIT 50
+                """
+            ).fetchall()
+        runs = [dict(r) for r in rows]
+        return {
+            "version": __version__,
+            "repo_root": str(runtime.repo_root),
+            "db_path": str(runtime.db_path),
+            "active_session": hs.model_dump(mode="json") if hs is not None else None,
+            "runs": runs,
+        }
+
+    @app.get("/api/runs")
+    def api_list_runs() -> list[dict[str, Any]]:
+        with runtime.store._read_conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT run_id, repo_root, base_branch, base_commit, workflow_version, created_at
+                FROM runs
+                ORDER BY created_at DESC
+                LIMIT 100
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    @app.post("/api/runs")
+    def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
+        policy = RunPolicy(
+            max_depth=req.max_depth,
+            max_parallel_codex=req.max_parallel_codex,
+            max_parallel_dsh=req.max_parallel_dsh,
+            human_gate_levels=req.human_gate_levels,
+        )
+        try:
+            hs = runtime.init_run(
+                goal=req.goal,
+                root_agent=ModelKind(req.root_agent),
+                policy=policy,
+                workflow_version=req.workflow_version,
+                runtime_url=req.runtime_url,
+                write_handshake=True,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "handshake": hs.model_dump(mode="json"),
+            "tree": _build_rich_tree_payload(runtime, hs.run_id),
+        }
+
+    @app.get("/api/runs/{run_id}/tree")
+    def api_get_tree(run_id: str) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        return _build_rich_tree_payload(runtime, rid)
+
+    @app.get("/api/runs/{run_id}/nodes/{node_id}/diff")
+    def api_get_node_diff(run_id: str, node_id: str) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        nid = _validate_node_id_or_400(node_id)
+        node = runtime.store.get_node(rid, nid)
+        if node is None:
+            raise HTTPException(status_code=404, detail=f"Node {nid!r} not found")
+        meta = runtime.store.get_run_meta(rid)
+        assert meta is not None
+
+        committed_diff = ""
+        working_diff = ""
+        status_short = ""
+        truncated = False
+        if node.worktree_path and Path(node.worktree_path).is_dir():
+            wt_path = runtime.worktrees._assert_contained_path(Path(node.worktree_path))
+            base_ref = node.base_commit or str(meta["base_commit"])
+            committed_diff, trunc1 = _safe_git_output(["diff", f"{base_ref}..HEAD"], wt_path)
+            working_diff, trunc2 = _safe_git_output(["diff"], wt_path)
+            status_short, _ = _safe_git_output(["status", "--short"], wt_path, max_bytes=8192)
+            truncated = trunc1 or trunc2
+
+        all_events = runtime.store.list_events(rid, after_seq=0, limit=1000)
+        node_events = [e for e in all_events if e["node_id"] == nid][-40:]
+
+        return {
+            "run_id": rid,
+            "node_id": nid,
+            "status": node.status.value,
+            "worktree_path": node.worktree_path,
+            "work_branch": node.work_branch,
+            "buffer_branch": node.buffer_branch,
+            "contract": node.contract.model_dump(mode="json"),
+            "status_short": status_short,
+            "committed_diff": committed_diff,
+            "working_diff": working_diff,
+            "truncated": truncated,
+            "events": node_events,
+        }
+
+    @app.post("/api/runs/{run_id}/nodes/{parent_id}/spawn")
+    def api_spawn_child(run_id: str, parent_id: str, req: SpawnChildRequest) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        pid = _validate_node_id_or_400(parent_id)
+        cid = _validate_node_id_or_400(req.node_id)
+        contract = NodeContract(
+            title=req.title,
+            goal=req.goal,
+            allowed_paths=req.allowed_paths,
+            forbidden_paths=req.forbidden_paths,
+            verify_cmd=req.verify_cmd,
+            write_mode=req.write_mode,
+            max_retries=req.max_retries,
+        )
+        try:
+            if req.async_mode:
+                node, _ = runtime.spawn_child_async(
+                    run_id=rid,
+                    parent_id=pid,
+                    node_id=cid,
+                    role=req.role,
+                    model=req.model,
+                    effort=req.effort,
+                    contract=contract,
+                    prompt=req.prompt,
+                    can_escalate_root=req.can_escalate_root,
+                )
+                return {"node": node.model_dump(mode="json"), "async": True}
+            node, exec_res = runtime.spawn_and_run(
+                run_id=rid,
+                parent_id=pid,
+                node_id=cid,
+                role=req.role,
+                model=req.model,
+                effort=req.effort,
+                contract=contract,
+                prompt=req.prompt,
+                can_escalate_root=req.can_escalate_root,
+            )
+            return {
+                "node": node.model_dump(mode="json"),
+                "exit_code": exec_res.exit_code,
+                "stdout_tail": exec_res.stdout_tail,
+                "stderr_tail": exec_res.stderr_tail,
+            }
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, AdapterConfigError, GitWorktreeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/runs/{run_id}/nodes/{node_id}/merge")
+    def api_merge_child(run_id: str, node_id: str) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        nid = _validate_node_id_or_400(node_id)
+        try:
+            res = runtime.merge_child(run_id=rid, child_node_id=nid)
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError, GitWorktreeError, RuntimeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "status": res.status,
+            "merge_commit": res.merge_commit,
+            "savepoint_commit": res.savepoint_commit,
+            "violating_files": list(res.violating_files),
+            "conflict_files": list(res.conflict_files),
+            "verify_exit_code": res.verify_exit_code,
+            "verify_output_tail": res.verify_output_tail,
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
+
+    @app.post("/api/runs/{run_id}/nodes/{node_id}/control")
+    def api_control_node(run_id: str, node_id: str, req: ControlNodeRequest) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        nid = _validate_node_id_or_400(node_id)
+        try:
+            affected = runtime.prune_subtree(
+                run_id=rid,
+                target_node_id=nid,
+                action=req.action,
+                reason=req.reason,
+            )
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "action": req.action.value,
+            "target_node_id": nid,
+            "affected_bottom_up": list(affected),
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
+
+    @app.post("/api/runs/{run_id}/escalations")
+    def api_create_escalation(run_id: str, req: EscalateRequest) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        src = _validate_node_id_or_400(req.source_node_id)
+        event = EscalationEvent(
+            event_id=f"evt-{secrets.token_hex(4)}",
+            run_id=rid,
+            source_node_id=src,
+            severity=req.severity,
+            error_type=req.error_type,
+            scope=req.scope or [src],
+            summary=req.summary,
+            evidence_paths=req.evidence_paths,
+            requested_action=req.requested_action,
+        )
+        try:
+            enriched = runtime.escalate(event)
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "escalation": enriched.model_dump(mode="json"),
+            "tree": _build_rich_tree_payload(runtime, rid),
+        }
+
+    @app.post("/api/runs/{run_id}/escalations/{event_id}/resolve")
+    def api_resolve_escalation(
+        run_id: str, event_id: str, req: ResolveEscalationRequest
+    ) -> dict[str, Any]:
+        rid = _validate_run_id_or_400(run_id)
+        pending = _list_pending_escalations(runtime, rid)
+        match = next((p for p in pending if p["event_id"] == event_id), None)
+        if match is None:
+            raise HTTPException(status_code=404, detail=f"Pending escalation {event_id!r} not found")
+
+        source_id = str(match["escalation"]["source_node_id"])
+        target_id = _validate_node_id_or_400(req.target_node_id) if req.target_node_id else source_id
+
+        try:
+            if req.decision in ("REPLAN", "PAUSE", "CANCEL", "KILL"):
+                runtime.prune_subtree(
+                    run_id=rid,
+                    target_node_id=target_id,
+                    action=ControlAction(req.decision),
+                    reason=f"human_gate:{event_id} {req.note}".strip(),
+                )
+            elif req.decision == "APPROVE_CONTINUE":
+                node = runtime.store.get_node(rid, target_id)
+                if node is not None and can_transition(node.status, NodeStatus.RUNNING)[0]:
+                    runtime.store.transition_node(
+                        rid,
+                        target_id,
+                        NodeStatus.RUNNING,
+                        reason=f"human_gate_approved:{event_id}",
+                    )
+                for paused_nid in match.get("paused_nodes", []):
+                    p_node = runtime.store.get_node(rid, paused_nid)
+                    if p_node is not None and p_node.status == NodeStatus.PAUSED:
+                        runtime.store.transition_node(
+                            rid,
+                            paused_nid,
+                            NodeStatus.RUNNING,
+                            reason=f"human_gate_resumed:{event_id}",
+                        )
+        except (InvariantViolationError, NodeNotFoundError, RunNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        with runtime.store._write_tx() as conn:
+            runtime.store._append_event(
+                conn,
+                run_id=rid,
+                node_id=target_id,
+                event_type="ESCALATION_RESOLVED",
+                payload={
+                    "event_id": event_id,
+                    "decision": req.decision,
+                    "target_node_id": target_id,
+                    "note": req.note,
+                },
+            )
+        return _build_rich_tree_payload(runtime, rid)
+
+    @app.get("/api/runs/{run_id}/events")
+    def api_list_events(
+        run_id: str,
+        after_seq: int = Query(default=0, ge=0),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> list[dict[str, Any]]:
+        rid = _validate_run_id_or_400(run_id)
+        if runtime.store.get_run_meta(rid) is None:
+            raise HTTPException(status_code=404, detail=f"Run {rid!r} not found")
+        return runtime.store.list_events(rid, after_seq=after_seq, limit=limit)
+
+    @app.get("/api/metrics/trend")
+    def api_metrics_trend() -> list[dict[str, object]]:
+        return runtime.get_version_trend()
+
+    @app.post("/api/demo/mock-tree")
+    def api_demo_mock_tree() -> dict[str, Any]:
+        """Create a zero-token interactive 3-level Mock tree demonstrating all GUI states."""
+        hs = runtime.init_run(
+            goal="Zero-Token Interactive Demo: Worktree Isolation, Merge Buffer, Overlap Alert & L3 Human Gate",
+            root_agent=ModelKind.ANTIGRAVITY,
+            workflow_version="v0.2-gui-demo",
+            write_handshake=False,  # Do not overwrite user's real active session!
+        )
+        rid = hs.run_id
+        # Manager A (Core) -> Leaf A1 (cleanly merged) + Leaf A2 (running with uncommitted diff)
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="root",
+            node_id="n-core",
+            role=NodeRole.MANAGER,
+            model=ModelKind.MOCK,
+            contract=NodeContract(
+                title="Core Runtime Module",
+                goal="Own core state & worktree changes",
+                allowed_paths=["demo/core/"],
+            ),
+            prompt=json.dumps({"mode": "noop"}),
+        )
+        runtime.store.transition_node(rid, "n-core", NodeStatus.WAITING_CHILDREN, reason="delegating")
+
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="n-core",
+            node_id="n-core-1",
+            role=NodeRole.LEAF,
+            model=ModelKind.MOCK,
+            contract=NodeContract(
+                title="Store Patch (Auto-Merged)",
+                goal="Implement atomic event cursor",
+                allowed_paths=["demo/core/store.py"],
+            ),
+            prompt=json.dumps(
+                {
+                    "mode": "commit",
+                    "file": "demo/core/store.py",
+                    "content": "def next_cursor(seq: int) -> int:\n    return seq + 1\n",
+                }
+            ),
+        )
+        runtime.merge_child(run_id=rid, child_node_id="n-core-1")
+
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="n-core",
+            node_id="n-core-2",
+            role=NodeRole.LEAF,
+            model=ModelKind.MOCK,
+            contract=NodeContract(
+                title="Worktree Diff Patch",
+                goal="Add stats summary (ready to merge)",
+                allowed_paths=["demo/core/stats.py"],
+            ),
+            prompt=json.dumps(
+                {
+                    "mode": "commit",
+                    "file": "demo/core/stats.py",
+                    "content": "def summarize(files: int, ins: int, dels: int) -> str:\n    return f'+{ins} -{dels} ({files} files)'\n",
+                }
+            ),
+        )
+
+        # Manager B (UI) -> two overlapping siblings (amber edge alert) + L3 privileged auditor (red Human Gate!)
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="root",
+            node_id="n-ui",
+            role=NodeRole.MANAGER,
+            model=ModelKind.MOCK,
+            contract=NodeContract(
+                title="Parallel Web GUI",
+                goal="Build interactive canvas & inspector",
+                allowed_paths=["demo/ui/"],
+            ),
+            prompt=json.dumps({"mode": "noop"}),
+        )
+        runtime.store.transition_node(rid, "n-ui", NodeStatus.WAITING_CHILDREN, reason="delegating")
+
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="n-ui",
+            node_id="n-ui-canvas",
+            role=NodeRole.LEAF,
+            model=ModelKind.MOCK,
+            contract=NodeContract(
+                title="Canvas Renderer (Overlap Warning)",
+                goal="Render SVG Bézier edges",
+                allowed_paths=["demo/ui/"],
+            ),
+            prompt=json.dumps(
+                {
+                    "mode": "commit",
+                    "file": "demo/ui/canvas.js",
+                    "content": "export const ZOOM_MIN = 0.4;\nexport const ZOOM_MAX = 2.0;\n",
+                }
+            ),
+        )
+
+        runtime.spawn_and_run(
+            run_id=rid,
+            parent_id="n-ui",
+            node_id="n-ui-audit",
+            role=NodeRole.LEAF,
+            model=ModelKind.MOCK,
+            can_escalate_root=True,
+            contract=NodeContract(
+                title="Security & Contract Auditor",
+                goal="Audit WS auth & diff truncation",
+                allowed_paths=["demo/ui/"],
+            ),
+            prompt=json.dumps({"mode": "noop"}),
+        )
+        runtime.escalate(
+            EscalationEvent(
+                event_id=f"evt-demo-{secrets.token_hex(3)}",
+                run_id=rid,
+                source_node_id="n-ui-audit",
+                severity=SeverityLevel.L3,
+                error_type=EscalationErrorType.CONTRACT_VIOLATION,
+                scope=["n-ui", "n-core"],
+                summary="检测到 n-ui-canvas 与 n-ui-audit 路径范围重叠，且跨子树 WS 事件协议需 Root 裁决。",
+                evidence_paths=["demo/ui/canvas.js"],
+                requested_action=RequestedAction.REPLAN,
+            )
+        )
+
+        return _build_rich_tree_payload(runtime, rid)
+
+    @app.websocket("/ws/runs/{run_id}")
+    async def ws_run_stream(
+        websocket: WebSocket,
+        run_id: str,
+        after_seq: int = Query(default=0, ge=0),
+    ) -> None:
+        try:
+            rid = validate_run_id_str(run_id)
+        except ValueError:
+            await websocket.close(code=1008)
+            return
+
+        if runtime.store.get_run_meta(rid) is None:
+            await websocket.close(code=1008)
+            return
+
+        await websocket.accept()
+        cursor = after_seq
+        try:
+            # Push initial snapshot immediately
+            initial = _build_rich_tree_payload(runtime, rid)
+            cursor = max(cursor, int(initial["latest_seq"]))
+            await websocket.send_json({"type": "snapshot", "tree": initial})
+
+            while True:
+                await asyncio.sleep(0.35)
+                new_events = runtime.store.list_events(rid, after_seq=cursor, limit=200)
+                if new_events:
+                    cursor = int(new_events[-1]["seq"])
+                    snapshot = _build_rich_tree_payload(runtime, rid)
+                    await websocket.send_json(
+                        {"type": "update", "events": new_events, "tree": snapshot}
+                    )
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            try:
+                await websocket.close(code=1011)
+            except Exception:
+                pass
+
+    return app

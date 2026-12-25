@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentTree · 并行 Worktree 树形事务控制台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top Mission Control Bar -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-icon">🌳</span>
+          <div>
+            <div class="brand-title">AgentTree</div>
+            <div class="brand-sub" id="repo-path-label">Loading repo...</div>
+          </div>
+        </div>
+
+        <div class="run-picker-wrap">
+          <select id="run-selector" class="select-input" title="选择 Run 会话"></select>
+        </div>
+
+        <div class="handshake-pill" id="handshake-pill" title="工作区握手状态 (.agenttree/active_session.json)">
+          <span class="dot dot-muted"></span>
+          <span id="handshake-text">未绑定活跃总负责人</span>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button class="btn btn-primary" id="btn-new-run">+ 指定总负责人 / 新建 Run</button>
+        <button class="btn btn-accent" id="btn-demo-tree">⚡ 零额度 Demo 树</button>
+        <button class="btn btn-ghost" id="btn-toggle-metrics">📊 效率面板</button>
+        <div class="ws-badge" id="ws-badge">
+          <span class="dot dot-muted" id="ws-dot"></span>
+          <span id="ws-text">Offline</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace: Interactive Tree Canvas + Right Inspector Drawer -->
+    <main class="workspace">
+      <section class="canvas-pane">
+        <!-- Legend & Zoom HUD -->
+        <div class="canvas-hud-top">
+          <div class="legend">
+            <span class="legend-item"><i class="swatch sw-merged"></i>已合入 / 洁净</span>
+            <span class="legend-item"><i class="swatch sw-running"></i>执行中</span>
+            <span class="legend-item"><i class="swatch sw-overlap"></i>兄弟路径重叠预警 / 暂停</span>
+            <span class="legend-item"><i class="swatch sw-escalated"></i>L2–L4 异常 / 失败</span>
+            <span class="legend-item"><i class="swatch sw-cancelled"></i>已剪枝取消</span>
+          </div>
+          <div class="zoom-controls">
+            <button class="btn-icon" id="btn-zoom-out" title="缩小">−</button>
+            <span id="zoom-level">100%</span>
+            <button class="btn-icon" id="btn-zoom-in" title="放大">+</button>
+            <button class="btn-icon" id="btn-zoom-fit" title="重置视图">⌖</button>
+          </div>
+        </div>
+
+        <!-- Pan & Zoom Viewport -->
+        <div class="canvas-viewport" id="canvas-viewport">
+          <div class="canvas-stage" id="canvas-stage">
+            <svg class="edges-svg" id="edges-svg"></svg>
+            <div class="nodes-layer" id="nodes-layer"></div>
+          </div>
+
+          <div class="empty-state" id="empty-state" hidden>
+            <div class="empty-icon">🌿</div>
+            <h2>尚未创建树形协作会话</h2>
+            <p>点击右上角 <strong>「+ 指定总负责人 / 新建 Run」</strong> 写入 <code>.agenttree/active_session.json</code> 绑定 Antigravity / Codex / DSH，或点击 <strong>「⚡ 零额度 Demo 树」</strong> 立即体验 3 层 Worktree 隔离、边剪枝与人类闸门。</p>
+          </div>
+        </div>
+
+        <!-- Inline Edge Scissors Popover -->
+        <div class="prune-popover" id="prune-popover" hidden>
+          <div class="prune-popover-title">✂️ 子树控制 · <span id="prune-target-label"></span></div>
+          <div class="prune-actions">
+            <button class="prune-btn prune-pause" data-action="PAUSE">⏸ PAUSE 挂起</button>
+            <button class="prune-btn prune-replan" data-action="REPLAN">♻️ REPLAN 保留已合入并重规划</button>
+            <button class="prune-btn prune-cancel" data-action="CANCEL">🛑 CANCEL 优雅递归终止</button>
+            <button class="prune-btn prune-kill" data-action="KILL">⚡ KILL 强杀进程树 (Job Object)</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Bottom Zero-Quota Efficiency Telemetry Panel -->
+        <section class="metrics-drawer" id="metrics-drawer" hidden>
+          <div class="metrics-header">
+            <div>
+              <strong>📊 零额外额度效率量度（Passive Telemetry）</strong>
+              <span class="muted-small" id="metrics-subtitle">区分实测数据与反事实估算，零 API 调用</span>
+            </div>
+            <button class="btn-icon" id="btn-close-metrics">✕</button>
+          </div>
+          <div class="metrics-body">
+            <div class="kpi-grid" id="kpi-grid"></div>
+            <div class="trend-panel">
+              <div class="trend-title">版本演进对比（workflow_version）</div>
+              <div class="trend-bars" id="trend-bars"></div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Right Inspector Drawer -->
+      <aside class="inspector-pane">
+        <div class="inspector-tabs">
+          <button class="tab-btn active" data-tab="diff">Worktree Diff</button>
+          <button class="tab-btn" data-tab="contract">契约与控制</button>
+          <button class="tab-btn" data-tab="gates">人类闸门 <span class="badge-count" id="gate-count">0</span></button>
+          <button class="tab-btn" data-tab="events">事件流</button>
+        </div>
+
+        <div class="inspector-content">
+          <div class="tab-panel active" id="tab-diff">
+            <div class="inspector-placeholder">点击画布中任意节点查看其独立 Git Worktree Diff 与改动状态。</div>
+          </div>
+          <div class="tab-panel" id="tab-contract">
+            <div class="inspector-placeholder">点击画布中任意节点查看契约范围、触发 Merge Buffer 合并或派生子节点。</div>
+          </div>
+          <div class="tab-panel" id="tab-gates">
+            <div class="inspector-placeholder">当前无待审批的 L1–L4 异常事件。</div>
+          </div>
+          <div class="tab-panel" id="tab-events">
+            <div class="inspector-placeholder">实时事件流将在此处按 SQLite 序号增量显示。</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Modal: Start New Run & Bind Entry Root Agent -->
+  <div class="modal-backdrop" id="modal-new-run" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🚀 新建树形会话 & 指定入口总负责人</h3>
+        <button class="btn-icon" id="btn-close-modal">✕</button>
+      </div>
+      <form id="form-new-run" class="modal-form">
+        <label>
+          <span>入口总负责人（Root Agent）</span>
+          <select name="root_agent" class="select-input">
+            <option value="antigravity" selected>Antigravity (Gemini · 推荐)</option>
+            <option value="codex">Codex (GPT)</option>
+            <option value="dsh">DSH (DeepSeek Flash)</option>
+            <option value="human">Human (纯人工指挥)</option>
+          </select>
+        </label>
+        <label>
+          <span>本轮研发目标（Goal）</span>
+          <textarea name="goal" rows="3" required placeholder="例如：实现 Stage 3 异构额度感知调度与异常自愈..."></textarea>
+        </label>
+        <div class="form-row-3">
+          <label>
+            <span>工作流版本标签</span>
+            <input name="workflow_version" type="text" value="v0.2-gui" required />
+          </label>
+          <label>
+            <span>最大树深度</span>
+            <input name="max_depth" type="number" min="1" max="8" value="3" required />
+          </label>
+          <label>
+            <span>Codex 并发上限</span>
+            <input name="max_parallel_codex" type="number" min="0" max="16" value="2" required />
+          </label>
+        </div>
+        <div class="modal-hint">
+          提交后将自动创建 <code>root/buffer</code> 并写入 <code>.agenttree/active_session.json</code>（已受 <code>.git/info/exclude</code> 保护）。随后切到选定入口 Agent 即可自动握手接管。
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" id="btn-cancel-modal">取消</button>
+          <button type="submit" class="btn btn-primary">启动 Run 并写入握手文件</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
