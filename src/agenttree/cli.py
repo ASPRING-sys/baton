@@ -280,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sess = sub.add_parser("session", help="Inspect active workspace handshake session")
     p_sess.add_argument("--repo", type=Path, default=Path.cwd())
+    p_sess.add_argument("--json", action="store_true", help="Output JSON (default format)")
 
     p_init = sub.add_parser("init-run", help="Initialize a new AgentTree run and Root Merge Buffer")
     p_init.add_argument("--repo", type=Path, default=Path.cwd())
