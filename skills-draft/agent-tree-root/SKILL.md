@@ -16,7 +16,10 @@ description: 当工作区存在 .agenttree/active_session.json，或用户在并
 
 ## 2. 铁律：所有控制操作必须走 `atree` Runtime
 
-- **禁止**绕过 `atree` 手动执行 `git worktree add`、直接拼命令启动 `codex.cmd` / `DSH NEXT.exe`，或直接改动未授权分支。
+- **禁止影子派生（Shadow Spawning）**：严禁绕过 `atree` 手动执行 `git worktree add`、直接拼命令启动 `codex.cmd` / `DSH NEXT.exe`、或调用裸 `codex-subagent` / `dsh-subagent`。
+- **受控递归分权**：
+  - 派发给可继续拆解任务的中间节点时，赋予 `role=MANAGER`（配套 `agent-tree-manager` 协议），允许其通过 `atree spawn` 在深度与路径护栏内继续派生下级；
+  - 派发给单一执行或独立盲审节点时，赋予 `role=LEAF`（配套 `agent-tree-leaf` 协议），由 Runtime 硬性禁止其再派生。
 - **禁止**一次读取所有子节点的全量终端日志；先调用 `atree tree --json` 看结构化状态、Diff 统计与异常队列，仅在需要介入裁决时按需读取目标节点的诊断与 Diff。
 - **禁止**越过 `policy.max_depth` 或并发额度上限强行派生。
 
