@@ -4,10 +4,31 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenttree"
-version = "0.1.0-alpha.0"
-description = "Hierarchical Agent Orchestration Runtime & Parallel Worktree Visualization GUI"
+version = "0.8.0"
+description = "Vendor-Agnostic Multi-Agent Quota Router & Git Worktree Transaction Engine"
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.12"
+keywords = [
+    "multi-agent",
+    "git-worktree",
+    "claude-code",
+    "codex",
+    "deepseek",
+    "llm-router",
+    "ai-coding",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: Version Control :: Git",
+]
 dependencies = [
     "fastapi>=0.115",
     "pydantic>=2.10",
