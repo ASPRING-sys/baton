@@ -132,6 +132,9 @@ class CommanderJournal(BaseModel):
     run_id: str
     turns: list[CommanderTurn] = Field(default_factory=list)
     failovers: list[CommanderFailoverEvent] = Field(default_factory=list)
+    commander_model: ModelKind | None = None
+    commander_effort: EffortLevel | None = None
+    commander_profile_id: str | None = None
 
     def append_turn(self, turn: CommanderTurn) -> None:
         self.turns.append(turn)
@@ -447,8 +450,53 @@ class CommanderSession:
         self.commander_model = model
         self.commander_effort = effort
         profile = default_profile_for_provider(model)
-        self.commander_profile_id = profile.profile_id if profile is not None else None
+        profile_id = profile.profile_id if profile is not None else None
+        # Restore a more specific profile persisted by a prior /swap or CLI
+        # selection (e.g. `codex/gpt-6.2-sol` rather than the provider default).
+        if (
+            self.journal.commander_profile_id
+            and self.journal.commander_model == model
+        ):
+            profile_id = self.journal.commander_profile_id
+        self.commander_profile_id = profile_id
         return model, effort
+
+    def _persist_commander_state(self) -> None:
+        """Persist the current commander selection into the run journal."""
+        self.journal.commander_model = self.commander_model
+        self.journal.commander_effort = self.commander_effort
+        self.journal.commander_profile_id = self.commander_profile_id
+        try:
+            save_journal(self.repo_root, self.journal)
+        except Exception:
+            pass
+
+    def set_mock_commander(self, effort: EffortLevel | None = None) -> None:
+        """Force the live commander to MOCK and persist it as the root's active model.
+
+        MOCK is not a valid ``SessionHandshake`` root agent, so it is persisted on
+        the root *node* (the commander's source of truth on restart) rather than in
+        ``active_session.json``.
+        """
+        target_effort = effort or self.default_effort
+        self.commander_model = ModelKind.MOCK
+        self.commander_effort = target_effort
+        self.commander_profile_id = None
+        try:
+            with self.rt.store._write_tx() as conn:
+                conn.execute(
+                    "UPDATE nodes SET model=?, effort=?, updated_at=? "
+                    "WHERE run_id=? AND node_id='root'",
+                    (
+                        ModelKind.MOCK.value,
+                        target_effort.value,
+                        utc_now().isoformat(),
+                        self.run_id,
+                    ),
+                )
+        except Exception:
+            pass
+        self._persist_commander_state()
 
     def swap_commander(
         self,
@@ -506,6 +554,7 @@ class CommanderSession:
         self.commander_effort = target_effort
         profile = default_profile_for_provider(target_model)
         self.commander_profile_id = profile.profile_id if profile is not None else None
+        self._persist_commander_state()
         return updated_node, record
 
     # -- pool helpers -------------------------------------------------------
@@ -712,10 +761,19 @@ class CommanderSession:
 
             if kind in ("QUOTA_COOLDOWN", "MODEL_DEPRECATED"):
                 try:
-                    self.rt.mark_model_cooled_down(self.run_id, failed_model)
+                    self.rt.mark_model_cooled_down(
+                        self.run_id,
+                        failed_model,
+                        error_kind=kind,
+                        stdout=outcome.stdout or "",
+                        stderr=outcome.stderr or "",
+                    )
                 except Exception:
                     pass
-            self._record_pool_failure(failed_model, kind, reason_text)
+            else:
+                # `mark_model_cooled_down` already records quota/deprecation to the
+                # global pool; recording again here would double-count the failure.
+                self._record_pool_failure(failed_model, kind, reason_text)
 
             selection: tuple[ModelKind, EffortLevel | None] | None = None
             if len(turn_failovers) < max_swaps:
