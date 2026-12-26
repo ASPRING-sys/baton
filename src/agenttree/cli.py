@@ -183,28 +183,14 @@ def _invoke_commander_cli(
                     "ATREE_MODEL_OVERRIDE": profile.provider_model_arg,
                 }
         prepared = adapter.prepare(exec_node, worktree, prompt, base_env=base_env)
-        proc = subprocess.run(
-            prepared.cmd,
-            cwd=str(worktree),
-            env=prepared.env,
-            input=prepared.stdin_text,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(1.0, float(timeout_s)),
-            check=False,
-        )
-        raw_stdout = proc.stdout or ""
-        out_text = raw_stdout
-        if proc.returncode == 0 and raw_stdout:
-            from agenttree.metrics import extract_provider_final_text
-
-            out_text = extract_provider_final_text(raw_stdout)
+        try:
+            result = session.rt.execute_commander(exec_node, prepared, max(1.0, float(timeout_s)))
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+            # A local precondition/commit failure must not start a model handoff.
+            return CommanderExecOutcome(exit_code=1, stderr=str(exc), cancelled=True)
         return CommanderExecOutcome(
-            exit_code=proc.returncode,
-            stdout=out_text,
-            stderr="" if prepared.suppress_stderr else (proc.stderr or ""),
+            exit_code=result.exit_code, stdout=result.stdout_tail, stderr=result.stderr_tail,
+            timed_out=result.timed_out, cancelled=result.cancelled,
         )
     except subprocess.TimeoutExpired:
         return CommanderExecOutcome(

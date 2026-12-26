@@ -77,6 +77,8 @@ Inside `atree chat`:
 | `/tree` · `/report` | See progress, files changed, and tokens spent per model |
 | `/finalize` | Apply the verified result to your main branch |
 
+After a successful turn, Commander checks the staged diff and commits direct edits in the isolated Root worktree. Run project tests separately. Review any pre-existing uncommitted changes before continuing.
+
 ## Connect the AIs you already have
 
 AgentTree uses the command-line tools you're already logged into — **no API keys needed for subscription accounts**. Install any of these once; AgentTree finds them automatically.
@@ -216,7 +218,7 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 | --- | --- | --- | --- |
 | DeepSeek DSH NEXT (V4.1-Flash / V4-Pro) | `--profile headless --patch <self-contained profile> --approval-policy never --json -` | ✅ measured | **Live-verified** |
 | OpenAI Codex CLI | `codex exec [-m <model>] -c model_reasoning_effort=<e> --ephemeral --json -s <sandbox> -` | ✅ measured | **Live-verified** |
-| Google Antigravity CLI (`agy`) | `agy -p --output-format json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | parsed / estimate fallback | Flag-aligned & unit-tested |
+| Google Antigravity CLI (`agy`) | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | parsed / estimate fallback | Gemini Neon read-only run verified |
 | Claude Code CLI | `claude -p --output-format json --permission-mode <acceptEdits\|plan>` | ✅ parsed | Flag-aligned & unit-tested |
 | Gemini CLI (API key / Vertex) | `gemini -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |
 | Qwen Code | `qwen -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |

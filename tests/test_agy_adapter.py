@@ -223,3 +223,22 @@ def test_agy_stream_final_result_only():
     )
     assert extract_provider_final_text(stream) == "done"
     assert parse_provider_token_breakdown(stream) == (132, 17, 40)
+
+
+def test_nested_codex_does_not_inherit_neon_override(tmp_path):
+    parent = AgyCliAdapter().prepare(
+        _node(), tmp_path, "review", base_env={"ATREE_MODEL_OVERRIDE": "gemini-4-neon"},
+        require_binary=False,
+    )
+    worker = _node().model_copy(update={"model": ModelKind.CODEX})
+    cmd = CodexAdapter().prepare(worker, tmp_path, "run", base_env=parent.env, require_binary=False)
+    assert "-m" not in cmd.cmd
+    assert "--dangerously-skip-permissions" not in parent.cmd
+
+
+def test_agy_rejects_empty_or_interrupted_stream():
+    from agenttree.metrics import agy_result_error
+    assert agy_result_error('{"event":"init"}')
+    assert agy_result_error('{"event":"result","result":{"status":"SUCCESS","response":""}}')
+    assert agy_result_error('{"event":"result","result":{"status":"ERROR","error":"429"}}') == "429"
+    assert agy_result_error('{"event":"result","result":{"status":"SUCCESS","response":"OK"}}') is None

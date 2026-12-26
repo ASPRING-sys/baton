@@ -278,6 +278,17 @@ def _safe_env_path(name: str) -> Path | None:
 
 
 def _direct_match(directory: Path, aliases: tuple[str, ...]) -> Path | None:
+    # Check the handful of known names instead of stat'ing every System32 entry
+    # for each provider. Ordinary Windows PATH directories are case insensitive.
+    if os.name == "nt":
+        for name in aliases:
+            candidate = directory / name
+            try:
+                if candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+        return None
     try:
         children = list(directory.iterdir())
     except OSError:

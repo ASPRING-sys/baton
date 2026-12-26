@@ -77,6 +77,8 @@ atree demo                                  # 无需任何账号/Key，10 秒在
 | `/tree` · `/report` | 查看任务进度、改了哪些文件、每个模型花了多少 Token |
 | `/finalize` | 确认无误后，把通过测试的成果一次性写入主分支 |
 
+Commander 直接写入的文件会在成功退出后通过 Git 差异检查，并提交到隔离的 Root 工作树。项目测试需要单独执行。遇到已有的未提交修改，先检查并处理这些文件，再继续。
+
 ## 把你已有的 AI 账号连进来
 
 AgentTree 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需要再去扣 API Key**。装好并登录一次，AgentTree 会自动发现：
@@ -216,7 +218,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | DeepSeek DSH NEXT（V4.1-Flash / V4-Pro） | `--profile headless --patch <自包含配置> --approval-policy never --json -` | ✅ 实测 | **实测验证** |
 | OpenAI Codex CLI | `codex exec [-m <model>] -c model_reasoning_effort=<e> --ephemeral --json -s <sandbox> -` | ✅ 实测 | **实测验证** |
-| Google Antigravity CLI（`agy`） | `agy -p --output-format json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | 解析 / 估算回退 | 参数对齐 & 单测覆盖 |
+| Google Antigravity CLI（`agy`） | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | 解析 / 估算回退 | Gemini Neon 只读实测 |
 | Claude Code CLI | `claude -p --output-format json --permission-mode <acceptEdits\|plan>` | ✅ 解析 | 参数对齐 & 单测覆盖 |
 | Gemini CLI（API Key / Vertex） | `gemini -p "" --output-format json [--yolo]` | ✅ 解析 | 参数对齐 & 单测覆盖 |
 | Qwen Code | `qwen -p "" --output-format json [--yolo]` | ✅ 解析 | 参数对齐 & 单测覆盖 |

@@ -660,6 +660,14 @@ class CommanderSession:
             )
             outcome = self._execute(self.commander_model, self.commander_effort, prompt)
             last_outcome = outcome
+            if outcome.cancelled:
+                message = outcome.stderr or "Root command cancelled"
+                return CommanderTurnResult(
+                    turn_index=turn_index, user_message=user_message, assistant_message=message,
+                    commander_model=self.commander_model, commander_effort=self.commander_effort,
+                    success=False, exit_code=outcome.exit_code or 1, error=message,
+                    summary=message, failovers=turn_failovers,
+                )
             if outcome.ok:
                 from agenttree.metrics import extract_provider_final_text
 
