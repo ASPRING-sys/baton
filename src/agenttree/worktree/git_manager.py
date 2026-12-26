@@ -2,7 +2,7 @@
 
 Enforces docs/PROTOCOL.md Sections 1 & 5 with strict path containment and branch identity guards:
 - Run ID and Node ID validated via strict patterns before constructing any branch or path
-- Every worktree path verified to reside strictly inside `<repo>/.agenttree/worktrees/`
+- Every worktree path verified to reside strictly inside the configured worktrees root
 - Every Merge Buffer operation verifies worktree toplevel & checked-out branch match `atree/<run_id>/<parent>/buffer`
 - Four deterministic merge gates:
   1. Scope Guard (including rename source + destination checks)
@@ -13,8 +13,11 @@ Enforces docs/PROTOCOL.md Sections 1 & 5 with strict path containment and branch
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +30,8 @@ from agenttree.models import (
 )
 from agenttree.state_machine import check_changed_files_in_scope
 from agenttree.worktree import MergeResult, WorktreeInfo
+
+_DEPENDENCY_DIRS = ("node_modules", ".venv", "venv")
 
 
 class GitWorktreeError(RuntimeError):
@@ -157,9 +162,14 @@ class GitWorktreeManager:
         *,
         verify_timeout_s: int = 120,
         git_timeout_s: int = 60,
+        worktrees_root: str | Path | None = None,
     ) -> None:
         self.repo_root = Path(repo_root).resolve()
-        self.worktrees_root = (self.repo_root / ".agenttree" / "worktrees").resolve()
+        if worktrees_root is None:
+            worktrees_root = os.environ.get("ATREE_WORKTREES_ROOT") or (
+                self.repo_root / ".agenttree" / "worktrees"
+            )
+        self.worktrees_root = Path(worktrees_root).resolve()
         self.verify_timeout_s = verify_timeout_s
         self.git_timeout_s = git_timeout_s
         if not (self.repo_root / ".git").exists():
@@ -262,6 +272,7 @@ class GitWorktreeManager:
         run_id: str,
         node_id: str,
         base_ref: str,
+        hydrate_env: bool = True,
     ) -> WorktreeInfo:
         branch = self.work_branch_name(run_id, node_id)
         target_dir = self.work_dir(run_id, node_id)
@@ -278,12 +289,110 @@ class GitWorktreeManager:
             self._run_git(["worktree", "add", "-b", branch, str(target_dir), base_commit])
 
         self._assert_worktree_identity(target_dir, branch)
+        if hydrate_env:
+            self._hydrate_worktree(target_dir)
         return WorktreeInfo(
             node_id=node_id,
             worktree_path=target_dir,
             branch_name=branch,
             base_commit=base_commit,
         )
+
+    def _hydrate_worktree(self, target_dir: Path) -> list[str]:
+        """Copy local settings and share dependency trees without overwriting checkout files."""
+        target_dir = self._assert_contained_path(target_dir)
+        hydrated = []
+        for name in (".env", ".env.local", *_DEPENDENCY_DIRS):
+            src, dst = self.repo_root / name, target_dir / name
+            directory = name in _DEPENDENCY_DIRS
+            if os.path.lexists(dst) or not (src.is_dir() if directory else src.is_file()):
+                continue
+            tracked = self._run_git(["ls-files", "--error-unmatch", "--", name], check=False)
+            if tracked.returncode != 1:  # Fail closed on Git errors other than an unmatched path.
+                continue
+            if not directory:
+                shutil.copy2(src, dst)
+            else:
+                try:
+                    if os.name == "nt":
+                        # Expand the path inside quotes, even for cmd metacharacters.
+                        subprocess.run(
+                            f'cmd /d /v:off /c mklink /J {name} "%ATREE_LINK_SOURCE%"',
+                            executable=os.environ.get("COMSPEC", "cmd.exe"),
+                            cwd=target_dir,
+                            env={**os.environ, "ATREE_LINK_SOURCE": str(src)},
+                            capture_output=True,
+                            check=True,
+                            timeout=self.git_timeout_s,
+                        )
+                    else:
+                        os.symlink(src, dst, target_is_directory=True)
+                except (OSError, subprocess.SubprocessError):
+                    continue
+            # A directory-only ignore rule (e.g. node_modules/) misses a POSIX
+            # symlink. Keep hydrated files and links out of automatic git add -A.
+            ignored = self._run_git(["check-ignore", "-q", "--", name], cwd=target_dir, check=False)
+            if ignored.returncode != 0:
+                ensure_git_exclude(self.repo_root, f"/{name}")
+            hydrated.append(name)
+        return hydrated
+
+    @staticmethod
+    def _unlink_dependency_links(safe_dir: Path) -> None:
+        """Detach links without resolving them. Never proceed with cleanup if this fails."""
+        for name in _DEPENDENCY_DIRS:
+            path = safe_dir / name
+            if os.path.isjunction(path):
+                os.rmdir(path)
+            elif path.is_symlink():
+                os.unlink(path)
+
+    @staticmethod
+    def _has_active_git_process() -> bool:
+        cmd = (
+            ["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH", "/FO", "CSV"]
+            if os.name == "nt" else ["ps", "-A", "-o", "comm="]
+        )
+        try:
+            output = subprocess.run(cmd, capture_output=True, check=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return any(
+            os.path.basename(line.split(b",", 1)[0].strip().strip(b'"')).lower()
+            in (b"git", b"git.exe")
+            for line in output.splitlines()
+        )
+
+    def clean_stale_index_locks(
+        self, extra_dirs: Sequence[Path] = (), *, min_age_s: float = 0.0
+    ) -> list[str]:
+        """Remove stale index locks only from this repository and its linked worktrees."""
+        common = self._run_git(["rev-parse", "--git-common-dir"]).stdout.strip()
+        git_root = (self.repo_root / common).resolve()
+        locks = {git_root / "index.lock"}
+        for directory in dict.fromkeys((self.repo_root, *extra_dirs)):
+            if directory != self.repo_root:
+                directory = self._assert_contained_path(directory)
+            if not (directory / ".git").is_file():
+                continue
+            proc = self._run_git(["rev-parse", "--git-dir"], cwd=directory, check=False)
+            if proc.returncode == 0:
+                git_dir = (directory / proc.stdout.strip()).resolve()
+                if git_dir.parent == git_root / "worktrees":
+                    locks.add(git_dir / "index.lock")
+
+        candidates = [lock for lock in sorted(locks) if lock.is_file()]
+        if not candidates or self._has_active_git_process():
+            return []
+        removed = []
+        for lock in candidates:
+            try:
+                if min_age_s <= 0 or time.time() - lock.stat().st_mtime >= min_age_s:
+                    lock.unlink()
+                    removed.append(str(lock))
+            except FileNotFoundError:
+                continue
+        return removed
 
     def ensure_merge_buffer(
         self,
@@ -598,10 +707,12 @@ class GitWorktreeManager:
         for wt_dir, branch in targets:
             safe_dir = self._assert_contained_path(wt_dir)
             if safe_dir.exists():
+                self._unlink_dependency_links(safe_dir)
                 proc = self._run_git(["worktree", "remove", "--force", str(safe_dir)], check=False)
                 if proc.returncode != 0 and safe_dir.exists():
                     # Double-check containment before fallback rmtree
                     self._assert_contained_path(safe_dir)
+                    self._unlink_dependency_links(safe_dir)
                     shutil.rmtree(safe_dir, ignore_errors=True)
             self._run_git(["worktree", "prune"], check=False)
             if delete_branch and self._branch_exists(branch):
