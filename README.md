@@ -3,283 +3,266 @@
 <p align="center">
   <a href="https://github.com/ASPRING-sys/agentTree"><img src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
+  <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
-  <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple" alt="MCP: JSON-RPC 2.0"></a>
+  <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
   <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
 </p>
 
 # AgentTree
 
-**AgentTree — Single-Terminal Meta-Harness & Vendor-Agnostic Multi-Agent Quota Router**
+### Your AI ran out of quota halfway through the job? The next AI picks it up.
 
-> Don't burn your scarce 5-hour Claude/Codex flagship quota writing boilerplate or tests. AgentTree turns all CLIs installed on your machine into one resilient, fault-tolerant compute pool backed by isolated Git Worktrees, 4-gate Merge Buffers, and automatic quota-wall Handoff — natively on **Windows (no `tmux`/WSL required)**, macOS, and Linux.
+**AgentTree pools every AI coding tool you already pay for — DeepSeek, Codex, Claude, Gemini and more — into one team that works from a single terminal.** When one hits its usage limit, the closest available AI takes over the unfinished work on the spot, and the first one rejoins automatically when its quota resets.
 
 ```text
-$ atree chat --commander codex
-AgentTree Global Compute Pool · ~/.agenttree/pool_state.json
-- codex: HEALTHY | dsh_pro: HEALTHY | dsh: HEALTHY | gemini: HEALTHY
+D:\my-app> atree chat
+[dsh/DeepSeek-V4-Pro:high] you> Build a Markdown-to-HTML CLI with unit tests
 
-you> Build a transactional MiniQL engine with planner, window functions, and 40+ tests
-⚡ [Root Failover] codex:high hit 5h usage limit (reset parsed: 19:57)
-   -> auto-swapped to dsh_pro:high in the same terminal (2 merged branches + worktree preserved)
-✓ [Wave 2] n-planner merged via 4-gate buffer (101/101 tests passed)
-✓ [Wake-Up] codex recovered -> rejoined pool as HEALTHY automatically
+... running codex/GPT-6.3-Astra:high
+[Root Failover] codex:high -> dsh_pro:high (QUOTA_COOLDOWN)     <- usage limit hit, swapped in place
+... running dsh/DeepSeek-V4-Pro:high
+Done. 3 modules merged, 24/24 tests passing. Review with /report, apply with /finalize.
 ```
 
 ---
 
-## Quickstart — v0.13 Single-Terminal Meta-Harness
+## Sound familiar?
 
-Run it inside **any** project folder — a brand-new empty directory needs **no manual `git init` and no `atree setup`**:
+- 😤 You're halfway through a task and get **"You've hit your usage limit. Try again at 4:19 PM."**
+- 💸 You pay for **two or three AI subscriptions**, but use one at a time while the others sit idle.
+- 🔥 Your **best (and scarcest) model** is burning quota on boilerplate and unit tests.
+- 💥 You tried running several AI agents at once and **they overwrote each other's files**.
+- 🪟 The multi-agent tools you found need `tmux` or WSL and **don't run natively on Windows**.
+
+If you nodded at any of these, AgentTree is built for you.
+
+## What AgentTree does
+
+| Your problem | What AgentTree does |
+| --- | --- |
+| Quota runs out mid-task | Detects the limit, **reads the real reset time**, hands the half-done work to the closest available AI, and keeps going — in the same terminal. |
+| Paying for several AIs, using one | **Auto-detects every AI CLI** on your machine and puts them all in one pool. |
+| Flagship model wasted on easy work | A lead AI splits the job: **strong models get the hard parts, fast/cheap models do tests and boilerplate**, in parallel. |
+| Agents trampling each other | Every AI works in **its own isolated copy of your repo** (Git worktree). Changes merge only after checks and tests pass. |
+| Fear of an AI wrecking `main` | Nothing touches your main branch until **you approve it** (`/finalize`). |
+| Waiting for quota to reset | Models that recover **rejoin the pool automatically**. No manual toggles. |
+
+---
+
+## Get started in 1 minute
 
 ```bash
 pip install git+https://github.com/ASPRING-sys/agentTree.git
-atree run --commander gemini "Build a Markdown-to-HTML CLI with unit tests"
-# Or interactive single-terminal Commander REPL (auto-picks strongest healthy CLI):
-atree chat
-# Inspect global live compute pool (0 tokens) / one-shot setup + MCP:
-atree pool
-atree setup --install-mcp
-atree demo    # Zero-API-key 10s interactive GUI tour
+
+cd my-project          # any folder — even an empty one (Git is set up for you)
+atree chat             # start chatting; the strongest available AI leads
 ```
 
-Running `atree chat` or `atree run` in any folder automatically:
+Other ways in:
 
-- initializes Git if the folder is not yet a repository;
-- discovers every local CLI and desktop app — `DSH NEXT`, `Antigravity`, `Cursor`, `Codex`, `Claude`, `Gemini`, `Qwen`, `Kimi`, plus any `custom_providers` declared in `~/.agenttree/config.yaml`;
-- generates **self-contained DSH profiles** on the fly (no external skills required);
-- keeps **both the Root Commander and all Workers inside one terminal**, including **live same-terminal Root Failover** if the Commander hits a quota wall.
+```bash
+atree run "Add a /health endpoint with tests"       # one-shot: run a task and get a report
+atree run --commander neon "..."                    # pick who leads (Gemini 4 Neon here)
+atree pool                                          # see which AIs are ready (costs 0 tokens)
+atree demo                                          # zero-API-key 10s interactive tour in your browser
+```
 
-`atree pool` is a zero-token passive view of the global live compute pool. `atree demo` needs **no API keys** — it boots a deterministic zero-token sandbox tree and opens an interactive 3-level tree & handoff tour in your browser. `atree setup --install-mcp` discovers local CLIs, writes `~/.agenttree/config.yaml`, and registers the MCP server in one shot.
+Inside `atree chat`:
 
-### Connecting Local AI Accounts (CLI Onboarding Guide)
+| Type | What happens |
+| --- | --- |
+| `/pool` | Numbered list of every AI you can use, with live status |
+| `/swap 3` | Switch the lead to row #3 of `/pool` (add `fast` / `balanced` / `deep` / `extreme` to set thinking depth) |
+| `/tree` · `/report` | See progress, files changed, and tokens spent per model |
+| `/finalize` | Apply the verified result to your main branch |
 
-| Provider / Models | Setup (2 steps or less) | Notes |
+## Connect the AIs you already have
+
+AgentTree uses the command-line tools you're already logged into — **no API keys needed for subscription accounts**. Install any of these once; AgentTree finds them automatically.
+
+| AI | One-time setup | Notes |
 | --- | --- | --- |
-| **DeepSeek DSH NEXT** (`V4-Pro` / `V4.1-Flash`) | Install the desktop app and sign in. | **Zero extra CLI setup** — AgentTree auto-discovers it and creates self-contained effort profiles. |
-| **Google Antigravity CLI (`agy`)** — `Gemini 4 Neon/Carbon/Helium/Hydrogen` & `Claude Opus/Sonnet 5.5` | **Windows PowerShell:** run `irm https://antigravity.google/cli/install.ps1 \| iex`, open a **new** terminal, then run `agy login`.<br>**macOS / Linux:** install `agy` CLI from `https://antigravity.google`, then run `agy login`. | ⚠️ Google migrated personal Google accounts off the legacy `gemini` CLI onto `agy` CLI — use `agy` for personal Gemini accounts. |
-| **OpenAI Codex CLI** (`GPT-6.3-Astra` / `GPT-6.2-Sol`) | `npm install -g @openai/codex` → `codex login` | Sign in with your OpenAI account. |
-| **Claude Code / Qwen / Kimi / Legacy Gemini CLI** | Claude Code: install and run `claude` to log in · Qwen: `npm install -g @qwen-code/qwen-code` then `qwen` · Kimi: install `kimi` CLI then log in · Legacy Gemini: `npm install -g @google/gemini-cli` | Legacy `@google/gemini-cli` now requires a **Gemini API Key or Vertex AI** for personal users — prefer `agy` above. |
+| **DeepSeek** (DSH NEXT: V4-Pro / V4.1-Flash) | Install the DSH NEXT desktop app and sign in. | Nothing else to do — auto-detected. |
+| **Google Antigravity** (`agy`: Gemini 4 Neon / Carbon / Helium / Hydrogen, Claude Opus / Sonnet 5.5) | **Windows:** `irm https://antigravity.google/cli/install.ps1 \| iex` → open a **new** terminal → `agy login`<br>**macOS / Linux:** install `agy` from [antigravity.google](https://antigravity.google) → `agy login` | ⚠️ Personal Google accounts can no longer sign in to the old `gemini` CLI — use `agy`. |
+| **OpenAI Codex** (GPT-6.3 Astra / GPT-6.2 Sol) | `npm install -g @openai/codex` → `codex login` | Uses your ChatGPT plan. |
+| **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `custom_providers` in `~/.agenttree/config.yaml`. |
 
-### Mode 2 — <a id="native-mcp-server-integration"></a>Native MCP Server & IDE Chat-First Integration
-
-Prefer staying inside Antigravity / Claude Code / Codex / Cursor? AgentTree ships a native **JSON-RPC 2.0 MCP server** exposing the same orchestration primitives to any MCP client:
-
-```json
-{
-  "mcpServers": {
-    "agenttree": {
-      "command": "atree",
-      "args": ["mcp", "--repo", "."]
-    }
-  }
-}
-```
-
-- **Claude Code** — `claude mcp add agenttree -- atree mcp --repo .`
-- **Codex** — add the `mcpServers` block above to `~/.codex/config.toml`
-- **Cursor** — add the same block to your project's `.cursor/mcp.json`
-- **Antigravity / other MCP hosts** — register the `{"command": "atree", "args": ["mcp", "--repo", "."]}` server entry
-
-The MCP server lets a single entry agent (`Chat / MCP`) reach the whole control plane — spawn, merge, handoff, report — without ever leaving its host IDE.
+Run `atree pool` afterwards to confirm everything was picked up.
 
 ---
 
-## Architecture
+## How it works (in plain words)
+
+1. **You describe the task once**, in one terminal.
+2. **A lead AI splits it into pieces** and hands each piece to a suitable AI from your pool.
+3. **Each AI works in its own sandbox copy** of your repo, so nobody overwrites anybody.
+4. **Every piece must pass 4 checks** before it's combined: it only touched files it was allowed to, a savepoint was taken, it merges cleanly, and your tests pass.
+5. **You review and approve.** Only then does anything land on your main branch.
+
+If any AI runs out of quota at any point — **including the lead** — AgentTree swaps in the closest available model, keeps the unfinished work, and carries on. When the original model's quota resets, it comes back automatically.
+
+---
+
+## Does it actually help? (honest numbers)
+
+**Same task, same lead model, with vs. without AgentTree** (3 modules, 18 hidden acceptance tests, one run):
+
+| | Single AI | AgentTree | |
+| --- | ---: | ---: | ---: |
+| Tests passed | 18/18 | 18/18 | same quality |
+| Time | 94.0 s | 72.4 s | **23% faster** |
+| Flagship-model quota used | 185,037 tok | 52,870 tok | **71% less** |
+| Total tokens | 185,037 | 170,362 | 8% less |
+| Uncached start-up input | 5,136 | 14,699 | ⚠️ higher (orchestration overhead) |
+
+**Live "run out of quota mid-task" test:** we started a large job (an in-memory SQL engine) on Codex with only ~10% of a ChatGPT Plus 5-hour quota left. Codex wrote 1,905 lines and 54 tests, then hit its real usage limit. AgentTree switched to DeepSeek on the spot, kept 1,327 lines of half-finished work, and finished: **13 files, 4,089 lines, 101/101 tests passing**. The test also exposed 3 real bugs in AgentTree itself, which we fixed.
+
+> These are single runs, not benchmarks. Your mileage will vary — `atree report` shows exactly what each run cost per model.
+
+---
+
+## FAQ
+
+**Claude Code / Codex already have subagents. Why do I need this?**
+Their subagents are all the same vendor and share the same quota — when it's gone, everything stops. AgentTree mixes vendors, so the team keeps working, and adds isolation plus merge checks on top. For a small one-file change, a single agent is perfectly fine.
+
+**Will it mess up my repository?**
+No AI writes to your main branch. Each works in a separate Git worktree, and the combined result only lands after you run `/finalize` (or `atree finalize`).
+
+**Does coordinating several AIs cost extra tokens?**
+A little start-up overhead, yes. In exchange, expensive models do much less of the work. Check `atree report` on your own tasks.
+
+**Do I need API keys?**
+No. AgentTree drives the CLIs you're already signed into with your subscriptions. `atree demo` needs nothing at all.
+
+**Where does my code go?**
+AgentTree runs entirely on your machine and only calls the AI tools you already use. The optional dashboard (`atree serve`) listens on localhost only.
+
+**I prefer staying in my IDE chat.** <a id="native-mcp-server-integration"></a>
+AgentTree also ships an MCP server, so Antigravity, Claude Code, Codex or Cursor can drive it:
+
+```json
+{ "mcpServers": { "agenttree": { "command": "atree", "args": ["mcp", "--repo", "."] } } }
+```
+
+`atree setup --install-mcp` registers it for Antigravity automatically. For Claude Code: `claude mcp add agenttree -- atree mcp --repo .`
+
+---
+
+## How it compares
+
+| | **AgentTree** | AWS CLI Agent Orchestrator | Claude Squad / Vibe Kanban | Single-vendor subagents |
+| --- | --- | --- | --- | --- |
+| Mixes AIs from different vendors | ✅ | ✅ (static roles) | Manual | ❌ |
+| Keeps going when one runs out of quota | ✅ automatic, keeps unfinished work | ❌ | ❌ | ❌ |
+| Recovered models rejoin automatically | ✅ | ❌ | ❌ | ❌ |
+| Isolated copies + tests before merge | ✅ 4 checks + your approval | Partial | ✅ worktrees | ❌ |
+| Native Windows | ✅ no tmux/WSL | ❌ needs tmux | ✅ | ✅ |
+| Per-model token report | ✅ measured | ❌ | ❌ | Vendor dashboard |
+
+---
+
+## For the curious (technical details)
+
+<details>
+<summary><b>Architecture</b></summary>
 
 ```mermaid
 flowchart TB
-    ME["Mode 1: Single-Terminal Meta-Harness<br/>(atree chat / atree run)"] --> POOL
-    IDE["Mode 2: IDE / MCP Entry<br/>(atree mcp)"] --> POOL
-    POOL["Global Live Compute Pool<br/>(~/.agenttree/pool_state.json)<br/>Circuit-Breaker: HEALTHY -> COOLDOWN -> HALF_OPEN<br/>(Wake-Up Probe)"] --> WT["Isolated Git Worktrees<br/>(Hydrated .env / .venv / node_modules)"]
-    WT --> MB["4-Gate Recursive Merge Buffer<br/>(Scope Guard -> Savepoint -> 3-Way Merge -> verify_cmd)"]
-    MB --> FIN["Human-Confirmed atree finalize -> main"]
-    POOL -.-> GUI["Optional live visualizer<br/>(atree serve / atree demo)"]
+    ME["Terminal: atree chat / atree run"] --> POOL
+    IDE["IDE chat via MCP: atree mcp"] --> POOL
+    POOL["Global AI pool (~/.agenttree/pool_state.json)<br/>HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["Isolated Git worktrees<br/>(one per AI task)"]
+    WT --> MB["4-gate merge buffer<br/>scope guard -> savepoint -> 3-way merge -> verify_cmd"]
+    MB --> FIN["You approve: atree finalize -> main"]
+    POOL -.-> GUI["Optional dashboard (atree serve / demo)"]
 ```
 
-1. **Two entries, one control plane** — either drive everything from one terminal (`atree chat` / `atree run`) or plug your existing IDE chat in through MCP. Both feed the same global pool and run ledger.
-2. **Global Live Compute Pool** — `~/.agenttree/pool_state.json` tracks provider health across projects and runs. Worktrees stay isolated; only the pool is shared.
-3. **Git worktrees** — workers have separate checkouts. Environment files may be copied and dependency directories may be shared. Only use trusted repositories and verification commands.
-4. **4-Gate Recursive Merge Buffer** — child changes flow upward through Scope Guard → Savepoint → 3-Way Merge → `verify_cmd` before they ever touch the parent.
-5. **Human-Confirmed finalize** — the verified root buffer lands on `main` only after *you* say yes (`atree finalize --cleanup`).
-6. **Optional live visualizer** — `atree serve` (and zero-key `atree demo`) opens a local browser dashboard to inspect tree progress, handoff history, and per-model token spend alongside your terminal. Keep it on localhost.
+- Runs, nodes, events and savepoints are stored in SQLite (WAL). Worktrees are isolated; only the AI pool is shared across projects.
+- Child changes flow upward through the merge buffer recursively (up to 3 levels).
+- Process trees are killed cleanly via Windows Job Objects or POSIX process groups.
 
-### Circuit-Breaker Wake-Up Probe
+</details>
 
-Instead of banning a model for a blind five hours when it hits a quota wall, AgentTree models each provider as a circuit breaker: `HEALTHY -> COOLDOWN -> HALF_OPEN`.
+<details>
+<summary><b>Quota recovery (circuit breaker)</b></summary>
 
-- **Real reset times** — parses provider messages such as `try again in X min`, `Retry-After` headers, and `resets at HH:MM` to schedule the exact cooldown end.
-- **Zero-token passive check** — startup and `atree pool` inspect stored health state without spending a single token.
-- **Probe before downgrade** — when a replacement model hits quota, AgentTree probes previously cooled, stronger models (`HALF_OPEN`) **before** falling back to a weaker tier, so recovered flagship models seamlessly rejoin the pool.
+- **Real reset times:** parses messages like `try again in 23 minutes`, `resets at 4:19 PM`, `Retry-After: 1800`, `将于 16:19 重置`. If no time is given, a short soft cooldown (15 min, exponential back-off) is used — never a blind 5-hour ban.
+- **Zero-token checks:** startup and `atree pool` only read stored state.
+- **Probe before downgrade:** if the replacement also runs out, AgentTree first sends a tiny probe to previously cooled, stronger models; if they've recovered, they take over again instead of falling back to a weaker model.
 
-### Unified `Harness / Model` Catalog & 4-Tier Thinking Semantics
+</details>
 
-AgentTree v0.12 separates **what you think in** (4 canonical thinking tiers) from **what each CLI natively accepts** — so you never have to memorize per-CLI effort flags again.
+<details>
+<summary><b>One naming scheme for every model & thinking level</b></summary>
 
-| Canonical Tier | DSH NEXT (3-level `low/high/max`) | Codex CLI (4-level `low/medium/high/xhigh`) | Claude Code (4-level `low/medium/high/max`) | Fixed-Effort CLIs (Gemini / Qwen / Kimi) |
-| --- | --- | --- | --- | --- |
-| `fast` | `low` | `low` | `low` | fixed (no effort flag) |
-| `balanced` | `low` | `medium` | `medium` | fixed (no effort flag) |
-| `deep` | `high` | `high` | `high` | fixed (no effort flag) |
-| `extreme` | `max` | `xhigh` | `max` | fixed (no effort flag) |
+Each vendor names models and thinking levels differently. AgentTree shows every model as `harness / model` and uses four universal thinking levels, translated to whatever each CLI actually supports:
 
-`atree pool` renders the unified catalog with numbered 1-based rows — zero tokens spent:
+| You say | DSH NEXT | Codex | Claude Code | Antigravity (`agy`) | Fixed-effort CLIs |
+| --- | --- | --- | --- | --- | --- |
+| `fast` | `low` | `low` | `low` | `low` | — |
+| `balanced` | `low` | `medium` | `medium` | `medium` | — |
+| `deep` | `high` | `high` | `high` | `high` | — |
+| `extreme` | `max` | `xhigh` | `max` | `xhigh` (Neon/Helium/Hydrogen) | — |
 
-```text
-$ atree pool
-+---+-------------------------+------+----------------------+---------+
-| # | Harness / Model         | Tier | Native Efforts       | Status  |
-+---+-------------------------+------+----------------------+---------+
-| 1 | dsh / DeepSeek-V4-Pro   | 1    | low / high / max     | HEALTHY |
-| 2 | dsh / DeepSeek-V4.1-Flash | 2  | low / high / max     | HEALTHY |
-| 3 | codex / GPT-6.3-Astra   | 1    | low / medium / high / xhigh | HEALTHY |
-| 4 | claude / Claude-Opus    | 1    | low / medium / high / max   | HEALTHY |
-| 5 | gemini / Gemini-CLI     | 1    | fixed (no effort flag)     | HEALTHY |
-```
+Automatic failover never picks `extreme` on its own. Unsupported levels are rejected with the valid options listed. Old short names (`dsh`, `dsh_pro`, `codex`, `neon`, `opus-5.5`, …) still work.
 
-Pick any row by number, or pass a canonical tier — zero memorization:
+</details>
 
-```text
-/swap 2                                    # switch to row #2 of /pool
-/swap 1 deep                               # switch to row #1, thinking tier "deep"
-atree run --commander dsh/deepseek-v4.1-flash --effort fast "..."
-```
+<details>
+<summary><b>CLI compatibility (honest status)</b></summary>
 
-Legacy aliases such as `dsh`, `dsh_pro`, and `codex` remain **100% supported** alongside profile ids like `dsh/deepseek-v4.1-flash` and canonical tiers like `fast` / `balanced` / `deep` / `extreme`.
+| CLI | Headless invocation | Token & cache accounting | Status |
+| --- | --- | --- | --- |
+| DeepSeek DSH NEXT (V4.1-Flash / V4-Pro) | `--profile headless --patch <self-contained profile> --approval-policy never --json -` | ✅ measured | **Live-verified** |
+| OpenAI Codex CLI | `codex exec [-m <model>] -c model_reasoning_effort=<e> --ephemeral --json -s <sandbox> -` | ✅ measured | **Live-verified** |
+| Google Antigravity CLI (`agy`) | `agy -p --output-format json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | parsed / estimate fallback | Flag-aligned & unit-tested |
+| Claude Code CLI | `claude -p --output-format json --permission-mode <acceptEdits\|plan>` | ✅ parsed | Flag-aligned & unit-tested |
+| Gemini CLI (API key / Vertex) | `gemini -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |
+| Qwen Code | `qwen -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |
+| Kimi Code CLI | `kimi --print --output-format stream-json [--auto]` | JSONL / estimate fallback | Flag-aligned & unit-tested |
 
----
+**Live-verified** = exercised end-to-end against the real binary with measured tokens. **Flag-aligned & unit-tested** = matches the vendor's documented headless flags and is covered by tests, but not yet run end-to-end. Estimated numbers are always labeled as estimates in reports.
 
-## Historical A/B result
+</details>
 
-The LogPulse workload, hidden tests and raw traces are absent from this checkout. The figures below describe one experiment. To compare new runs, collect the chat host’s Root usage separately and check the report’s measurement coverage.
+<details>
+<summary><b>Reliability details</b></summary>
 
-Both arms used the same `DeepSeek-V4-Pro:low` Root model on three LogPulse modules with 18 hidden acceptance tests.
+- `--keep-wip` commits unfinished edits as a savepoint during handoff; `--clean-rollback` discards them; `--timeout` bounds the wait.
+- `atree resume` recovers crashed runs: skips live workers, preserves interrupted files, rolls back unfinished merge trials, cleans stale locks; `--root-agent` swaps the lead.
+- Transient network errors retry on the same model with jitter; quota/deprecated-model errors trigger failover.
+- Windows: Job Object process-tree termination, short worktree paths for `MAX_PATH`, safe junction cleanup, UTF-8 everywhere, `GIT_TERMINAL_PROMPT=0` so no agent hangs on a Git prompt.
 
-| Metric | Solo Agent | AgentTree | Delta |
-| --- | ---: | ---: | ---: |
-| Hidden Acceptance Tests | 18/18 | 18/18 | ✅ Pass |
-| Wall-Clock Time | 93.97s | 72.42s | **-22.9%** |
-| Total Measured Tokens | 185,037 | 170,362 | **-7.9%** |
-| High-Tier `V4-Pro` Quota | 185,037 | 52,870 | **-71.4%** |
-| Weighted Quota Cost | 277.56 | 114.55 | **-58.7%** |
-| Uncached Cold-Start Input | 5,136 | 14,699 | ⚠️ +9,563 |
+</details>
 
-In this experiment, the three parallel leaves finished in 13.86 seconds. High-tier usage fell by 71.4%, while uncached input rose from 5,136 to 14,699 tokens. The results apply to this workload. Measure the orchestration overhead on your own tasks before drawing conclusions about savings.
-
----
-
-## Honest Live Quota-Wall Chaos Test (`MiniQL`)
-
-A separate live test ran with roughly **10% of a ChatGPT Plus / Codex 5-hour quota** remaining, inside an isolated sandbox building `MiniQL` (an in-memory transactional SQL engine):
-
-- `codex:xhigh` completed Wave 1 — **1,905 lines, 54 tests, `797,332` measured tokens, 94.9% cache hit** — then breached its real 5-hour quota wall on Wave 2.
-- AgentTree caught the quota wall, cooled `codex`, and failed over in place to the local DeepSeek pool.
-- The `--keep-wip` Savepoint (`fca7e6da`) preserved **1,327 lines of WIP**.
-- The run landed **13 files / 4,089 lines / 101/101 passing tests** cleanly through the 4-gate Merge Buffer.
-
-To be fully honest: this live test also uncovered and immediately fixed **3 real resilience edge cases** — Codex flag deprecation warning precedence, avoiding `MAX` effort on auto-swap, and adding `handoff --timeout`.
-
----
-
-## Why AgentTree? (Comparison)
-
-| Capability | **AgentTree** | AWS CLI Agent Orchestrator (CAO) | Claude Squad / Vibe Kanban | Single-Vendor Native Swarms |
-| --- | --- | --- | --- | --- |
-| **OS Support** | **Windows Native (zero `tmux`, Job Objects) + macOS + Linux** | Unix only (`tmux 3.3+`, WSL on Windows) | Cross-platform (agent-hosted) | Cross-platform |
-| **Routing Philosophy** | **Global Live Compute Pool + Circuit-Breaker Wake-Up Probe + Auto Handoff** | Static role-based Markdown profiles | Human-driven kanban assignment | Single vendor, fixed model |
-| **Dirty-State Handoff & Crash Recovery** | **Good/Bad dirty rollback + `--keep-wip` Savepoint + `atree resume` + stale-lock cleanup + `.env`/`.venv`/`node_modules` hydration** | Manual session recovery | In-session only | In-session only |
-| **MCP + CLI Support** | **Single-terminal Meta-Harness + Native MCP server + 6 headless CLI adapters + custom providers** | MCP orchestration primitives | CLI/chat only | Vendor SDK/CLI only |
-| **Token Ledger** | **Measured per-model/per-node token & cache-hit ledger** | None / estimates | None | Vendor dashboard only |
-
----
-
-## Core Capabilities
-
-- **Single-Terminal Meta-Harness** — `atree chat` / `atree run` drives Root Commander and all Workers in one terminal, with zero-config auto `git init`, CLI/app discovery, self-contained DSH profiles, and live Root Failover.
-- **3-Level Recursive Merge Buffer with 4 Deterministic Gates** — scope validation, savepoint, 3-way merge, and `verify_cmd` execution are enforced by the runtime, not by prompt hope.
-- **Quota fallback** — when a provider reports exhausted quota, the runtime cools it, can hand off in place, and preserves the checkout via `--keep-wip`.
-- **Process control** — `PAUSE` suspends scheduling. For `CANCEL` and `KILL`, the owning runtime terminates the Windows Job Object or POSIX process group.
-- **Usage accounting** — provider usage is preferred. Missing values are estimated. Check `root_usage_recorded` in the JSON report before interpreting totals.
-- **Merge readiness** — writable nodes enter `READY_TO_MERGE` on successful exit. Finish or explicitly cancel all failed children before finalizing. Restart older runtimes before adopting this lifecycle.
-- **Six Supported CLIs + custom providers** — DeepSeek DSH NEXT (V4.1-Flash & V4-Pro), OpenAI Codex CLI, Claude Code CLI, Gemini CLI, Qwen Code, and Kimi Code CLI, plus any `custom_providers` YAML in `~/.agenttree/config.yaml`.
-
----
-
-## CLI Compatibility Matrix (100% Honest Status)
-
-| CLI | Headless Flags (exact) | Token Parsing | Cache Parsing | Status |
-| --- | --- | --- | --- | --- |
-| **DeepSeek DSH NEXT** (V4.1-Flash) | `--profile headless --patch <self-contained profile.yml> --permission-mode <read-only\|workspace-write> --approval-policy never --json -` | ✅ Measured (`--json` NDJSON `step_end`) | ✅ `cacheRead`/`cacheWrite` | **Live-Verified** |
-| **DeepSeek DSH NEXT** (V4-Pro) | `--profile headless --patch <self-contained overlay> --permission-mode <…> --approval-policy never --json -` | ✅ Measured | ✅ `cacheRead`/`cacheWrite` | **Live-Verified** |
-| **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral --json [--no-subagents] -s <sandbox> -` | ✅ Measured (`--json` `turn.completed`) | ✅ `cached_input_tokens` | **Live-Verified** |
-| **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ Measured (`usage`) | ✅ `cache_read_input_tokens` | Flag-Aligned & Unit-Tested |
-| **Google Antigravity CLI (`agy`)** | `agy -p --output-format json --disable-slash-commands --model <id>-<effort> --effort <level> --mode <plan\|accept-edits> [--dangerously-skip-permissions]` | ✅ Parsed / estimate fallback (no live headless run yet) | ⚠️ Pending real headless run | **Flag-Aligned & Unit-Tested** |
-| **Gemini CLI** | `gemini -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
-| **Qwen Code** | `qwen -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
-| **Kimi Code CLI** | `kimi --print --output-format stream-json [--auto]` | ✅ JSONL / estimate fallback | ⚠️ provider-dependent | Flag-Aligned & Unit-Tested |
-
-> **Status legend.** **Live-Verified** = exercised against a real binary with measured token + cache accounting in a full run. **Flag-Aligned & Unit-Tested** = adapter flags match the vendor's documented headless interface and are covered by unit tests, but not yet exercised end-to-end against a live binary. When a provider does not expose cache or usage, AgentTree falls back to a deterministic local estimate — and *marks it as estimated* in the ledger so you never confuse a guess with a measurement. DSH profiles generated by `atree` are self-contained, so no external skill install is required; extra CLIs can be declared via `custom_providers` in `~/.agenttree/config.yaml`.
-
----
-
-## Battle-Hardening & Reliability Highlights
-
-- **Handoff** — wait for the worker to exit. `--keep-wip` commits pending edits to the worker branch (a quota-wall Savepoint); `--clean-rollback` discards changes since the base commit; use `--timeout` to bound the wait.
-- **`atree resume`** skips live workers and ready commits, preserves interrupted worker files and rolls back unfinished merge trials using the parent savepoint. Use `--root-agent` for Root failover.
-- **Provider errors** — recognized quota and unavailable-model errors trigger fallback; real reset times drive the circuit breaker. Temporary network errors can retry on the same model with jitter within the retry budget. Process timeouts require review.
-- **Windows Ergonomics** — Job Object process-tree termination, `ATREE_WORKTREES_ROOT` short-path `MAX_PATH` protection, safe `mklink /J` junction cleanup, UTF-8 everywhere, and `GIT_TERMINAL_PROMPT=0` so no child agent ever hangs on an interactive Git prompt.
-
----
-
-## Streamlined CLI Reference
-
-**Core Commands (4)**
+<details>
+<summary><b>Full command reference</b></summary>
 
 | Command | Purpose |
 | --- | --- |
-| `atree chat [--repo .]` | Interactive single-terminal Commander REPL; auto-picks the strongest healthy CLI and auto-initializes Git |
-| `atree run [--commander <m>] "<goal>"` | One-shot single-terminal Meta-Harness run in any folder (Root + Workers + live Root Failover) |
-| `atree pool [--json]` | Zero-token view of the global live compute pool (`~/.agenttree/pool_state.json`) |
-| `atree setup [--install-mcp] [--json]` | Detect local CLIs, write `~/.agenttree/config.yaml`, optionally register MCP |
+| `atree chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
+| `atree run "<task>"` | One-shot task with a final report |
+| `atree pool [--probe] [--reset] [--json]` | Show / probe / reset the AI pool |
+| `atree setup [--install-mcp]` | Detect CLIs, write `~/.agenttree/config.yaml`, optionally register MCP |
+| `atree demo` · `atree serve` | Zero-key demo · local dashboard |
+| `atree mcp --repo .` | MCP server for IDE chats |
+| `atree init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | Low-level orchestration primitives |
+| `atree report` · `tree` · `metrics` | Progress, token ledger, efficiency trend |
+| `atree prune` · `escalate` · `config` · `doctor` · `session` | Control, escalation, configuration, diagnostics |
 
-**GUI & IDE**
+Run `atree --help` for every flag.
 
-| Command | Purpose |
-| --- | --- |
-| `atree demo` | Zero-key 10s interactive 3-level tree & handoff tour in a sandbox repo |
-| `atree serve [--port 18731]` | Start the local FastAPI/WebSocket control dashboard |
-| `atree mcp --repo .` | Start the native JSON-RPC 2.0 MCP server for Claude Code / Codex / Cursor / Antigravity |
-
-**Orchestration Primitives**
-
-| Command | Purpose |
-| --- | --- |
-| `atree init-run --goal "…" [--root-agent <m>]` | Initialize a new run + Root Merge Buffer (auto-`git init` on empty dirs) |
-| `atree spawn --node-id <id> --role manager\|leaf --model <m> …` | Spawn a child node in an isolated Git worktree |
-| `atree merge --child <id>` | Merge a verified child worktree into its parent Merge Buffer |
-| `atree handoff --node <id> --to-model <m> [--resume\|--clean-rollback\|--keep-wip] [--timeout <s>]` | In-place handoff of a node (worktree + buffer + context) to another model |
-| `atree resume [--run-id <id>] [--root-agent <m>] [--no-clean-locks]` | Recover a crashed/exhausted run and clean stale locks |
-| `atree finalize [--cleanup]` | Human-confirmed merge of the verified root buffer into `main`, then clean up |
-| `atree report [--json]` | Render Markdown summary: tree, tokens, diff stat, finalize status |
-| `atree tree [--json]` | Display the compact structured tree status |
-| `atree prune --node <id> --action PAUSE\|CANCEL\|REPLAN\|KILL` | Control a subtree |
-| `atree escalate --node <id> --severity L0..L4 …` | Emit a structured L0–L4 escalation event |
-| `atree metrics [--trend]` | Zero-quota efficiency metrics or cross-version trend |
-| `atree config [--enable-codex\|--disable-claude\|…]` | View/update global routing, effort, quota switches, and `custom_providers` |
-| `atree doctor [--repo .]` | Check Python/Git/Node, detected CLIs, skills, and routing config |
-| `atree session [--repo .]` | Inspect the active workspace handshake session |
+</details>
 
 ---
 
-## Acknowledgments & Inspiration
+## Acknowledgments
 
-AgentTree builds on ideas and code that came before it. We're grateful to:
-
-- **[`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator)** (Apache-2.0) — the inspiration for our MCP orchestration primitives and multi-CLI hub architecture.
-- **[`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad)** — the Git Worktree multi-agent isolation pattern at the heart of our transaction engine.
-- **[`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban)** — the human-in-the-loop kanban ergonomics that shaped our finalize gate.
-- **[`MoonshotAI/kimi-code`](https://github.com/MoonshotAI/kimi-code)** and **[`qwenLM/qwen-code`](https://github.com/qwenLM/qwen-code)** — the open CLIs we aligned our Kimi and Qwen adapters against.
+AgentTree builds on ideas from [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator) (MCP orchestration, multi-CLI hub), [`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad) (worktree isolation), [`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban) (human-in-the-loop review), and the open [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) CLIs. Thank you.
 
 ## License
 
 **MIT** © 2026 AgentTree Contributors. See [LICENSE](LICENSE).
+
+⭐ If AgentTree saved you from a usage-limit wall, a star helps others find it.
