@@ -252,11 +252,17 @@ def test_catalog_billing_tags_distinguish_subscription_and_payg() -> None:
 def test_smart_hybrid_routing_and_subscription_preferred_peer_swap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from baton import discovery
     from baton.config import detect_local_adapters
     from baton.models import EffortLevel, NodeRole, WriteMode
     from baton.resilience import select_handoff_candidate
 
     monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+    monkeypatch.setattr(
+        discovery,
+        "discover_local_ecosystem",
+        lambda **kwargs: {"cli_providers": [], "desktop_harnesses": []},
+    )
     fake_agy = tmp_path / "agy.exe"
     fake_codex = tmp_path / "codex.cmd"
     fake_dsh = tmp_path / "DSH NEXT.exe"
@@ -303,4 +309,248 @@ def test_smart_hybrid_routing_and_subscription_preferred_peer_swap(
     assert swap.strategy == "PEER_SWAP"
     assert swap.to_model == ModelKind.ANTIGRAVITY
     assert swap.to_effort == EffortLevel.HIGH
+
+
+def _setup_mocked_cli_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    installed: set[str],
+) -> tuple[dict[str, Path], Path]:
+    from baton import discovery
+
+    pool_path = tmp_path / "pool_state.json"
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(pool_path))
+
+    bins = {
+        "agy": tmp_path / "agy.exe",
+        "codex": tmp_path / "codex.cmd",
+        "claude": tmp_path / "claude",
+        "dsh": tmp_path / "DSH NEXT.exe",
+        "qwen": tmp_path / "qwen",
+        "kimi": tmp_path / "kimi",
+        "gemini": tmp_path / "gemini",
+    }
+    cli_providers: list[dict[str, object]] = []
+    for name, path in bins.items():
+        if name in installed:
+            path.write_text("bin", encoding="utf-8")
+            cli_providers.append(
+                {"name": name, "installed": True, "executable": str(path)}
+            )
+        else:
+            cli_providers.append({"name": name, "installed": False, "executable": None})
+
+    skills_dir = tmp_path / "dsh-skills"
+    skills_dir.mkdir(exist_ok=True)
+    if "dsh_flash" in installed:
+        (skills_dir / "account-low.yml").write_text(
+            "reasoningEffort: low\n", encoding="utf-8"
+        )
+
+    monkeypatch.setattr(
+        discovery,
+        "discover_local_ecosystem",
+        lambda **kwargs: {"cli_providers": cli_providers, "desktop_harnesses": []},
+    )
+
+    kwargs = {
+        "agy_cmd": bins["agy"],
+        "codex_cmd": bins["codex"],
+        "claude_cmd": bins["claude"],
+        "dsh_exe": bins["dsh"],
+        "dsh_skills_dir": skills_dir,
+        "qwen_cmd": bins["qwen"],
+        "kimi_cmd": bins["kimi"],
+        "gemini_cmd": bins["gemini"],
+    }
+    return kwargs, pool_path
+
+
+def test_default_smart_hybrid_and_subscription_first_prefer_ready_subscriptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baton.config import detect_local_adapters
+    from baton.pool import GlobalComputePool
+
+    kwargs, pool_path = _setup_mocked_cli_env(
+        tmp_path,
+        monkeypatch,
+        installed={"agy", "codex", "claude", "dsh", "dsh_flash"},
+    )
+
+    # 1. Default GlobalConfig() (smart_hybrid): heavy prefers agy over dsh_pro; bulk stays dsh.
+    cfg_default = GlobalConfig(codex_enabled=True)
+    r_hybrid = detect_local_adapters(cfg_default, **kwargs)["recommended_routing"]
+    assert r_hybrid["routing_strategy"] == "smart_hybrid"
+    assert r_hybrid["heavy"]["model"] == "antigravity"
+    assert r_hybrid["standard"]["model"] == "antigravity"
+    assert r_hybrid["leaf"]["model"] == "dsh"
+    assert r_hybrid["bulk"]["model"] == "dsh"
+    assert r_hybrid["quota_fallback"]["model"] == "codex"
+    assert r_hybrid["quota_fallback"]["model"] != r_hybrid["heavy"]["model"]
+
+    # 2. Default subscription_first: both heavy and leaf prefer ready subscriptions.
+    cfg_sub = GlobalConfig(routing_strategy="subscription_first", codex_enabled=True)
+    r_sub = detect_local_adapters(cfg_sub, **kwargs)["recommended_routing"]
+    assert r_sub["heavy"]["model"] == "antigravity"
+    assert r_sub["leaf"]["model"] == "antigravity"
+    assert r_sub["standard"]["model"] == "antigravity"
+    assert r_sub["bulk"]["model"] == "antigravity"
+    assert r_sub["quota_fallback"]["model"] == "codex"
+    assert r_sub["quota_fallback"]["model"] != r_sub["heavy"]["model"]
+
+    # 3. Skip disabled and cooling subscriptions in order: agy disabled, codex cooling -> claude!
+    pool = GlobalComputePool(pool_path)
+    pool.record_failure(
+        ModelKind.CODEX,
+        "QUOTA_COOLDOWN",
+        stdout="429 rate limit; try again in 30 minutes",
+    )
+    cfg_skip = GlobalConfig(
+        routing_strategy="subscription_first",
+        antigravity_enabled=False,
+        codex_enabled=True,
+    )
+    info_skip = detect_local_adapters(cfg_skip, **kwargs)
+    assert "antigravity" in info_skip["disabled_by_config"]
+    assert "codex" in info_skip["cooling_models"]
+    r_skip = info_skip["recommended_routing"]
+    assert r_skip["heavy"]["model"] == "claude"
+    assert r_skip["leaf"]["model"] == "claude"
+    assert r_skip["quota_fallback"]["model"] == "dsh_pro"
+    assert r_skip["quota_fallback"]["model"] != r_skip["heavy"]["model"]
+
+    # 4. Also verify smart_hybrid falls through agy -> codex -> claude before dsh_pro.
+    cfg_hybrid_skip = GlobalConfig(
+        routing_strategy="smart_hybrid",
+        antigravity_enabled=False,
+        codex_enabled=True,
+    )
+    r_hybrid_skip = detect_local_adapters(cfg_hybrid_skip, **kwargs)[
+        "recommended_routing"
+    ]
+    assert r_hybrid_skip["heavy"]["model"] == "claude"
+    assert r_hybrid_skip["bulk"]["model"] == "dsh"
+    assert r_hybrid_skip["quota_fallback"]["model"] == "dsh_pro"
+
+
+def test_old_default_config_and_explicit_saved_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baton.config import detect_local_adapters
+    from baton.pool import GlobalComputePool
+
+    kwargs, pool_path = _setup_mocked_cli_env(
+        tmp_path,
+        monkeypatch,
+        installed={"agy", "codex", "claude", "dsh", "dsh_flash"},
+    )
+
+    # 1. Old generated config with default dsh/dsh_pro (no *_override flags).
+    old_cfg_path = tmp_path / "old_config.yaml"
+    old_cfg_path.write_text(
+        "\n".join(
+            [
+                "routing_strategy: smart_hybrid",
+                "default_leaf_model: dsh",
+                "heavy_task_model: dsh_pro",
+                "codex_enabled: true",
+                "antigravity_enabled: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    old_loaded = load_global_config(old_cfg_path)
+    assert old_loaded.default_leaf_model_override is False
+    assert old_loaded.heavy_task_model_override is False
+    r_old = detect_local_adapters(old_loaded, **kwargs)["recommended_routing"]
+    assert r_old["heavy"]["model"] == "antigravity"
+    assert r_old["leaf"]["model"] == "dsh"
+    assert r_old["bulk"]["model"] == "dsh"
+    assert r_old["quota_fallback"]["model"] == "codex"
+
+    # 2. Old generated config with non-default explicit override (heavy=codex) is preserved.
+    old_override_path = tmp_path / "old_override.yaml"
+    old_override_path.write_text(
+        "\n".join(
+            [
+                "routing_strategy: smart_hybrid",
+                "default_leaf_model: dsh",
+                "heavy_task_model: codex",
+                "codex_enabled: true",
+                "antigravity_enabled: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    old_override = load_global_config(old_override_path)
+    assert old_override.heavy_task_model_override is True
+    assert old_override.default_leaf_model_override is False
+    r_old_ov = detect_local_adapters(old_override, **kwargs)["recommended_routing"]
+    assert r_old_ov["heavy"]["model"] == "codex"
+    assert r_old_ov["quota_fallback"]["model"] == "antigravity"
+
+    # 3. Explicit override to legacy default names survives save/load roundtrip.
+    explicit_cfg = GlobalConfig(
+        routing_strategy="subscription_first",
+        heavy_task_model="dsh_pro",
+        default_leaf_model="dsh",
+        codex_enabled=True,
+    )
+    saved_path = tmp_path / "explicit.yaml"
+    save_global_config(explicit_cfg, saved_path)
+    reloaded = load_global_config(saved_path)
+    r_exp = detect_local_adapters(reloaded, **kwargs)["recommended_routing"]
+    assert r_exp["heavy"]["model"] == "dsh_pro"
+    assert r_exp["leaf"]["model"] == "dsh"
+    assert r_exp["quota_fallback"]["model"] == "antigravity"
+
+    # 4. If the explicitly overridden model enters cooldown, routing skips it cleanly.
+    GlobalComputePool(pool_path).record_failure(
+        ModelKind.DSH_PRO,
+        "QUOTA_COOLDOWN",
+        stdout="429 rate limit; try again in 30 minutes",
+    )
+    r_cool = detect_local_adapters(reloaded, **kwargs)["recommended_routing"]
+    assert r_cool["heavy"]["model"] == "antigravity"
+    assert r_cool["quota_fallback"]["model"] == "codex"
+
+
+def test_preserve_flagship_keeps_dsh_defaults_and_distinct_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baton.config import detect_local_adapters
+
+    # With dsh + dsh_pro + subscriptions all ready, preserve_flagship keeps dsh_pro/dsh
+    # and never recommends dsh_pro as both heavy and quota_fallback.
+    kwargs, _ = _setup_mocked_cli_env(
+        tmp_path,
+        monkeypatch,
+        installed={"agy", "codex", "claude", "dsh", "dsh_flash"},
+    )
+    cfg = GlobalConfig(routing_strategy="preserve_flagship", codex_enabled=True)
+    r = detect_local_adapters(cfg, **kwargs)["recommended_routing"]
+    assert r["heavy"]["model"] == "dsh_pro"
+    assert r["leaf"]["model"] == "dsh"
+    assert r["standard"]["model"] == "dsh"
+    assert r["bulk"]["model"] == "dsh"
+    assert r["quota_fallback"]["model"] == "dsh"
+    assert r["quota_fallback"]["model"] != r["heavy"]["model"]
+
+    # When dsh flash profiles are absent (only dsh_pro + codex ready), fallback uses codex.
+    sub_tmp = tmp_path / "only_pro_and_codex"
+    sub_tmp.mkdir()
+    kwargs_no_flash, _ = _setup_mocked_cli_env(
+        sub_tmp,
+        monkeypatch,
+        installed={"codex", "dsh"},
+    )
+    r_no_flash = detect_local_adapters(cfg, **kwargs_no_flash)["recommended_routing"]
+    assert r_no_flash["heavy"]["model"] == "dsh_pro"
+    assert r_no_flash["quota_fallback"]["model"] == "codex"
+    assert r_no_flash["quota_fallback"]["model"] != r_no_flash["heavy"]["model"]
+
 

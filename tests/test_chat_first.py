@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from baton import discovery
 from baton.cli import main as cli_main
 from baton.config import (
     GlobalConfig,
@@ -21,6 +22,12 @@ from baton.worktree import GitWorktreeManager
 def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_path = tmp_path / "home_cfg" / "config.yaml"
     monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+    monkeypatch.setattr(
+        discovery,
+        "discover_local_ecosystem",
+        lambda **kwargs: {"cli_providers": [], "desktop_harnesses": []},
+    )
 
     cfg, created_path = ensure_global_config()
     assert created_path == cfg_path.resolve()
@@ -29,7 +36,7 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     assert cfg.default_leaf_model == "dsh"
     assert cfg.heavy_task_model == "dsh_pro"
 
-    # Simulate both Codex and DSH binaries installed locally
+    # Simulate both Codex and DSH binaries installed locally (no other CLIs)
     fake_codex = tmp_path / "codex.cmd"
     fake_codex.write_text("@echo off\n", encoding="utf-8")
     fake_dsh = tmp_path / "DSH NEXT.exe"
@@ -37,10 +44,21 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     fake_skills = tmp_path / "dsh-skill"
     fake_skills.mkdir()
     (fake_skills / "account-low.yml").write_text("reasoningEffort: low\n", encoding="utf-8")
+    missing_others = {
+        "claude_cmd": tmp_path / "missing-claude",
+        "qwen_cmd": tmp_path / "missing-qwen",
+        "kimi_cmd": tmp_path / "missing-kimi",
+        "gemini_cmd": tmp_path / "missing-gemini",
+        "agy_cmd": tmp_path / "missing-agy",
+    }
 
     # With codex_enabled=False, Codex must appear in disabled_by_config and NOT in available_models
     info_off = detect_local_adapters(
-        cfg, codex_cmd=fake_codex, dsh_exe=fake_dsh, dsh_skills_dir=fake_skills
+        cfg,
+        codex_cmd=fake_codex,
+        dsh_exe=fake_dsh,
+        dsh_skills_dir=fake_skills,
+        **missing_others,
     )
     assert "codex" in info_off["disabled_by_config"]
     assert "codex" not in info_off["available_models"]
@@ -48,6 +66,7 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     assert "dsh_pro" in info_off["available_models"]
     assert info_off["recommended_routing"]["leaf"]["model"] == "dsh"
     assert info_off["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+    assert info_off["recommended_routing"]["quota_fallback"]["model"] == "dsh"
 
     # Enable Codex via CLI `baton config --enable-codex`
     rc = cli_main(["config", "--enable-codex", "--heavy-model", "codex"])
@@ -55,12 +74,111 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     reloaded = load_global_config()
     assert reloaded.codex_enabled is True
     assert reloaded.heavy_task_model == "codex"
+    assert reloaded.heavy_task_model_override is True
 
     info_on = detect_local_adapters(
-        reloaded, codex_cmd=fake_codex, dsh_exe=fake_dsh, dsh_skills_dir=fake_skills
+        reloaded,
+        codex_cmd=fake_codex,
+        dsh_exe=fake_dsh,
+        dsh_skills_dir=fake_skills,
+        **missing_others,
     )
     assert "codex" in info_on["available_models"]
     assert info_on["recommended_routing"]["heavy"]["model"] == "codex"
+    assert info_on["recommended_routing"]["quota_fallback"]["model"] == "dsh_pro"
+
+
+def test_cli_config_preserves_saved_default_named_overrides_and_upgrades_old_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg_path = tmp_path / "cfg" / "config.yaml"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+
+    fake_agy = tmp_path / "agy.exe"
+    fake_codex = tmp_path / "codex.cmd"
+    fake_dsh = tmp_path / "DSH NEXT.exe"
+    fake_skills = tmp_path / "dsh-skill"
+    fake_skills.mkdir()
+    for p in (fake_agy, fake_codex, fake_dsh):
+        p.write_text("bin", encoding="utf-8")
+    (fake_skills / "account-low.yml").write_text("reasoningEffort: low\n", encoding="utf-8")
+
+    monkeypatch.setattr(
+        discovery,
+        "discover_local_ecosystem",
+        lambda **kwargs: {
+            "cli_providers": [
+                {"name": "agy", "installed": True, "executable": str(fake_agy)},
+                {"name": "codex", "installed": True, "executable": str(fake_codex)},
+                {"name": "dsh", "installed": True, "executable": str(fake_dsh)},
+            ],
+            "desktop_harnesses": [],
+        },
+    )
+    adapter_kwargs = {
+        "codex_cmd": fake_codex,
+        "dsh_exe": fake_dsh,
+        "dsh_skills_dir": fake_skills,
+        "agy_cmd": fake_agy,
+        "claude_cmd": tmp_path / "missing-claude",
+        "qwen_cmd": tmp_path / "missing-qwen",
+        "kimi_cmd": tmp_path / "missing-kimi",
+        "gemini_cmd": tmp_path / "missing-gemini",
+    }
+
+    # Simulate an old pre-v0.14.1 config generated with default dsh/dsh_pro.
+    cfg_path.write_text(
+        "\n".join(
+            [
+                "routing_strategy: smart_hybrid",
+                "default_leaf_model: dsh",
+                "default_leaf_effort: low",
+                "heavy_task_model: dsh_pro",
+                "heavy_task_effort: high",
+                "codex_enabled: false",
+                "antigravity_enabled: true",
+                "dsh_enabled: true",
+                "dsh_pro_enabled: true",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Switching strategy without explicit model flags must prefer ready subscription.
+    assert cli_main(["config", "--routing-strategy", "subscription_first"]) == 0
+    capsys.readouterr()
+    loaded = load_global_config(cfg_path)
+    info_sub = detect_local_adapters(loaded, **adapter_kwargs)
+    assert info_sub["recommended_routing"]["heavy"]["model"] == "antigravity"
+    assert info_sub["recommended_routing"]["leaf"]["model"] == "antigravity"
+
+    # Explicit CLI overrides matching legacy default names (dsh_pro / dsh) must stick across reloads.
+    assert (
+        cli_main(
+            ["config", "--heavy-model", "dsh_pro", "--default-leaf", "dsh"]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    # A subsequent unrelated CLI toggle must not erase the saved explicit overrides.
+    assert cli_main(["config", "--enable-codex"]) == 0
+    capsys.readouterr()
+
+    reloaded = load_global_config(cfg_path)
+    assert reloaded.heavy_task_model == "dsh_pro"
+    assert reloaded.heavy_task_model_override is True
+    assert reloaded.default_leaf_model == "dsh"
+    assert reloaded.default_leaf_model_override is True
+
+    info_pinned = detect_local_adapters(reloaded, **adapter_kwargs)
+    assert info_pinned["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+    assert info_pinned["recommended_routing"]["leaf"]["model"] == "dsh"
+    assert info_pinned["recommended_routing"]["quota_fallback"]["model"] == "antigravity"
 
 
 def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report(
