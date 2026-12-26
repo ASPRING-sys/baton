@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from agenttree.cli import main as cli_main
+from agenttree import __version__
 from agenttree.config import GlobalConfig, detect_local_adapters
 from agenttree.models import (
     AgentNode,
@@ -204,3 +205,20 @@ def test_detect_local_adapters_recognizes_claude_toggle(tmp_path: Path) -> None:
     )
     assert "claude" in info_off["disabled_by_config"]
     assert "claude" not in info_off["available_models"]
+
+
+def test_bare_atree_prints_quickstart_and_version_is_0_11_0(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert __version__ == "0.11.0"
+    assert cli_main([]) == 0
+    out = capsys.readouterr().out
+    for token in (
+        "atree chat",
+        "atree run --commander <model>",
+        "atree pool",
+        "atree setup",
+        "atree demo",
+        "atree --help",
+    ):
+        assert token in out

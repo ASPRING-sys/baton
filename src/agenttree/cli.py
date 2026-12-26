@@ -1223,13 +1223,40 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return AgentTreeMCPServer(args.repo).serve_stdio()
 
 
+QUICKSTART_CARD = """\
+AgentTree - Chat-First Multi-Agent Worktree Runtime
+
+Quickstart:
+  atree chat                                  Start an interactive Commander session
+  atree run --commander <model> "<task>"      Run one Commander turn
+  atree pool                                  Show the zero-token global compute pool
+  atree setup                                 Configure AgentTree and install the root skill
+  atree demo                                  Launch the zero-token demo GUI
+  atree --help                                Show all commands and options
+"""
+
+HELP_EPILOG = """\
+Core Commands (Start Here):
+  chat, run, pool, setup
+
+GUI & IDE Integration:
+  demo, serve, mcp
+
+Orchestration & Runtime Primitives:
+  init-run, spawn, merge, handoff, resume, finalize, report, tree, prune,
+  escalate, metrics, config, doctor, session
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atree",
         description="AgentTree local runtime CLI (v0.1-kernel).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=HELP_EPILOG,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
     p_doc = sub.add_parser("doctor", help="Check local Python/Git/Node/Codex/DSH/skills and global routing config")
     p_doc.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1468,6 +1495,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not args.command:
+        print(QUICKSTART_CARD)
+        return 0
     if args.command == "doctor":
         return cmd_doctor(args.repo)
     if args.command == "config":
