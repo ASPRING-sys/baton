@@ -530,8 +530,13 @@ def cmd_pool(args: argparse.Namespace) -> int:
         str(m) for m in adapter_info.get("available_models", []) if str(m) != "mock"
     }
     installed_disabled = {str(m) for m in adapter_info.get("disabled_by_config", [])}
+    modality = getattr(args, "modality", "code") or "code"
+    include_media = modality != "code"
     installed_profiles = list_installed_profiles(
-        adapter_info.get("available_models", [])
+        adapter_info.get("available_models", []),
+        include_media=include_media,
+        modality=(None if modality == "all" else modality),
+        media_providers=cfg.media_providers,
     )
     earliest = status.get("earliest_reset_at")
     earliest_iso = None
@@ -569,10 +574,13 @@ def cmd_pool(args: argparse.Namespace) -> int:
     if reset_summary is not None:
         print(f"- Reset: {reset_summary}")
     print(
-        format_pool_table(
-            installed_profiles,
-            status,
-            disabled_providers=installed_disabled,
+        _call_with_supported(
+            format_pool_table,
+            (installed_profiles, status),
+            {
+                "disabled_providers": installed_disabled,
+                "show_modality": include_media,
+            },
         )
     )
     if earliest_iso:
@@ -583,6 +591,150 @@ def cmd_pool(args: argparse.Namespace) -> int:
         status_text = "OK" if probe["ok"] else "FAILED"
         print(f"- Probe {probe['model']}: {status_text} ({probe['detail']})")
     return 0
+
+
+def _media_provider_configs(cfg) -> list[dict[str, object]]:
+    """Build media provider configs from configured providers plus agy and mock."""
+
+    providers: list[dict[str, object]] = []
+    names: set[str] = set()
+    for name, spec in cfg.media_providers.items():
+        names.add(str(name))
+        data: dict[str, object] = {
+            "name": str(name),
+            "kind": spec.kind,
+            "modalities": [spec.modality],
+            "priority": int(spec.tier),
+        }
+        if spec.model:
+            data["model"] = spec.model
+        if spec.endpoint:
+            data["endpoint"] = spec.endpoint
+        if spec.command:
+            data["command"] = list(spec.command)
+        if spec.api_key_env:
+            data["api_key_env"] = spec.api_key_env
+        if spec.quota_patterns:
+            data["extra"] = {"quota_patterns": list(spec.quota_patterns)}
+        providers.append(data)
+
+    if "agy" not in names:
+        agy_cmd = os.environ.get("BATON_AGY_CMD", "").strip()
+        if not agy_cmd:
+            try:
+                adapter_info = detect_local_adapters(cfg)
+                detected = (
+                    adapter_info.get("detected", {})
+                    if isinstance(adapter_info, dict)
+                    else {}
+                )
+                candidate = detected.get("agy_cmd")
+                if candidate and candidate != "not found":
+                    agy_cmd = str(candidate)
+            except Exception:
+                agy_cmd = ""
+        if not agy_cmd:
+            found = shutil.which("agy")
+            if found:
+                agy_cmd = found
+            elif os.environ.get("LOCALAPPDATA", "").strip():
+                candidate = (
+                    Path(os.environ["LOCALAPPDATA"]) / "agy" / "bin" / "agy.exe"
+                )
+                if candidate.is_file():
+                    agy_cmd = str(candidate)
+        if agy_cmd:
+            providers.append(
+                {
+                    "name": "agy",
+                    "kind": "agy_image",
+                    "modalities": ["image", "video", "audio"],
+                    "priority": 20,
+                    "agy_cmd": agy_cmd,
+                }
+            )
+
+    if "mock" not in names:
+        providers.append(
+            {
+                "name": "mock",
+                "kind": "mock",
+                "modalities": ["image", "video", "audio"],
+                "priority": 100,
+            }
+        )
+    return providers
+
+
+def cmd_verify_asset(args: argparse.Namespace) -> int:
+    """Verify a binary media asset without external dependencies."""
+    from baton.assets import verify_asset
+
+    report = verify_asset(
+        Path(args.path),
+        expected_format=args.format,
+        min_bytes=args.min_bytes,
+        min_width=args.min_width,
+        min_height=args.min_height,
+    )
+    if args.json:
+        print(json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False))
+    else:
+        dims = (
+            f"{report.width}x{report.height}"
+            if report.width is not None and report.height is not None
+            else "-"
+        )
+        status = "OK" if report.ok else "FAIL"
+        line = (
+            f"{status} {report.path} format={report.detected_format} "
+            f"size={report.size_bytes} dims={dims}"
+        )
+        if report.errors:
+            line += " errors=" + "; ".join(report.errors)
+        print(line)
+    return 0 if report.ok else 1
+
+
+def cmd_generate(args: argparse.Namespace) -> int:
+    """Generate an image, video, or audio asset with provider failover."""
+    from baton.assets import verify_asset
+    from baton.media import MediaRequest, generate_media_with_fallback
+
+    cfg = load_global_config()
+    providers = _media_provider_configs(cfg)
+    request = MediaRequest(
+        modality=args.modality,
+        prompt=args.prompt,
+        output_path=Path(args.out),
+        provider=args.provider,
+        model=args.model,
+    )
+    result = generate_media_with_fallback(request, providers)
+    verification: dict[str, object] | None = None
+    if result.ok:
+        report = verify_asset(Path(result.output_path))
+        verification = report.model_dump(mode="json")
+    verified_ok = verification is None or bool(verification.get("ok"))
+    success = bool(result.ok and verified_ok)
+
+    payload = result.model_dump(mode="json")
+    payload["ok"] = success
+    payload["verification"] = verification
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    elif success:
+        print(
+            f"Generated {result.modality} -> {result.output_path} "
+            f"({result.bytes_written} bytes, provider={result.provider})"
+        )
+    else:
+        detail = result.error_message or "asset verification failed"
+        if verification and verification.get("errors"):
+            detail = "; ".join(str(e) for e in verification["errors"])
+        print(f"Generation failed: {detail}", file=sys.stderr)
+    return 0 if success else 1
 
 
 def cmd_doctor(repo: Path) -> int:
@@ -1267,6 +1419,10 @@ GUI & IDE Integration:
 Orchestration & Runtime Primitives:
   init-run, spawn, merge, handoff, resume, finalize, report, tree, prune,
   escalate, metrics, config, doctor, session
+
+Multimodal Assets:
+  baton generate "<prompt>" --out <path>  Generate an image, video, or audio asset
+  baton verify-asset <path>               Verify a binary asset's format, size, and dimensions
 """
 
 
@@ -1356,7 +1512,45 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Reset cooldowns for ALL models or a specific model name",
     )
+    p_pool.add_argument(
+        "--modality",
+        choices=["all", "code", "image", "video", "audio"],
+        default="code",
+        help="Filter catalog profiles by modality (default: code)",
+    )
     p_pool.add_argument("--json", action="store_true")
+
+    p_va = sub.add_parser(
+        "verify-asset",
+        help="Verify a binary media asset (format, size, dimensions)",
+    )
+    p_va.add_argument("path", help="asset file path to verify")
+    p_va.add_argument(
+        "--format",
+        dest="format",
+        default=None,
+        help="expected format (png, jpeg, gif, webp, mp4, webm, wav, mp3, svg)",
+    )
+    p_va.add_argument("--min-bytes", type=int, default=16, help="minimum allowed file size")
+    p_va.add_argument("--min-width", type=int, default=None, help="minimum image width")
+    p_va.add_argument("--min-height", type=int, default=None, help="minimum image height")
+    p_va.add_argument("--json", action="store_true", help="emit report as JSON")
+
+    p_gen = sub.add_parser(
+        "generate",
+        help="Generate an image, video, or audio asset with provider failover",
+    )
+    p_gen.add_argument("prompt", help="generation prompt")
+    p_gen.add_argument(
+        "--modality",
+        choices=["image", "video", "audio"],
+        default="image",
+        help="media modality to generate (default: image)",
+    )
+    p_gen.add_argument("--out", required=True, type=Path, help="output file path")
+    p_gen.add_argument("--provider", default=None, help="preferred media provider name")
+    p_gen.add_argument("--model", default=None, help="provider model override")
+    p_gen.add_argument("--json", action="store_true", help="emit result as JSON")
 
     p_demo = sub.add_parser("demo", help="Launch the interactive GUI with a zero-token demo sandbox tree")
     p_demo.add_argument("--host", default="127.0.0.1")
@@ -1527,6 +1721,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_run(args)
     if args.command == "pool":
         return cmd_pool(args)
+    if args.command == "verify-asset":
+        return cmd_verify_asset(args)
+    if args.command == "generate":
+        return cmd_generate(args)
     if args.command == "demo":
         return cmd_demo(args)
     if args.command == "session":
