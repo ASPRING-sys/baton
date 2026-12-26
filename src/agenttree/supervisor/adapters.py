@@ -265,6 +265,7 @@ class DshAdapter:
         skills_dir: Path | None = None,
     ) -> None:
         self.dsh_exe, self.dsh_cli_js = _resolve_dsh_paths(dsh_exe, dsh_cli_js)
+        self._explicit_skills_dir = skills_dir is not None
         self.skills_dir = skills_dir or (Path.home() / ".agents" / "skills" / "dsh-subagent")
 
     def resolve_patch_file(self, effort: EffortLevel) -> Path:
@@ -273,6 +274,16 @@ class DshAdapter:
                 f"DSH does not support effort={effort.value!r}; allowed: low, high, max"
             )
         patch = self.skills_dir / DSH_PROFILE_FILES[effort]
+        if not patch.is_file() and not self._explicit_skills_dir:
+            try:
+                from agenttree.discovery import ensure_self_contained_dsh_profiles
+
+                fallback_dir = ensure_self_contained_dsh_profiles()
+                candidate = fallback_dir / DSH_PROFILE_FILES[effort]
+                if candidate.is_file():
+                    patch = candidate
+            except Exception:
+                pass
         if not patch.is_file():
             raise AdapterConfigError(f"DSH effort overlay missing: {patch}")
         text = patch.read_text(encoding="utf-8")
