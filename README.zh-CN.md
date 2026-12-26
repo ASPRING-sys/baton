@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.14.1-orange" alt="Version: 0.14.1"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.15.0-orange" alt="Version: 0.15.0"></a>
 </p>
 
 # Baton
@@ -93,6 +93,21 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 | `/finalize` | 确认无误后，把通过测试的成果一次性写入主分支 |
 
 Commander 直接写入的文件会在成功退出后通过 Git 差异检查，并提交到隔离的 Root 工作树。项目测试需要单独执行。遇到已有的未提交修改，先检查并处理这些文件，再继续。
+
+## 额度监控（v0.15 实验功能）
+
+在已由 Codex 担任 Root 的 Baton 项目原目录运行，按需启用要观察的供应商。监控进程前台运行，可由宿主托管，不安装系统服务。
+
+```sh
+baton daemon once
+baton daemon watch --interval 120 --duration 3600
+baton daemon status
+baton daemon stop
+```
+
+通过 Codex App Server 和 `agy usage --json` 读取额度，监控本身不会启动模型推理。额度窗口、重置时间、供应商状态、轮次 ID 和决策记录在 `.baton/daemon/<run-id>/events.jsonl`，不记录对话、账号 ID 或原始错误。指定 `--run-id` 可查历史任务。停止请求在采样间生效。
+
+自动接管需显式开启。用 `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover` 绑定当前 Codex 线程和轮次。连续两次采样都确认常规额度被阻断、该轮已结束且为 `failed` 和 `usageLimitExceeded`，同时 Gemini 有额度、没有活跃执行进程和待合并事务、Root 工作树干净时，才移交 Baton Root 并让 Gemini Neon 根据任务和 Baton 日志继续执行一轮。原桌面聊天不会更换模型。部分 Desktop 版本可能不保存最终错误，此时只记录状态。低额度或单独的 `interrupted` 不会触发交接。
 
 ## 把你已有的 AI 账号连进来
 

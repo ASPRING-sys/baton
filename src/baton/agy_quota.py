@@ -72,8 +72,10 @@ def parse_agy_usage(payload: dict) -> dict:
                     "remaining_fraction": _to_fraction(
                         raw_bucket.get("remaining_fraction")
                     ),
-                    "reset_time": _to_nonempty_str(
-                        raw_bucket.get("reset_time"), "reset_time"
+                    # A full, unused bucket may not yet have a reset schedule.
+                    "reset_time": (
+                        _to_nonempty_str(raw_bucket["reset_time"], "reset_time")
+                        if raw_bucket.get("reset_time") is not None else None
                     ),
                 }
             )

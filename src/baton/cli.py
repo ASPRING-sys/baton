@@ -1402,6 +1402,7 @@ Baton - Chat-First Multi-Agent Worktree Runtime
 Quickstart:
   baton chat                                  Start an interactive Commander session
   baton run --commander <model> "<task>"      Run one Commander turn
+  baton daemon watch                          Record provider quota changes
   baton pool                                  Show the zero-token global compute pool
   baton setup                                 Configure Baton and install the root skill
   baton demo                                  Launch the zero-token demo GUI
@@ -1707,6 +1708,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="Start zero-dependency MCP JSON-RPC 2.0 stdio server")
     p_mcp.add_argument("--repo", type=Path, default=Path.cwd())
 
+    from baton import daemon
+    daemon.add_parser(sub)
+
     return parser
 
 
@@ -1716,6 +1720,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.command:
         print(QUICKSTART_CARD)
         return 0
+    if args.command == "daemon":
+        from baton import daemon
+        return daemon.run(args)
     if args.command == "doctor":
         return cmd_doctor(args.repo)
     if args.command == "config":

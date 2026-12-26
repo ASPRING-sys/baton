@@ -133,7 +133,10 @@ class ManagedProcessTree:
         stdin_text: str | None = None,
         suppress_stderr: bool = False,
         shell: bool = False,
+        interactive_stdin: bool = False,
     ) -> None:
+        if interactive_stdin and stdin_text is not None:
+            raise ValueError("interactive stdin and one-shot payload are mutually exclusive")
         self._state_lock = threading.Lock()
         self._job_handle: Any = None
         self._closed = False
@@ -145,7 +148,7 @@ class ManagedProcessTree:
             "env": env,
             "stdout": subprocess.PIPE,
             "stderr": subprocess.DEVNULL if suppress_stderr else subprocess.PIPE,
-            "stdin": subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            "stdin": subprocess.PIPE if interactive_stdin or stdin_text is not None else subprocess.DEVNULL,
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
