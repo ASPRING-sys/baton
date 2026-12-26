@@ -242,6 +242,11 @@ class CodexAdapter:
             "--ephemeral",
             "-s",
             sandbox,
+            "--json",
+        ]
+        if node.role == NodeRole.LEAF:
+            cmd.append("--no-subagents")
+        cmd += [
             "-",
         ]
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
@@ -503,7 +508,7 @@ class QwenCodeAdapter:
         env = _inject_atree_env(
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
-        cmd = [str(self.qwen_cmd), "-p", "--output-format", "json"]
+        cmd = [str(self.qwen_cmd), "-p", "", "--output-format", "json"]
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
             cmd.append("--yolo")
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
@@ -534,9 +539,9 @@ class KimiCodeAdapter:
         env = _inject_atree_env(
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
-        cmd = [str(self.kimi_cmd), "-p"]
+        cmd = [str(self.kimi_cmd), "--print", "--output-format", "stream-json"]
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
-            cmd.append("--yolo")
+            cmd.append("--auto")
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
 
 
@@ -565,7 +570,7 @@ class GeminiCliAdapter:
         env = _inject_atree_env(
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
-        cmd = [str(self.gemini_cmd), "-p", "--output-format", "json"]
+        cmd = [str(self.gemini_cmd), "-p", "", "--output-format", "json"]
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
             cmd.append("--yolo")
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)

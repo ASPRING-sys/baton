@@ -102,18 +102,18 @@ def parse_provider_token_breakdown(
     1. Aggregates DSH NEXT `--json` multi-step `step_end` usage objects
        (`inputTokens` + `cacheReadTokens` + `cacheWriteTokens`, `outputTokens`,
        `cacheReadTokens`).
-    2. Scans generic JSON lines from bottom up (snake_case or camelCase usage fields).
-    3. Checks plain-text CLI usage summary lines.
+    2. Aggregates Codex CLI `--json` `turn.completed` events (`usage.input_tokens`,
+        `usage.output_tokens`, `usage.cached_input_tokens`).
+    3. Parses Claude Code single JSON `usage` (including cache read/creation tokens).
+    4. Aggregates Gemini CLI / Qwen Code `stats.models.<model>.tokens`
+        (`prompt`, `candidates`, `cached`).
+    5. Scans generic JSON lines from bottom up (snake_case or camelCase usage fields).
+    6. Checks plain-text CLI usage summary lines.
     Returns (None, None, None) when unavailable so measured vs. estimated coverage stays honest.
     """
     if not stdout:
         return None, None, None
 
-    # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
-    step_in_total = 0
-    step_out_total = 0
-    step_cache_read_total = 0
-    step_count = 0
     parsed_json_objs: list[dict[str, object]] = []
 
     for line in stdout.splitlines():
@@ -127,6 +127,22 @@ def parse_provider_token_breakdown(
         if not isinstance(obj, dict):
             continue
         parsed_json_objs.append(obj)
+
+    # Support pretty-printed single JSON objects spanning multiple lines.
+    if not parsed_json_objs:
+        try:
+            whole = json.loads(stdout)
+        except json.JSONDecodeError:
+            whole = None
+        if isinstance(whole, dict):
+            parsed_json_objs.append(whole)
+
+    # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
+    step_in_total = 0
+    step_out_total = 0
+    step_cache_read_total = 0
+    step_count = 0
+    for obj in parsed_json_objs:
         if obj.get("type") == "status" and obj.get("phase") == "step_end":
             usage = obj.get("usage")
             if isinstance(usage, dict):
@@ -145,7 +161,82 @@ def parse_provider_token_breakdown(
     if step_count > 0:
         return step_in_total, step_out_total, step_cache_read_total
 
-    # 2. Scan JSON lines from bottom up (final summary line usually carries total usage)
+    # 2. Aggregate Codex CLI --json turn.completed events
+    codex_in_total = 0
+    codex_out_total = 0
+    codex_cached_total = 0
+    codex_count = 0
+    codex_has_cached = False
+    for obj in parsed_json_objs:
+        if obj.get("type") != "turn.completed":
+            continue
+        usage = obj.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        raw_in = usage.get("input_tokens")
+        raw_out = usage.get("output_tokens")
+        if _is_nonneg_int(raw_in) and _is_nonneg_int(raw_out):
+            codex_in_total += int(raw_in)
+            codex_out_total += int(raw_out)
+            raw_cached = usage.get("cached_input_tokens")
+            if _is_nonneg_int(raw_cached):
+                codex_cached_total += int(raw_cached)
+                codex_has_cached = True
+            codex_count += 1
+    if codex_count > 0:
+        return (
+            codex_in_total,
+            codex_out_total,
+            codex_cached_total if codex_has_cached else None,
+        )
+
+    # 3. Gemini CLI / Qwen Code JSON: stats.models.<model>.tokens.{prompt,candidates,cached}
+    for obj in reversed(parsed_json_objs):
+        stats = obj.get("stats")
+        if not isinstance(stats, dict):
+            continue
+        models = stats.get("models")
+        if not isinstance(models, dict):
+            continue
+        gem_in_total = 0
+        gem_out_total = 0
+        gem_cached_total = 0
+        gem_count = 0
+        for entry in models.values():
+            if not isinstance(entry, dict):
+                continue
+            tokens = entry.get("tokens")
+            if not isinstance(tokens, dict):
+                continue
+            raw_prompt = tokens.get("prompt")
+            raw_cand = tokens.get("candidates")
+            if _is_nonneg_int(raw_prompt) and _is_nonneg_int(raw_cand):
+                gem_in_total += int(raw_prompt)
+                gem_out_total += int(raw_cand)
+                raw_cached = tokens.get("cached")
+                if _is_nonneg_int(raw_cached):
+                    gem_cached_total += int(raw_cached)
+                gem_count += 1
+        if gem_count > 0:
+            return gem_in_total, gem_out_total, gem_cached_total
+
+    # 4. Claude Code single JSON object with usage dict
+    for obj in reversed(parsed_json_objs):
+        usage = obj.get("usage")
+        if not isinstance(usage, dict):
+            continue
+        raw_in = usage.get("input_tokens")
+        raw_out = usage.get("output_tokens")
+        if not (_is_nonneg_int(raw_in) and _is_nonneg_int(raw_out)):
+            continue
+        raw_cache_read = usage.get("cache_read_input_tokens")
+        raw_cache_write = usage.get("cache_creation_input_tokens")
+        cache_read = int(raw_cache_read) if _is_nonneg_int(raw_cache_read) else 0
+        cache_write = int(raw_cache_write) if _is_nonneg_int(raw_cache_write) else 0
+        cached = cache_read if _is_nonneg_int(raw_cache_read) else None
+        return int(raw_in) + cache_read + cache_write, int(raw_out), cached
+
+    # 5. Scan JSON lines from bottom up (final summary line usually carries total usage)
     for obj in reversed(parsed_json_objs):
         usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else obj
         in_val = usage.get("input_tokens")
@@ -161,7 +252,7 @@ def parse_provider_token_breakdown(
         if _is_nonneg_int(in_val) and _is_nonneg_int(out_val):
             return int(in_val), int(out_val), None
 
-    # 3. Check structured plain-text usage summaries
+    # 6. Check structured plain-text usage summaries
     m_paren = _PAREN_USAGE_RE.search(stdout)
     if m_paren:
         return _parse_int_token(m_paren.group(1)), _parse_int_token(m_paren.group(2)), None
@@ -180,14 +271,17 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
 
 
 def extract_provider_final_text(stdout: str) -> str:
-    """Extract clean assistant output from DSH NEXT `--json` NDJSON streams, stripping thinking events.
+    """Extract clean assistant output from provider JSON/NDJSON streams.
 
+    Supports DSH NEXT `--json` NDJSON (stripping thinking, preferring final.text),
+    Codex `--json` JSONL agent_message items, Claude Code JSON `result`, and
+    Gemini CLI / Qwen Code JSON `response`.
     Non-NDJSON stdout (e.g. Mock or plain CLI output) is returned unchanged.
     """
     if not stdout:
         return ""
 
-    dsh_events: list[dict[str, object]] = []
+    parsed_objs: list[dict[str, object]] = []
     for line in stdout.splitlines():
         stripped = line.strip()
         if not (stripped.startswith("{") and stripped.endswith("}")):
@@ -196,7 +290,44 @@ def extract_provider_final_text(stdout: str) -> str:
             obj = json.loads(stripped)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and obj.get("type") in {
+        if isinstance(obj, dict):
+            parsed_objs.append(obj)
+    if not parsed_objs:
+        try:
+            whole = json.loads(stdout)
+        except json.JSONDecodeError:
+            whole = None
+        if isinstance(whole, dict):
+            parsed_objs.append(whole)
+
+    # Claude Code single JSON object: {"result": "...", "usage": {...}}
+    for obj in reversed(parsed_objs):
+        if isinstance(obj.get("result"), str) and "usage" in obj:
+            return str(obj["result"])
+
+    # Gemini CLI / Qwen Code JSON: {"response": "...", "stats": {...}}
+    for obj in reversed(parsed_objs):
+        if isinstance(obj.get("response"), str) and "stats" in obj:
+            return str(obj["response"])
+
+    # Codex --json JSONL: item.completed with item.type == "agent_message"
+    agent_messages: list[str] = []
+    for obj in parsed_objs:
+        if obj.get("type") != "item.completed":
+            continue
+        item = obj.get("item")
+        if (
+            isinstance(item, dict)
+            and item.get("type") == "agent_message"
+            and isinstance(item.get("text"), str)
+        ):
+            agent_messages.append(item["text"])
+    if agent_messages:
+        return "\n".join(agent_messages)
+
+    dsh_events: list[dict[str, object]] = []
+    for obj in parsed_objs:
+        if obj.get("type") in {
             "session",
             "status",
             "thinking",

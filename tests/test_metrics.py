@@ -6,6 +6,8 @@ from agenttree.metrics import (
     compute_run_efficiency,
     estimate_tokens_from_bytes,
     estimate_tokens_from_text,
+    extract_provider_final_text,
+    parse_provider_token_breakdown,
     parse_provider_token_usage,
 )
 from agenttree.models import EffortLevel, ModelKind
@@ -232,3 +234,61 @@ def test_aggregate_version_trend_orders_versions() -> None:
     assert [row["workflow_version"] for row in trend] == ["v0.1", "v0.2"]
     assert trend[1]["avg_weighted_cost_per_task"] < trend[0]["avg_weighted_cost_per_task"]
     assert trend[1]["avg_context_isolation_ratio"] > trend[0]["avg_context_isolation_ratio"]
+
+
+def test_parse_provider_token_breakdown_codex_turn_completed() -> None:
+    stdout = "\n".join(
+        [
+            '{"type": "thread.started", "thread_id": "t1"}',
+            '{"type": "item.completed", "item": {"type": "agent_message", "text": "Done."}}',
+            '{"type": "turn.completed", "usage": '
+            '{"input_tokens": 1000, "cached_input_tokens": 400, "output_tokens": 150}}',
+        ]
+    )
+    assert parse_provider_token_breakdown(stdout) == (1000, 150, 400)
+    # Codex input_tokens already includes cached_input_tokens; totals must not double-count.
+    assert parse_provider_token_usage(stdout) == (1000, 150)
+    assert extract_provider_final_text(stdout) == "Done."
+
+
+def test_parse_provider_token_breakdown_claude_cache_tokens() -> None:
+    stdout = (
+        '{"type": "result", "subtype": "success", "result": "Claude reply", '
+        '"usage": {"input_tokens": 100, "output_tokens": 50, '
+        '"cache_read_input_tokens": 700, "cache_creation_input_tokens": 200}}'
+    )
+    assert parse_provider_token_breakdown(stdout) == (1000, 50, 700)
+    assert extract_provider_final_text(stdout) == "Claude reply"
+
+
+def test_parse_provider_token_breakdown_gemini_qwen_stats_models() -> None:
+    stdout = (
+        '{"response": "Gemini reply", "stats": {"models": {'
+        '"gemini-2.5-pro": {"tokens": {"prompt": 500, "candidates": 120, "cached": 300}}, '
+        '"gemini-2.5-flash": {"tokens": {"prompt": 200, "candidates": 30, "cached": 50}}'
+        "}}}"
+    )
+    assert parse_provider_token_breakdown(stdout) == (700, 150, 350)
+    assert extract_provider_final_text(stdout) == "Gemini reply"
+
+    qwen_stdout = (
+        '{"response": "Qwen reply", "stats": {"models": {'
+        '"qwen3-coder": {"tokens": {"prompt": 900, "candidates": 250, "cached": 100}}'
+        "}}}"
+    )
+    assert parse_provider_token_breakdown(qwen_stdout) == (900, 250, 100)
+    assert extract_provider_final_text(qwen_stdout) == "Qwen reply"
+
+
+def test_extract_provider_final_text_preserves_plain_and_dsh() -> None:
+    assert extract_provider_final_text("plain output") == "plain output"
+    assert extract_provider_final_text('{"output": "mock json"}') == '{"output": "mock json"}'
+
+    dsh_stdout = "\n".join(
+        [
+            '{"type": "thinking", "text": "hidden reasoning"}',
+            '{"type": "text", "text": "partial"}',
+            '{"type": "final", "text": "final answer"}',
+        ]
+    )
+    assert extract_provider_final_text(dsh_stdout) == "final answer"

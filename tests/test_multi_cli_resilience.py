@@ -101,19 +101,33 @@ def test_qwen_kimi_gemini_adapters_and_git_prompt_guard(
     assert (qwen.name, kimi.name, gemini.name) == ("qwen", "kimi", "gemini")
 
     qwen_inv = qwen.prepare(write_node, fake_wt, "Edit it", require_binary=False)
-    assert qwen_inv.cmd == [str(tmp_path / "qwen"), "-p", "--output-format", "json", "--yolo"]
+    assert qwen_inv.cmd == [
+        str(tmp_path / "qwen"),
+        "-p",
+        "",
+        "--output-format",
+        "json",
+        "--yolo",
+    ]
     assert qwen_inv.stdin_text == "Edit it"
     assert qwen_inv.env["GIT_TERMINAL_PROMPT"] == "0"
     assert qwen_inv.env["GIT_ASKPASS"] == ""
 
     kimi_inv = kimi.prepare(write_node, fake_wt, "Edit it", require_binary=False)
-    assert kimi_inv.cmd == [str(tmp_path / "kimi"), "-p", "--yolo"]
+    assert kimi_inv.cmd == [
+        str(tmp_path / "kimi"),
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--auto",
+    ]
     assert kimi_inv.stdin_text == "Edit it"
 
     gemini_inv = gemini.prepare(write_node, fake_wt, "Edit it", require_binary=False)
     assert gemini_inv.cmd == [
         str(tmp_path / "gemini"),
         "-p",
+        "",
         "--output-format",
         "json",
         "--yolo",
@@ -124,6 +138,17 @@ def test_qwen_kimi_gemini_adapters_and_git_prompt_guard(
     ro_inv = gemini.prepare(read_only_node, fake_wt, "Review it", require_binary=False)
     assert "--yolo" not in ro_inv.cmd
     assert ro_inv.stdin_text == "Review it"
+
+    qwen_ro_inv = qwen.prepare(read_only_node, fake_wt, "Review it", require_binary=False)
+    assert qwen_ro_inv.cmd == [str(tmp_path / "qwen"), "-p", "", "--output-format", "json"]
+    kimi_ro_inv = kimi.prepare(read_only_node, fake_wt, "Review it", require_binary=False)
+    assert kimi_ro_inv.cmd == [
+        str(tmp_path / "kimi"),
+        "--print",
+        "--output-format",
+        "stream-json",
+    ]
+    assert "--auto" not in kimi_ro_inv.cmd
 
     monkeypatch.setenv("ATREE_QWEN_CMD", str(tmp_path / "qwen"))
     monkeypatch.setenv("ATREE_KIMI_CMD", str(tmp_path / "kimi"))
