@@ -30,6 +30,15 @@ def _local_ts(hour: int, minute: int) -> float:
     return datetime(2026, 1, 15, hour, minute, 0).timestamp()
 
 
+def test_parse_quota_reset_seconds_chinese_clock_and_durations() -> None:
+    now = _local_ts(15, 35)
+    # "你的使用额度已用完，将于 16:19 重置" -> 44 minutes = 2640s
+    assert parse_quota_reset_seconds("你的使用额度已用完，将于 16:19 重置", now=now) == 44 * 60
+    assert parse_quota_reset_seconds("额度不足，预计 16：20 恢复", now=now) == 45 * 60
+    assert parse_quota_reset_seconds("请 1 小时 30 分钟后重试", now=now) == 5400
+    assert parse_quota_reset_seconds("请求过多，25分钟后再试", now=now) == 1500
+
+
 # --------------------------------------------------------------------- discovery
 def test_discovered_app_model_defaults() -> None:
     app = DiscoveredApp(

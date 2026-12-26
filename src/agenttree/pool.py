@@ -46,6 +46,9 @@ _DURATION_TOKEN_RE = re.compile(
     r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
     re.IGNORECASE,
 )
+_ZH_DURATION_TOKEN_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(小时|分钟|分|秒)"
+)
 _RETRY_AFTER_RE = re.compile(
     r"retry[-\s_]?after\s*[:=]?\s*(\d+(?:\.\d+)?)\s*"
     r"(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)?\b",
@@ -55,6 +58,9 @@ _CLOCK_RESET_RE = re.compile(
     r"\b(?:resets?|reset|try\s+again|available|retry)\s+(?:at|around)\s+"
     r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",
     re.IGNORECASE,
+)
+_ZH_CLOCK_RESET_RE = re.compile(
+    r"(?:将于|预计|在|于)?\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:重置|恢复|解锁|可用)"
 )
 _IN_DURATION_RE = re.compile(r"\bin\s+([^.;\n]{1,80})", re.IGNORECASE)
 _DEPRECATED_RE = re.compile(
@@ -88,6 +94,12 @@ def _clamp_reset(value: float) -> float:
 def _unit_multiplier(unit: str | None) -> float:
     if not unit:
         return 1.0
+    if unit == "小时":
+        return 3600.0
+    if unit in ("分钟", "分"):
+        return 60.0
+    if unit == "秒":
+        return 1.0
     lowered = unit.casefold()
     if lowered.startswith("h"):
         return 3600.0
@@ -100,6 +112,12 @@ def _parse_duration_seconds(text: str) -> float | None:
     total = 0.0
     matched = False
     for number, unit in _DURATION_TOKEN_RE.findall(text):
+        try:
+            total += float(number) * _unit_multiplier(unit)
+            matched = True
+        except ValueError:
+            continue
+    for number, unit in _ZH_DURATION_TOKEN_RE.findall(text):
         try:
             total += float(number) * _unit_multiplier(unit)
             matched = True
@@ -153,6 +171,22 @@ def parse_quota_reset_seconds(
             return _clamp_reset((target - current).total_seconds())
         except (OverflowError, OSError, ValueError):
             return None
+
+    zh_clock_match = _ZH_CLOCK_RESET_RE.search(raw)
+    if zh_clock_match:
+        hour = int(zh_clock_match.group(1))
+        minute = int(zh_clock_match.group(2))
+        if hour <= 23 and minute <= 59:
+            try:
+                current = datetime.fromtimestamp(now_ts)
+                target = current.replace(
+                    hour=hour, minute=minute, second=0, microsecond=0
+                )
+                if target <= current:
+                    target += timedelta(days=1)
+                return _clamp_reset((target - current).total_seconds())
+            except (OverflowError, OSError, ValueError):
+                return None
 
     # Fall back to an explicit duration phrase even without an "in" prefix,
     # e.g. "retry after 15 minutes" / "cooldown 1h".
