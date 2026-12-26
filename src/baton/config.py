@@ -12,11 +12,12 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from baton.models import EffortLevel, RunPolicy
 
@@ -73,6 +74,8 @@ class GlobalConfig(BaseModel):
     default_leaf_effort: EffortLevel = EffortLevel.LOW
     heavy_task_model: ModelChoice = "dsh_pro"
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
+    default_leaf_model_override: bool = False
+    heavy_task_model_override: bool = False
 
     # Quota switches (prevent silent quota burn on exhausted/expensive tiers)
     codex_enabled: bool = False
@@ -97,6 +100,50 @@ class GlobalConfig(BaseModel):
     default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
     custom_providers: dict[str, CustomProviderSpec] = Field(default_factory=dict)
     media_providers: dict[str, MediaProviderSpec] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _sync_explicit_model_overrides(self) -> GlobalConfig:
+        if (
+            "default_leaf_model" in self.model_fields_set
+            and "default_leaf_model_override" not in self.model_fields_set
+        ):
+            self.default_leaf_model_override = True
+        if (
+            "heavy_task_model" in self.model_fields_set
+            and "heavy_task_model_override" not in self.model_fields_set
+        ):
+            self.heavy_task_model_override = True
+        return self
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> GlobalConfig:
+        merged_update = dict(update) if update else None
+        if merged_update is not None:
+            if (
+                "default_leaf_model" in merged_update
+                and "default_leaf_model_override" not in merged_update
+            ):
+                merged_update["default_leaf_model_override"] = True
+            if (
+                "heavy_task_model" in merged_update
+                and "heavy_task_model_override" not in merged_update
+            ):
+                merged_update["heavy_task_model_override"] = True
+        return super().model_copy(update=merged_update, deep=deep)
+
+    def explicit_leaf_model(self) -> ModelChoice | None:
+        if self.default_leaf_model_override or self.default_leaf_model != "dsh":
+            return self.default_leaf_model
+        return None
+
+    def explicit_heavy_model(self) -> ModelChoice | None:
+        if self.heavy_task_model_override or self.heavy_task_model != "dsh_pro":
+            return self.heavy_task_model
+        return None
 
     def to_run_policy(
         self,
@@ -137,7 +184,16 @@ def load_global_config(path: Path | None = None) -> GlobalConfig:
         return GlobalConfig()
     if not isinstance(raw, dict):
         raise ValueError(f"Global config {cfg_path} must be a YAML mapping")
-    return GlobalConfig.model_validate(raw)
+    data = dict(raw)
+    if "default_leaf_model_override" not in data:
+        data["default_leaf_model_override"] = (
+            "default_leaf_model" in data and data["default_leaf_model"] != "dsh"
+        )
+    if "heavy_task_model_override" not in data:
+        data["heavy_task_model_override"] = (
+            "heavy_task_model" in data and data["heavy_task_model"] != "dsh_pro"
+        )
+    return GlobalConfig.model_validate(data)
 
 
 def save_global_config(cfg: GlobalConfig, path: Path | None = None) -> Path:
@@ -439,16 +495,31 @@ def detect_local_adapters(
         "qwen",
         "mock",
     )
+    preserve_fallback_order = (
+        "dsh_pro",
+        "dsh",
+        "claude",
+        "antigravity",
+        "codex",
+        "gemini",
+        "kimi",
+        "qwen",
+        "mock",
+    )
 
     strategy = cfg.routing_strategy
-    leaf_model = _pick(
-        cfg.default_leaf_model,
-        subscription_standard_order
-        if strategy == "subscription_first"
-        else preserve_leaf_order,
-    )
+    explicit_leaf = cfg.explicit_leaf_model()
+    explicit_heavy = cfg.explicit_heavy_model()
+    if strategy == "subscription_first":
+        leaf_order = subscription_standard_order
+    elif strategy == "smart_hybrid":
+        leaf_order = bulk_payg_order
+    else:
+        leaf_order = preserve_leaf_order
+
+    leaf_model = _pick(explicit_leaf, leaf_order)
     heavy_model = _pick(
-        cfg.heavy_task_model,
+        explicit_heavy,
         subscription_heavy_order
         if strategy in ("smart_hybrid", "subscription_first")
         else preserve_heavy_order,
@@ -468,11 +539,12 @@ def detect_local_adapters(
         if strategy == "subscription_first"
         else _pick("dsh", bulk_payg_order)
     )
-    fallback_candidates = (
-        tuple(m for m in subscription_heavy_order if m != heavy_model)
+    fallback_order = (
+        subscription_heavy_order
         if strategy in ("smart_hybrid", "subscription_first")
-        else ("dsh_pro", "dsh", "claude", "antigravity", "gemini", "kimi", "qwen", "mock")
+        else preserve_fallback_order
     )
+    fallback_candidates = tuple(m for m in fallback_order if m != heavy_model)
     fallback_model = _pick(None, fallback_candidates)
 
     desktop_harnesses: dict[str, Any] = {}
