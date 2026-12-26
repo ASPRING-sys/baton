@@ -32,9 +32,13 @@ class GlobalConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    default_leaf_model: Literal["dsh", "dsh_pro", "claude", "codex", "mock"] = "dsh"
+    default_leaf_model: Literal[
+        "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
+    ] = "dsh"
     default_leaf_effort: EffortLevel = EffortLevel.LOW
-    heavy_task_model: Literal["dsh", "dsh_pro", "claude", "codex", "mock"] = "dsh_pro"
+    heavy_task_model: Literal[
+        "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
+    ] = "dsh_pro"
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
 
     # Quota switches (prevent silent quota burn on exhausted/expensive tiers)
@@ -42,6 +46,10 @@ class GlobalConfig(BaseModel):
     claude_enabled: bool = True
     dsh_enabled: bool = True
     dsh_pro_enabled: bool = True
+    qwen_enabled: bool = True
+    kimi_enabled: bool = True
+    gemini_enabled: bool = True
+    worktrees_root: str | None = None
 
     auto_handoff_codex_to_dsh_pro: bool = True
     allow_upgrade_on_exhaustion: bool = True
@@ -135,6 +143,9 @@ def detect_local_adapters(
     claude_cmd: Path | None = None,
     dsh_exe: Path | None = None,
     dsh_skills_dir: Path | None = None,
+    qwen_cmd: Path | None = None,
+    kimi_cmd: Path | None = None,
+    gemini_cmd: Path | None = None,
 ) -> dict[str, Any]:
     """Detect locally installed agent CLIs and compute active routing respecting quota switches."""
     if codex_cmd is not None:
@@ -164,6 +175,23 @@ def detect_local_adapters(
                 break
         if resolved_claude is None:
             resolved_claude = Path("claude")
+
+    def _resolve_simple(
+        explicit: Path | None, env_var: str, binary_name: str
+    ) -> Path:
+        if explicit is not None:
+            return explicit
+        env_cmd = os.environ.get(env_var, "")
+        if env_cmd.strip():
+            return Path(env_cmd)
+        found = shutil.which(binary_name)
+        if found:
+            return Path(found)
+        return Path(binary_name)
+
+    resolved_qwen = _resolve_simple(qwen_cmd, "ATREE_QWEN_CMD", "qwen")
+    resolved_kimi = _resolve_simple(kimi_cmd, "ATREE_KIMI_CMD", "kimi")
+    resolved_gemini = _resolve_simple(gemini_cmd, "ATREE_GEMINI_CMD", "gemini")
 
     if dsh_exe is not None:
         resolved_dsh = dsh_exe
@@ -196,6 +224,9 @@ def detect_local_adapters(
     )
     dsh_installed = resolved_dsh.is_file()
     dsh_profiles_ready = (resolved_dsh_skills / "account-low.yml").is_file()
+    qwen_installed = resolved_qwen.is_file() or bool(shutil.which(str(resolved_qwen)))
+    kimi_installed = resolved_kimi.is_file() or bool(shutil.which(str(resolved_kimi)))
+    gemini_installed = resolved_gemini.is_file() or bool(shutil.which(str(resolved_gemini)))
 
     available: list[str] = []
     disabled_by_config: list[str] = []
@@ -224,6 +255,17 @@ def detect_local_adapters(
         else:
             disabled_by_config.append("dsh_pro")
 
+    for name, installed, enabled in (
+        ("qwen", qwen_installed, cfg.qwen_enabled),
+        ("kimi", kimi_installed, cfg.kimi_enabled),
+        ("gemini", gemini_installed, cfg.gemini_enabled),
+    ):
+        if installed:
+            if enabled:
+                available.append(name)
+            else:
+                disabled_by_config.append(name)
+
     available.append("mock")
 
     def _pick(preferred: str, fallbacks: tuple[str, ...]) -> str:
@@ -234,10 +276,20 @@ def detect_local_adapters(
                 return fb
         return "mock"
 
-    leaf_model = _pick(cfg.default_leaf_model, ("dsh", "dsh_pro", "codex", "claude", "mock"))
-    heavy_model = _pick(cfg.heavy_task_model, ("dsh_pro", "codex", "dsh", "claude", "mock"))
-    audit_model = _pick("dsh", ("dsh_pro", "codex", "claude", "mock"))
-    fallback_model = _pick("dsh_pro", ("dsh", "claude", "mock"))
+    leaf_model = _pick(
+        cfg.default_leaf_model,
+        ("dsh", "dsh_pro", "codex", "claude", "gemini", "kimi", "qwen", "mock"),
+    )
+    heavy_model = _pick(
+        cfg.heavy_task_model,
+        ("dsh_pro", "codex", "dsh", "claude", "gemini", "kimi", "qwen", "mock"),
+    )
+    audit_model = _pick(
+        "dsh", ("dsh_pro", "codex", "claude", "gemini", "kimi", "qwen", "mock")
+    )
+    fallback_model = _pick(
+        "dsh_pro", ("dsh", "claude", "gemini", "kimi", "qwen", "mock")
+    )
 
     return {
         "detected": {
@@ -245,6 +297,9 @@ def detect_local_adapters(
             "claude_cmd": str(resolved_claude) if claude_installed else "not found",
             "dsh_exe": str(resolved_dsh) if dsh_installed else "not found",
             "dsh_flash_profiles": str(resolved_dsh_skills) if dsh_profiles_ready else "not found",
+            "qwen_cmd": str(resolved_qwen) if qwen_installed else "not found",
+            "kimi_cmd": str(resolved_kimi) if kimi_installed else "not found",
+            "gemini_cmd": str(resolved_gemini) if gemini_installed else "not found",
         },
         "available_models": available,
         "disabled_by_config": disabled_by_config,

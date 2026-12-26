@@ -80,6 +80,9 @@ class ModelKind(str, Enum):
     CODEX = "codex"
     DSH = "dsh"
     DSH_PRO = "dsh_pro"
+    QWEN = "qwen"
+    KIMI = "kimi"
+    GEMINI = "gemini"
     MOCK = "mock"
     HUMAN = "human"
 
@@ -91,6 +94,9 @@ ROOT_AGENT_KINDS: frozenset[ModelKind] = frozenset(
         ModelKind.CODEX,
         ModelKind.DSH,
         ModelKind.DSH_PRO,
+        ModelKind.QWEN,
+        ModelKind.KIMI,
+        ModelKind.GEMINI,
         ModelKind.HUMAN,
     }
 )
