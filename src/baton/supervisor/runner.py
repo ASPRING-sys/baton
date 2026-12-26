@@ -139,9 +139,11 @@ def _compose_effective_prompt(
         )
     elif node.role == NodeRole.MANAGER:
         delegation_rule = (
-            f"You are a MANAGER node: delegate child tasks via `baton spawn --repo {repo_hint} "
-            f"--run-id {node.run_id} --parent {node.node_id} ...` and merge finished children via "
-            f"`baton merge --repo {repo_hint} --run-id {node.run_id} --child <child_id>`. "
+            f"You are a MANAGER node with autonomous delegation authority and your own Merge Buffer. "
+            f"Decide whether to split or implement directly: DO NOT split trivially (if <= 2 tightly coupled files or small work, edit directly). "
+            f"Delegate into non-overlapping `leaf` children ONLY when you have >= 2 substantial modules with disjoint file boundaries and independent verify_cmd, "
+            f"via `baton spawn --repo {repo_hint} --run-id {node.run_id} --parent {node.node_id} --role leaf ...` "
+            f"and merge each completed child via `baton merge --repo {repo_hint} --run-id {node.run_id} --child <child_id>`. "
             "Never spawn untracked shadow subagents."
         )
     else:

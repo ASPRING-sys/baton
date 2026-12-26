@@ -12,9 +12,11 @@ description: 当节点以 MANAGER（中间层负责人）角色在 Baton 隔离 
 - 你是管理树中的 **中间层节点（`role=MANAGER`）**，通过环境变量 `BATON_RUN_ID`、`BATON_NODE_ID` 与当前 Worktree 工作目录绑定。
 - 你**只负责自己契约（`NodeContract`）内的目标与 `allowed_paths`**，不得修改 `forbidden_paths` 或范围外文件，不得切换或提交到 `main` 等基线分支。
 
-## 2. 派生规则：允许受控递归，禁止私自套娃
+## 2. 派生规则：自主阈值分权，禁止无意义拆分与私自套娃
 
-- **明确允许**：当子任务可拆解为更小、路径尽量不重叠的工作单元时，通过 **`baton spawn`** 向 Runtime 申请派生 `MANAGER` 或 `LEAF` 子节点。
+- **自主决策准则（不为了拆而拆）**：
+  - **直接自己写**：若改动集中在 `<= 2` 个强耦合文件或总工作量较小，直接在当前 Worktree 完成，不增加冷启动与合并开销。
+  - **值得再下派**：仅当子系统内部能切出 **≥ 2 个文件边界完全不重叠**、体量较大且各自有独立 `verify_cmd` 的模块（或可把体力活/专用模态下放给便宜模型与多模态模型）时，才通过 **`baton spawn`** 向下派生 `LEAF`（或 `MANAGER`）子节点，自己负责顶层契约与跨模块集成验收。
   - 每个子节点的 `allowed_paths` 必须是你自身 `allowed_paths` 的子集；
   - 深度不得超过 `policy.max_depth`，并行额度由 Runtime 硬性校验；
   - 明确指定子节点的 `model`、`effort`（DSH 仅支持 `low|high|max`）与自动化验收命令 `verify_cmd`。

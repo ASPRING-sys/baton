@@ -644,6 +644,8 @@ class AgyCliAdapter:
             "--mode",
             "auto" if writable else "plan",
         ]
+        if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
+            cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
         # -p expects an argument. NDJSON keeps the entire prompt off the command line.
         message = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
         return PreparedInvocation(
