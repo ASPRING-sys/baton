@@ -248,21 +248,24 @@ def _prepare_commander_session(
     if auto and ((root and root.model == ModelKind.MOCK) or (not root and cfg.heavy_task_model == "mock")):
         raw = "mock"
 
-    ready: list[ModelKind] = []
+    enabled: list[ModelKind] = []
     profile = None
     if raw == "mock":
         model = ModelKind.MOCK
     else:
         info = detect_local_adapters(cfg)
-        blocked = set(info.get("disabled_by_config", ())) | set(info.get("cooling_models", ()))
+        disabled = set(info.get("disabled_by_config", ()))
+        blocked = set(info.get("cooling_models", ()))
         if existing:
             blocked.update(m.value for m in rt.get_cooled_down_models(run_id))
-        ready = [
+        enabled = [
             m for m in ModelKind
             if m in ROOT_AGENT_KINDS and m != ModelKind.HUMAN
-            and m.value in info["available_models"] and m.value not in blocked
+            and m.value in info["available_models"] and m.value not in disabled
             and getattr(cfg, f"{m.value}_enabled", False)
         ]
+        # Cooling is transient. Keep enabled providers visible for later wake-up.
+        ready = [m for m in enabled if m.value not in blocked]
         if auto:
             preferred = info.get("recommended_routing", {}).get("heavy", {}).get("model")
             if root and root.model in ready:
@@ -323,7 +326,7 @@ def _prepare_commander_session(
         rt,
         run_id,
         executor_fn=_executor,
-        available_models=ready,
+        available_models=enabled,
         default_effort=effort if profile else EffortLevel.HIGH,
     )
     session_holder["session"] = session
@@ -331,6 +334,14 @@ def _prepare_commander_session(
     profile_id = profile.profile_id if profile else None
     if root and root.model == model and (auto or raw == model.value or profile_id == session.commander_profile_id):
         profile_id = session.commander_profile_id
+        if profile_id and raw_effort:
+            # Translate tiers against the restored model, not its harness default.
+            saved_profile = resolve_profile(profile_id)
+            if saved_profile is None:
+                raise SystemExit(f"Unknown saved profile {profile_id}")
+            effort, error = translate_effort(saved_profile, raw_effort)
+            if error:
+                raise SystemExit(error)
         if raw_effort is None and (root.effort is not None or session.journal.commander_model == model):
             effort = session.commander_effort
 

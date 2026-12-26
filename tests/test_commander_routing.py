@@ -92,3 +92,23 @@ def test_failed_handoff_does_not_execute(prepare, monkeypatch):
     with pytest.raises(RuntimeError, match="handoff denied"):
         start("sol")
     assert start().commander_model == ModelKind.DSH
+
+
+def test_agy_resume_preserves_opus_and_translates_against_its_limits(prepare):
+    start, _, info = prepare
+    info["available_models"].append("antigravity")
+    start("opus-5.5", "fast")
+    resumed = start()
+    assert resumed.commander_profile_id == "agy/claude-opus-5.5"
+    assert resumed.commander_effort == EffortLevel.LOW
+    assert start(effort="extreme").commander_effort == EffortLevel.HIGH
+    assert "Swapped" in start().handle_slash_command("/swap neon fast")
+    assert start().commander_profile_id == "agy/gemini-4-neon"
+
+
+def test_automatic_selection_does_not_forget_temporarily_cooling_providers(prepare):
+    start, _, info = prepare
+    info["cooling_models"] = ["dsh"]
+    session = start()
+    assert session.commander_model == ModelKind.CODEX
+    assert ModelKind.DSH in session.available_models
