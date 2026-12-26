@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.14.0-orange" alt="Version: 0.14.0"></a>
 </p>
 
 # Baton
@@ -43,7 +43,8 @@ D:\my-app> baton chat
 | --- | --- |
 | 写到一半额度撞墙 | 自动识别限额、**解析真实恢复时间**，把半成品原地交给能力最接近的 AI 接着写——全程留在同一个终端里。 |
 | 买了多家 AI 却各自孤立 | **自动扫描本机已安装的 AI 命令行工具**，全部收入同一个算力池。 |
-| 旗舰额度被杂活烧光 | 由一个总负责人拆任务：**难活给强模型，样板和测试给快/省模型**，并行干完。 |
+| 旗舰额度被杂活烧光 | 真正的三层自主分权（**Root → Manager → Leaf**）：**难活给强模型，样板和测试给快/省模型**，并行干完；Manager 只在真的划算时才拆任务。 |
+| 图片、视频、音频也想顺手做 | 同一个池子里同时管理**代码、图片、视频、音频**供应商，生成后还会先校验素材再交付。 |
 | 多 AI 并行互相踩文件 | 每个 AI 都在**自己独立的仓库副本**（Git Worktree）里干活，必须通过范围检查和测试才能合并。 |
 | 怕 AI 把 `main` 改炸 | 任何 AI 都不会直接碰你的主分支，**只有你点头确认（`/finalize`）** 才会合入。 |
 | 额度恢复还要手动切回来 | 冷却到期后**自动归队**；替补也撞墙时还会先轻探测强模型有没有提前恢复，全程免手动开关。 |
@@ -68,6 +69,16 @@ baton pool                                  # 查看本机哪些 AI 处于可用
 baton demo                                  # 无需任何账号/Key，10 秒在浏览器看交互演示
 ```
 
+图片、视频、音频也可以进同一个池子（**代码 | 图片 | 视频 | 音频**）：
+
+```bash
+baton pool --modality all                            # 查看代码 + 多媒体供应商
+baton generate --modality image "黄昏时分的小木屋"
+baton verify-asset cabin.png                         # 校验生成文件真的可用
+```
+
+图片生成开箱即用：`agy` 自带 Nano-Banana 图像生成。想接自己的图片 / 视频 / 音频服务，在 `~/.baton/config.yaml` 的 `media_providers` 里声明即可。
+
 进入 `baton chat` 后的 4 个高频指令：
 
 | 输入 | 效果 |
@@ -90,14 +101,14 @@ Baton 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需
 | **OpenAI Codex**（GPT-6.3 Astra / GPT-6.2 Sol） | `npm install -g @openai/codex` → `codex login` | 直接复用你的 ChatGPT 订阅。 |
 | **Claude Code / Qwen Code / Kimi Code** | 安装对应 CLI 并登录一次（`claude`、`qwen`、`kimi`）。 | 其他任意命令行 AI 也可通过 `~/.baton/config.yaml` 的 `custom_providers` 接入。 |
 
-装完敲一行 `baton pool`，能看到列表就说明已经全部连上了。
+装完敲一行 `baton pool`，能看到列表就说明已经全部连上了。多媒体供应商写在 `~/.baton/config.yaml` 的 `media_providers` 中；`agy` 同时提供内置图像生成能力。
 
 ---
 
 ## 它是怎么工作的（说人话版）
 
 1. **你只在一个终端里把需求说清楚。**
-2. **总负责人把大任务拆成几块**，挑最合适的模型并行去做。
+2. **整棵任务树最多三层：Root → Manager → Leaf**（不划算时就不拆）。Root 总负责，Manager 可以把自己的部分继续拆给 Leaf 执行。Manager 只在真的划算时才拆——至少有两块彼此独立、文件不重叠、能分别验证的实质工作；小活或强耦合的活（通常 ≤2 个文件）直接自己动手。
 3. **每个 AI 在各自的隔离副本里写代码**，互不干扰，谁也覆盖不了谁。
 4. **交活前必须过 4 道硬检查**：没改不该碰的文件 → 做好回滚保存点 → 合并无冲突 → 跑通你的测试命令。
 5. **你验收满意再点头**，成果才会正式合入主分支。
@@ -187,6 +198,25 @@ flowchart TB
 </details>
 
 <details>
+<summary><b>三层自主分权（Root → Manager → Leaf）</b></summary>
+
+- **Root** 对整件事和最终汇报负责，可以派发 Manager 和/或 Leaf。
+- **Manager** 拥有自己的 Merge Buffer 和自主拆解权，但只在划算时才拆：至少要有两块文件边界不重叠、各自有独立验证命令的实质模块；小活或强耦合的活（通常 ≤2 个文件）直接自己实现。
+- **Leaf** 只负责执行契约，被 Runtime 硬性禁止再派生下级。
+- 每个节点都在自己的 Git Worktree 和允许路径内干活，再通过同一套四关 Merge Buffer 逐级向上汇合；树深受 `max_depth` 限制（默认 3）。
+
+</details>
+
+<details>
+<summary><b>多模态支持（代码 | 图片 | 视频 | 音频）</b></summary>
+
+- **一个池子，四种模态：** 默认是代码；`baton pool --modality all` 会把图片、视频、音频供应商也一并列出。
+- **生成 + 校验：** `baton generate --modality <image|video|audio> "<提示词>"` 生成素材，`baton verify-asset <文件>` 检查真实的格式、大小和尺寸（PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG），确认没问题再往下游用。
+- **自带或自接供应商：** 在 `~/.baton/config.yaml` 的 `media_providers` 里声明——支持 HTTP 接口（`http_openai_image`、`http_generic`）、本地 CLI（`cli`）以及内置的 `agy` 图像生成（`agy_image`，Nano-Banana）。旧配置里没有 `media_providers` 也完全兼容。
+
+</details>
+
+<details>
 <summary><b>额度恢复机制（三态熔断 + 唤醒探针）</b></summary>
 
 - **解析真实重置时间**：自动识别中英文报错里的 `try again in 23 minutes`、`resets at 4:19 PM`、`Retry-After: 1800`、`将于 16:19 重置`、`25分钟后再试` 等提示；没有给时间则进入短周期软冷却（默认 15 分钟指数退避），不再盲封 5 小时。
@@ -245,7 +275,9 @@ flowchart TB
 | --- | --- |
 | `baton chat` | 单终端交互式会话（自动 `git init`、自动发现 AI、同窗口活体换帅） |
 | `baton run "<任务>"` | 一行直跑任务并输出最终汇报 |
-| `baton pool [--probe] [--reset] [--json]` | 查看 / 主动探测 / 重置全局算力池 |
+| `baton pool [--modality all] [--probe] [--reset] [--json]` | 查看 / 主动探测 / 重置全局算力池（加 `--modality all` 可看代码 + 多媒体供应商） |
+| `baton generate --modality image\|video\|audio "<提示词>"` | 用当前最合适的供应商生成图片 / 视频 / 音频素材 |
+| `baton verify-asset <文件>` | 校验生成素材的真实格式、大小与尺寸 |
 | `baton setup [--install-mcp]` | 扫描本机 CLI、生成 `~/.baton/config.yaml`、可选注册 MCP |
 | `baton demo` · `baton serve` | 零 Key 互动演示 · 本机可视化大屏 |
 | `baton mcp --repo .` | 供 IDE 聊天接入的 MCP Server |
