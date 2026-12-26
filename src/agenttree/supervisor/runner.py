@@ -43,7 +43,12 @@ from agenttree.models import (
     SessionHandshake,
     WriteMode,
 )
-from agenttree.state_machine import check_changed_files_in_scope, compute_prune_plan
+from agenttree.state_machine import (
+    TERMINAL_STATUSES,
+    check_changed_files_in_scope,
+    compute_prune_plan,
+    get_ancestors,
+)
 from agenttree.store import InvariantViolationError, SQLiteTreeStore
 from agenttree.supervisor import ExecutionResult
 from agenttree.supervisor.adapters import get_adapter, is_codex_quota_exhausted
@@ -1112,6 +1117,32 @@ class TreeRuntime:
             diff_stat = (stat_proc.stdout or "").strip()[-1200:]
         return savepoint, diff_stat
 
+    def _reset_node_worktree(self, node: AgentNode, *, summarize: bool = False) -> str | None:
+        """Reset only the node's dedicated checkout. None means there was no checkout to reset."""
+        if not node.base_commit or not node.worktree_path or not Path(node.worktree_path).is_dir():
+            return None
+        manager = self.worktrees
+        wt = manager._assert_contained_path(Path(node.worktree_path))
+        branch = (
+            manager.buffer_branch_name(node.run_id, node.node_id)
+            if node.role == NodeRole.ROOT
+            else manager.work_branch_name(node.run_id, node.node_id)
+        )
+        manager._assert_worktree_identity(wt, branch)
+        base = manager._rev_parse(f"{node.base_commit}^{{commit}}", cwd=wt)
+        summary = ""
+        if summarize:
+            status = manager._run_git(["status", "--short"], cwd=wt).stdout
+            stat = manager._run_git(["diff", "--stat"], cwd=wt).stdout
+            summary = f"{status[:800]}\n{stat[-800:]}".strip()
+
+        # A Windows junction must be detached before any recursive Git cleanup.
+        manager._unlink_dependency_links(wt)
+        manager._run_git(["merge", "--abort"], cwd=wt, check=False)
+        manager._run_git(["reset", "--hard", base], cwd=wt)
+        manager._run_git(["clean", "-fdx"], cwd=wt)
+        return summary
+
     def handoff_node(
         self,
         *,
@@ -1121,6 +1152,7 @@ class TreeRuntime:
         to_effort: EffortLevel | None = None,
         reason: HandoffReason = HandoffReason.MANUAL_HANDOFF,
         note: str = "",
+        clean_rollback: bool | None = None,
         resume_with_adapter: bool = False,
         background_resume: bool = False,
         timeout_s: float = 180.0,
@@ -1131,6 +1163,8 @@ class TreeRuntime:
             node = self.store.get_node(run_id, node_id)
             if node is None:
                 raise RuntimeError(f"Node {node_id!r} not found in run {run_id!r}")
+            if node.terminating or node.status in TERMINAL_STATUSES:
+                raise InvariantViolationError(f"Cannot hand off terminal or terminating node {node_id!r}")
 
             if to_model != node.model:
                 self._enforce_parallel_quota(run_id, to_model)
@@ -1142,8 +1176,14 @@ class TreeRuntime:
                 live_tree.terminate_tree(exit_code=143)
                 live_tree.close()
 
-            # Create WIP savepoint commit in the node's isolated Worktree so zero work is lost
-            savepoint, diff_stat = self._create_handoff_savepoint(node, node.model, to_model, reason)
+            do_clean_rollback = (
+                reason == HandoffReason.ERROR_FALLBACK if clean_rollback is None else clean_rollback
+            )
+            discarded = self._reset_node_worktree(node, summarize=True) if do_clean_rollback else None
+            if discarded is not None:
+                savepoint, diff_stat = node.base_commit, ""
+            else:
+                savepoint, diff_stat = self._create_handoff_savepoint(node, node.model, to_model, reason)
 
             # Capture completed direct children already merged into this node's Merge Buffer
             all_nodes = self.store.list_nodes(run_id)
@@ -1165,8 +1205,12 @@ class TreeRuntime:
             # Build compact structured Handoff Packet (low token overhead for successor)
             summary_lines = [
                 f"[Handoff {node.model.value} -> {to_model.value} | reason={reason.value}]",
-                f"Contract: {node.contract.title} — {node.contract.goal}",
             ]
+            if discarded is not None:
+                summary_lines.append("[CLEAN ROLLBACK TO BASE]")
+                if discarded:
+                    summary_lines.append(f"Discarded changes:\n{discarded}")
+            summary_lines.append(f"Contract: {node.contract.title} — {node.contract.goal}")
             if savepoint:
                 summary_lines.append(f"Savepoint: {savepoint[:10]}")
             if node.buffer_branch:
@@ -1177,7 +1221,7 @@ class TreeRuntime:
                 summary_lines.append(f"WIP Diff Stat:\n{diff_stat}")
             if note.strip():
                 summary_lines.append(f"Note: {note.strip()}")
-            context_summary = "\n".join(summary_lines)[:8000]
+            context_summary = "\n".join(summary_lines)[:4000]
 
             record = HandoffRecord(
                 handoff_id=f"ho-{secrets.token_hex(5)}",
@@ -1232,6 +1276,102 @@ class TreeRuntime:
                 updated_node = self.store.get_node(run_id, node_id) or updated_node
 
         return updated_node, record, exec_res
+
+    def resume_run(
+        self,
+        run_id: str,
+        *,
+        new_root_agent: ModelKind | None = None,
+        clean_locks: bool = True,
+    ) -> dict[str, Any]:
+        """Recover interrupted work without restarting agents or replaying completed subtrees."""
+        with self._get_run_lock(run_id):
+            meta = self.store.get_run_meta(run_id)
+            if meta is None:
+                raise RuntimeError(f"Run {run_id!r} not found")
+            nodes = self.store.list_nodes(run_id)
+            root = nodes.get("root")
+            completed = {nid for nid, n in nodes.items() if n.status == NodeStatus.COMPLETED}
+            with self._lock:
+                live = {nid for rid, nid in self._live_trees if rid == run_id}
+
+            removed = []
+            if clean_locks:
+                directories = []
+                for nid, node in nodes.items():
+                    if nid in live:
+                        continue
+                    if node.worktree_path:
+                        directories.append(Path(node.worktree_path))
+                    if node.buffer_branch:
+                        directories.append(self.worktrees.buffer_dir(run_id, nid))
+                removed = self.worktrees.clean_stale_index_locks(directories)
+
+            recovered = []
+            for nid, node in sorted(nodes.items()):
+                if nid == "root" or nid in live:
+                    continue
+                if node.status not in (NodeStatus.RUNNING, NodeStatus.MERGING):
+                    continue
+                if completed.intersection(get_ancestors(nodes, nid)):
+                    continue
+                # merge_child releases the run lock during verification but holds the buffer lock.
+                if (
+                    node.status == NodeStatus.MERGING
+                    and node.parent_id
+                    and self._get_buffer_lock(run_id, node.parent_id).locked()
+                ):
+                    continue
+                self._reset_node_worktree(node)
+                target = NodeStatus.PAUSED if node.status == NodeStatus.RUNNING else NodeStatus.FAILED
+                self.store.transition_node(run_id, nid, target, reason="crash_recovery_reset")
+                with self.store._write_tx() as conn:
+                    self.store._append_event(
+                        conn,
+                        run_id=run_id,
+                        node_id=nid,
+                        event_type="CRASH_RECOVERY_RESET",
+                        payload={
+                            "from": node.status.value,
+                            "to": target.value,
+                            "base_commit": node.base_commit,
+                        },
+                    )
+                recovered.append(nid)
+
+            if root is not None and new_root_agent is not None and root.model != new_root_agent:
+                session = load_active_session(self.repo_root)
+                if session is None or session.run_id != run_id:
+                    session = SessionHandshake(
+                        run_id=run_id,
+                        repo_root=str(self.repo_root),
+                        base_branch=meta["base_branch"],
+                        base_commit=meta["base_commit"],
+                        db_path=str(self.db_path),
+                        policy=meta["policy"],
+                        root_agent=new_root_agent,
+                    )
+                else:
+                    session = SessionHandshake.model_validate(
+                        {**session.model_dump(), "root_agent": new_root_agent}
+                    )
+                root, _, _ = self.handoff_node(
+                    run_id=run_id,
+                    node_id="root",
+                    to_model=new_root_agent,
+                    reason=HandoffReason.QUOTA_EXHAUSTED,
+                    note="Root failover via atree resume",
+                    clean_rollback=False,
+                )
+                write_active_session(self.repo_root, session)
+
+            return {
+                "run_id": run_id,
+                "removed_locks": removed,
+                "recovered_nodes": recovered,
+                "preserved_completed": sorted(completed),
+                "root_agent": root.model.value if root else None,
+            }
 
     def handle_codex_quota_fallback(
         self,
