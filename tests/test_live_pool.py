@@ -125,6 +125,7 @@ def test_discover_local_ecosystem_from_extra_dirs(
     extra = tmp_path / "extra"
     extra.mkdir()
     cli_names = {
+        "agy": "agy.cmd",
         "codex": "codex.cmd",
         "claude": "claude.cmd",
         "dsh": "dsh.cmd",

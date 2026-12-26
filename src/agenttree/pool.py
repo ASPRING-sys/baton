@@ -28,6 +28,7 @@ from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
 from agenttree.resilience import (
     CAPABILITY_TIERS,
     FallbackDecision,
+    classify_provider_error,
     select_handoff_candidate,
 )
 
@@ -38,7 +39,7 @@ ProbeFn = Callable[[ModelKind], tuple[bool, str]]
 
 _MIN_RESET_SECONDS = 30.0
 _MAX_RESET_SECONDS = 86400.0
-_DEFAULT_COOLDOWN_SECONDS = 1800.0
+_DEFAULT_COOLDOWN_SECONDS = 900.0
 _DEFAULT_PROBE_INTERVAL_SECONDS = 60.0
 _MAX_CONSECUTIVE_FAILURES = 3
 
@@ -63,11 +64,6 @@ _ZH_CLOCK_RESET_RE = re.compile(
     r"(?:将于|预计|在|于)?\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*(?:重置|恢复|解锁|可用)"
 )
 _IN_DURATION_RE = re.compile(r"\bin\s+([^.;\n]{1,80})", re.IGNORECASE)
-_DEPRECATED_RE = re.compile(
-    r"model_not_found|model[\s_-]?deprecated|not supported.*model|"
-    r"\b404\b.*\bmodel\b|does not exist",
-    re.IGNORECASE,
-)
 _ELIGIBLE_MODELS = frozenset(model for model, _effort in CAPABILITY_TIERS)
 _EFFORT_STRENGTH: dict[EffortLevel, int] = {
     EffortLevel.MAX: 4,
@@ -77,6 +73,7 @@ _EFFORT_STRENGTH: dict[EffortLevel, int] = {
     EffortLevel.LOW: 0,
 }
 _MODEL_PREF: dict[ModelKind, int] = {
+    ModelKind.ANTIGRAVITY: 1,
     ModelKind.DSH_PRO: 0,
     ModelKind.CLAUDE: 1,
     ModelKind.CODEX: 2,
@@ -228,7 +225,7 @@ def _coerce_model(value: ModelKind | str) -> ModelKind:
     text = str(value).strip()
     if ":" in text:
         text = text.split(":", 1)[0]
-    return ModelKind(text.casefold())
+    return ModelKind.ANTIGRAVITY if text.casefold() == "agy" else ModelKind(text.casefold())
 
 
 def _normalize_models(
@@ -338,6 +335,14 @@ def _default_probe_executable(model: ModelKind) -> Path | None:
             if candidate.is_file():
                 return candidate
         return None
+    if model == ModelKind.ANTIGRAVITY:
+        found = _resolve_binary(("agy", "agy.exe", "agy.cmd"))
+        local = os.environ.get("LOCALAPPDATA")
+        if found is None and local:
+            candidate = Path(local) / "agy" / "bin" / "agy.exe"
+            if candidate.is_file():
+                return candidate
+        return found
     by_model = {
         ModelKind.CLAUDE: ("claude", "claude.cmd"),
         ModelKind.GEMINI: ("gemini", "gemini.cmd"),
@@ -348,6 +353,13 @@ def _default_probe_executable(model: ModelKind) -> Path | None:
     return _resolve_binary(names) if names is not None else None
 
 
+def _is_deprecated(model: ModelKind, text: str) -> bool:
+    return (
+        re.search(r"\bmodel[\s_-]?deprecated\b", text, re.I) is not None
+        or classify_provider_error(model, 1, text, "") == "MODEL_DEPRECATED"
+    )
+
+
 def _default_probe(
     model: ModelKind,
     *,
@@ -356,7 +368,7 @@ def _default_probe(
 ) -> tuple[bool, str]:
     executable = _default_probe_executable(model)
     if executable is None:
-        return False, f"{model.value} executable not found for wake-up probe"
+        return False, f"inconclusive: {model.value} executable not found for wake-up probe"
 
     prompt: str | None = None
     if model == ModelKind.CODEX:
@@ -371,8 +383,15 @@ def _default_probe(
         prompt = "Reply with OK only. Do not use tools."
     elif model == ModelKind.CLAUDE:
         cmd = [str(executable), "-p", "Reply with OK only. Do not use tools."]
+    elif model == ModelKind.ANTIGRAVITY:
+        cmd = [
+            str(executable),
+            "--model", "gemini-4-neon-low",
+            "--mode", "plan",
+            "-p", "Reply with OK only. Do not use tools.",
+        ]
     else:
-        cmd = [str(executable), "--version"]
+        return False, f"inconclusive: {model.value} has no quota probe"
 
     try:
         proc = subprocess.run(
@@ -387,13 +406,18 @@ def _default_probe(
             check=False,
         )
     except subprocess.TimeoutExpired:
-        return False, f"{model.value} wake-up probe timed out after {timeout_s}s"
+        return False, f"inconclusive: {model.value} wake-up probe timed out after {timeout_s}s"
     except Exception as exc:
-        return False, f"{model.value} wake-up probe failed to start: {exc}"
+        return False, f"inconclusive: {model.value} wake-up probe failed to start: {exc}"
 
     combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".strip()
     if proc.returncode == 0:
-        return True, f"{model.value} probe succeeded"
+        if (proc.stdout or "").strip().casefold() == "ok":
+            return True, f"{model.value} probe succeeded"
+        if classify_provider_error(model, 1, combined, "") not in (
+            "QUOTA_COOLDOWN", "MODEL_DEPRECATED"
+        ):
+            return False, f"inconclusive: {model.value} did not reply OK"
     detail = combined[-300:] if combined else f"exit code {proc.returncode}"
     return False, f"{model.value} probe failed: {detail}"
 
@@ -412,16 +436,17 @@ class GlobalComputePool:
                 path = Path.home() / ".agenttree" / "pool_state.json"
         self.state_path = path
         self._models: dict[str, PoolModelEntry] = {}
-        self._load()
+        # supervisor imports pool via its adapters during package initialization.
+        from agenttree.supervisor.locks import FileMutex
+
+        self._mutex = FileMutex(path.with_name(path.name + ".lock"))
 
     # ------------------------------------------------------------------ state I/O
     def _load(self) -> None:
         self._models.clear()
         try:
-            if not self.state_path.is_file():
-                return
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, ValueError):
+        except (FileNotFoundError, ValueError):
             return
         if not isinstance(raw, dict):
             return
@@ -460,20 +485,18 @@ class GlobalComputePool:
 
     def _refresh_entry(self, entry: PoolModelEntry, now_ts: float) -> bool:
         if (
-            entry.state == "COOLDOWN"
+            entry.state in ("COOLDOWN", "UNAVAILABLE")
             and entry.cooldown_until is not None
-            and now_ts >= entry.cooldown_until
         ):
+            # Older state files also assigned a timer to deprecated models.
+            if entry.state == "UNAVAILABLE" and _is_deprecated(entry.model, entry.last_error):
+                entry.cooldown_until = None
+                return True
+            if now_ts < entry.cooldown_until:
+                return False
             entry.state = "HALF_OPEN"
             return True
         return False
-
-    def _effective_state(self, model: ModelKind, now_ts: float) -> tuple[str, bool]:
-        entry = self._models.get(model.value)
-        if entry is None:
-            return "HEALTHY", False
-        changed = self._refresh_entry(entry, now_ts)
-        return entry.state, changed
 
     def _apply_failure(
         self,
@@ -486,7 +509,10 @@ class GlobalComputePool:
         if explicit_cooldown_s is None:
             parsed = parse_quota_reset_seconds(text, now=now_ts)
             cooldown_s = (
-                parsed if parsed is not None else _DEFAULT_COOLDOWN_SECONDS
+                parsed if parsed is not None else min(
+                    _MAX_RESET_SECONDS,
+                    _DEFAULT_COOLDOWN_SECONDS * 2 ** min(entry.consecutive_failures, 7),
+                )
             )
         else:
             cooldown_s = max(0.0, float(explicit_cooldown_s))
@@ -496,10 +522,10 @@ class GlobalComputePool:
         entry.last_failure_at = now_ts
         entry.cooldown_until = now_ts + cooldown_s
         entry.last_error = text[:800]
-        if (
-            _DEPRECATED_RE.search(text) is not None
-            or entry.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES
-        ):
+        if _is_deprecated(entry.model, text):
+            entry.cooldown_until = None
+            entry.state = "UNAVAILABLE"
+        elif entry.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
             entry.state = "UNAVAILABLE"
         else:
             entry.state = "COOLDOWN"
@@ -557,15 +583,17 @@ class GlobalComputePool:
                 explicit = float(candidate)
                 break
 
-        entry = self._get_or_create(model_kind)
-        self._apply_failure(
-            entry,
-            text,
-            now_ts,
-            explicit_cooldown_s=explicit,
-        )
-        self._save()
-        return entry
+        with self._mutex:
+            self._load()
+            entry = self._get_or_create(model_kind)
+            self._apply_failure(
+                entry,
+                text,
+                now_ts,
+                explicit_cooldown_s=explicit,
+            )
+            self._save()
+            return entry
 
     def record_success(
         self,
@@ -583,15 +611,21 @@ class GlobalComputePool:
             first = args[0]
             if isinstance(first, (int, float, datetime)):
                 now_ts = _coerce_now(first)
-        entry = self._get_or_create(model_kind)
+        with self._mutex:
+            self._load()
+            entry = self._get_or_create(model_kind)
+            self._apply_success(entry, now_ts)
+            self._save()
+            return entry
+
+    @staticmethod
+    def _apply_success(entry: PoolModelEntry, now_ts: float) -> None:
         entry.state = "HEALTHY"
         entry.consecutive_failures = 0
         entry.failure_count = 0
         entry.cooldown_until = None
         entry.last_error = ""
         entry.last_success_at = now_ts
-        self._save()
-        return entry
 
     def reset_model(
         self,
@@ -600,12 +634,14 @@ class GlobalComputePool:
         now: float | datetime | None = None,
     ) -> None:
         del now
-        if model is None:
-            self._models.clear()
-        else:
-            model_kind = _coerce_model(model)
-            self._models.pop(model_kind.value, None)
-        self._save()
+        with self._mutex:
+            self._load()
+            if model is None:
+                self._models.clear()
+            else:
+                model_kind = _coerce_model(model)
+                self._models.pop(model_kind.value, None)
+            self._save()
 
     def get_status(
         self,
@@ -614,6 +650,11 @@ class GlobalComputePool:
     ) -> dict[str, Any]:
         now_ts = _coerce_now(now)
         models = _normalize_models(available_models)
+        with self._mutex:
+            self._load()
+            return self._status(models, now_ts)
+
+    def _status(self, models: list[ModelKind], now_ts: float) -> dict[str, Any]:
         if not models:
             models = [
                 ModelKind(key)
@@ -681,8 +722,26 @@ class GlobalComputePool:
     ) -> tuple[bool, str]:
         model_kind = _coerce_model(model)
         now_ts = _coerce_now(now)
-        entry = self._get_or_create(model_kind)
-        self._refresh_entry(entry, now_ts)
+        return self._probe(model_kind, now_ts, workdir, timeout_s, probe_fn)
+
+    def _probe(
+        self, model_kind: ModelKind, now_ts: float, workdir: Path | str | None,
+        timeout_s: float, probe_fn: ProbeFn | None,
+        *, automatic: bool = False, interval: float | None = None,
+    ) -> tuple[bool, str]:
+        with self._mutex:
+            self._load()
+            entry = self._get_or_create(model_kind)
+            self._refresh_entry(entry, now_ts)
+            if automatic and (
+                entry.state not in ("HALF_OPEN", "COOLDOWN")
+                or (interval is not None and entry.last_probe_at is not None
+                    and now_ts - entry.last_probe_at < interval)
+            ):
+                return False, ""
+            entry.last_probe_at = now_ts
+            reserved = entry.model_copy()
+            self._save()
 
         if probe_fn is None:
             workdir_path = Path(workdir) if workdir is not None else None
@@ -703,28 +762,23 @@ class GlobalComputePool:
             ok = False
             detail = f"probe exception: {exc}"
 
-        entry.last_probe_at = now_ts
-        if ok:
-            entry.state = "HEALTHY"
-            entry.consecutive_failures = 0
-            entry.failure_count = 0
-            entry.cooldown_until = None
-            entry.last_error = ""
-            entry.last_success_at = now_ts
+        with self._mutex:
+            self._load()
+            entry = self._models.get(model_kind.value)
+            if entry is None or entry != reserved:
+                return False, "probe superseded by a newer pool update"
             entry.notes = detail[:300]
+            if ok:
+                self._apply_success(entry, now_ts)
+            elif not detail.startswith(("inconclusive:", "probe exception:")):
+                kind = classify_provider_error(model_kind, 1, detail, "")
+                if kind == "QUOTA_COOLDOWN" or _is_deprecated(model_kind, detail) or (
+                    kind == "TASK_ERROR"
+                    and re.search(r"still cooling|retry-after", detail, re.I)
+                ):
+                    self._apply_failure(entry, detail, now_ts)
             self._save()
-            return True, detail or "probe succeeded"
-
-        self._apply_failure(
-            entry,
-            detail,
-            now_ts,
-            explicit_cooldown_s=None,
-        )
-        # _apply_failure preserves last_probe_at because it only mutates
-        # failure/cooldown fields.
-        self._save()
-        return False, detail or "probe failed"
+            return ok, detail or ("probe succeeded" if ok else "probe inconclusive")
 
     # ---------------------------------------------------------------- selection
     def _model_tier_for(
@@ -795,14 +849,8 @@ class GlobalComputePool:
         available = _normalize_models(available_models)
         now_ts = _coerce_now(now)
 
-        refresh_changed = False
-        model_states: dict[ModelKind, str] = {}
-        for model in available:
-            state, changed = self._effective_state(model, now_ts)
-            model_states[model] = state
-            refresh_changed = refresh_changed or changed
-        if refresh_changed:
-            self._save()
+        snapshot = self.get_status(available, now_ts)["models"]
+        model_states = {model: snapshot[model.value]["state"] for model in available}
 
         failed_tier = CAPABILITY_TIERS.get((failed_kind, effort), 2)
         non_healthy = {
@@ -839,8 +887,7 @@ class GlobalComputePool:
         for model in available:
             if model == failed_kind or model not in _ELIGIBLE_MODELS:
                 continue
-            entry = self._models.get(model.value)
-            if entry is None or entry.state not in ("HALF_OPEN", "COOLDOWN"):
+            if model_states[model] not in ("HALF_OPEN", "COOLDOWN"):
                 continue
             tier_info = self._model_tier_for(model, effort)
             if tier_info is None:
@@ -865,21 +912,13 @@ class GlobalComputePool:
         )
 
         for _same_tier_rank, candidate_tier, candidate_effort, model in wakeable:
-            entry = self._models[model.value]
-            if (
-                min_probe_interval_s is not None
-                and entry.last_probe_at is not None
-                and (now_ts - entry.last_probe_at)
-                < float(min_probe_interval_s)
-            ):
-                continue
-            ok, detail = self.probe_model(
-                model,
-                workdir=workdir,
-                timeout_s=timeout_s,
-                probe_fn=probe_fn,
-                now=now_ts,
+            ok, detail = self._probe(
+                model, now_ts, workdir, timeout_s, probe_fn,
+                automatic=True, interval=min_probe_interval_s,
             )
+            if not detail:
+                continue
+            state = self.get_status(model, now_ts)["models"][model.value]["state"]
             probe_log.append(
                 {
                     "model": model.value,
@@ -887,10 +926,10 @@ class GlobalComputePool:
                     "detail": detail,
                     "message": detail,
                     "timestamp": now_ts,
-                    "state": "HEALTHY" if ok else "COOLDOWN",
+                    "state": state,
                 }
             )
-            if ok:
+            if ok and state == "HEALTHY":
                 strategy = (
                     "PEER_SWAP"
                     if candidate_tier == failed_tier
@@ -916,11 +955,10 @@ class GlobalComputePool:
 
         # Step 3: standard fallback after probes, plus earliest known quota reset.
         # Re-read effective states because failed probes may have changed them.
-        cooled_for_fallback: set[ModelKind] = set()
-        for model in available:
-            state, _changed = self._effective_state(model, now_ts)
-            if state != "HEALTHY":
-                cooled_for_fallback.add(model)
+        snapshot = self.get_status(available, now_ts)["models"]
+        cooled_for_fallback = {
+            model for model in available if snapshot[model.value]["state"] != "HEALTHY"
+        }
         fallback = select_handoff_candidate(
             failed_model=failed_kind,
             failed_effort=effort,
@@ -932,19 +970,12 @@ class GlobalComputePool:
             allow_downgrade_manager=allow_downgrade_manager,
         )
 
-        earliest: float | None = None
-        for model in available:
-            entry = self._models.get(model.value)
-            if entry is None:
-                continue
-            self._refresh_entry(entry, now_ts)
-            if (
-                entry.cooldown_until is not None
-                and entry.cooldown_until > now_ts
-                and entry.state in ("COOLDOWN", "HALF_OPEN", "UNAVAILABLE")
-            ):
-                if earliest is None or entry.cooldown_until < earliest:
-                    earliest = entry.cooldown_until
+        earliest = min(
+            (reset for model in cooled_for_fallback
+             if (reset := snapshot[model.value]["cooldown_until"]) is not None
+             and reset > now_ts),
+            default=None,
+        )
 
         return WakeupSelectionResult(
             decision=fallback,
