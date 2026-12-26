@@ -21,6 +21,14 @@ from typing import Any, Callable, Protocol, Sequence, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from agenttree.catalog import (
+    ComputeProfile,
+    default_profile_for_provider,
+    format_pool_table,
+    list_installed_profiles,
+    resolve_profile,
+    translate_effort,
+)
 from agenttree.handshake import load_active_session, write_active_session
 from agenttree.models import (
     EffortLevel,
@@ -415,6 +423,7 @@ class CommanderSession:
         self.max_failovers = max(1, int(max_failovers))
         self.journal = journal if journal is not None else load_journal(self.repo_root, self.run_id)
         self.exit_requested = False
+        self.commander_profile_id: str | None = None
         self.commander_model, self.commander_effort = self.pick_initial_commander()
 
     # -- properties ---------------------------------------------------------
@@ -437,6 +446,8 @@ class CommanderSession:
         effort = root.effort or self.default_effort
         self.commander_model = model
         self.commander_effort = effort
+        profile = default_profile_for_provider(model)
+        self.commander_profile_id = profile.profile_id if profile is not None else None
         return model, effort
 
     def swap_commander(
@@ -493,9 +504,22 @@ class CommanderSession:
 
         self.commander_model = target_model
         self.commander_effort = target_effort
+        profile = default_profile_for_provider(target_model)
+        self.commander_profile_id = profile.profile_id if profile is not None else None
         return updated_node, record
 
     # -- pool helpers -------------------------------------------------------
+
+    def installed_profiles(self) -> list[ComputeProfile]:
+        return list_installed_profiles(self.available_models)
+
+    def _active_prompt_label(self) -> str:
+        if self.commander_profile_id:
+            for profile in self.installed_profiles():
+                if profile.profile_id == self.commander_profile_id:
+                    eff = self.commander_effort.value if self.commander_effort else "default"
+                    return f"{profile.harness}/{profile.model_name}:{eff}"
+        return _model_label(self.commander_model, self.commander_effort)
 
     def _record_pool_failure(self, model: ModelKind, error_kind: str, reason: str) -> None:
         try:
@@ -893,16 +917,38 @@ class CommanderSession:
             return (
                 "Commander slash commands:\n"
                 "  /help                 Show this help\n"
-                "  /pool                 Show active commander, pool health, and cooled models\n"
+                "  /pool [--json]        Show numbered harness/model pool table (or JSON)\n"
                 "  /tree                 Show live AgentTree state as JSON\n"
-                "  /swap <model>[:<effort>]  Manually hand off Root to another model\n"
+                "  /swap <# | harness/model> [fast|balanced|deep|extreme|<native>]  "
+                "Manually hand off Root to another model\n"
                 "  /report               Show run efficiency report\n"
                 "  /finalize             Merge verified root/buffer onto base branch\n"
                 "  /exit                 Close the commander REPL"
             )
 
         if cmd == "/pool":
-            return json.dumps(self._pool_snapshot(), indent=2, ensure_ascii=False)
+            if "--json" in args:
+                return json.dumps(self._pool_snapshot(), indent=2, ensure_ascii=False)
+            pool_status: dict[str, Any] | None = None
+            try:
+                get_status = getattr(self.pool, "get_status", None)
+                if callable(get_status):
+                    raw_status = get_status(self.available_models)
+                    if isinstance(raw_status, dict):
+                        pool_status = raw_status
+            except Exception:
+                pool_status = None
+            profiles = self.installed_profiles()
+            table = format_pool_table(
+                profiles,
+                pool_status,
+                active_profile_id=self.commander_profile_id,
+                active_effort=self.commander_effort,
+            )
+            return (
+                f"{table}\n"
+                "Tip: /swap <#> [fast|balanced|deep|extreme|<native>]"
+            )
 
         if cmd == "/tree":
             return json.dumps(self.rt.get_tree_view(self.run_id), indent=2, ensure_ascii=False)
@@ -914,44 +960,61 @@ class CommanderSession:
                     f"{_model_label(self.commander_model, self.commander_effort)}"
                 )
             spec = args[0]
-            effort: EffortLevel | None = None
+            raw_effort: str | None = None
+            model_part = spec
             if ":" in spec:
                 model_part, effort_part = spec.split(":", 1)
-                try:
-                    effort = EffortLevel(effort_part) if effort_part else None
-                except ValueError:
+                if effort_part:
+                    raw_effort = effort_part
+                elif len(args) > 1:
+                    raw_effort = args[1]
+            elif len(args) > 1:
+                raw_effort = args[1]
+
+            profiles = self.installed_profiles()
+            target_profile = resolve_profile(model_part, profiles)
+            effort: EffortLevel | None = None
+            if target_profile is None:
+                if model_part.strip().casefold() == "mock":
+                    target_model = ModelKind.MOCK
+                    if raw_effort is not None:
+                        try:
+                            effort = EffortLevel(raw_effort.strip().casefold())
+                        except ValueError:
+                            return (
+                                f"Invalid effort {raw_effort!r}. "
+                                f"Valid: {[e.value for e in EffortLevel]}"
+                            )
+                    else:
+                        effort = self.commander_effort or self.default_effort
+                else:
+                    known_builtin = resolve_profile(model_part, None)
+                    valid_kind: ModelKind | None = None
+                    try:
+                        valid_kind = ModelKind(model_part)
+                    except ValueError:
+                        try:
+                            valid_kind = ModelKind(model_part.strip().casefold())
+                        except ValueError:
+                            valid_kind = None
+                    if known_builtin is not None or (
+                        valid_kind is not None and valid_kind != ModelKind.MOCK
+                    ):
+                        return (
+                            f"Model {model_part!r} is not installed/enabled in the local pool. "
+                            f"Available: "
+                            f"{[f'{i}:{p.profile_id}' for i, p in enumerate(profiles, 1)]}"
+                        )
                     return (
-                        f"Invalid effort {effort_part!r}. "
-                        f"Valid: {[e.value for e in EffortLevel]}"
+                        f"Invalid model {model_part!r}. "
+                        f"Valid: {[m.value for m in ModelKind]}"
                     )
             else:
-                model_part = spec
-                if len(args) > 1:
-                    try:
-                        effort = EffortLevel(args[1])
-                    except ValueError:
-                        return (
-                            f"Invalid effort {args[1]!r}. "
-                            f"Valid: {[e.value for e in EffortLevel]}"
-                        )
-            try:
-                target_model = ModelKind(model_part)
-            except ValueError:
-                return (
-                    f"Invalid model {model_part!r}. "
-                    f"Valid: {[m.value for m in ModelKind]}"
-                )
-            if (
-                self.available_models
-                and target_model not in self.available_models
-                and target_model != ModelKind.MOCK
-            ):
-                return (
-                    f"Model {target_model.value!r} is not installed/enabled in the local pool. "
-                    f"Available: {[m.value for m in self.available_models]}"
-                )
-            if effort is None:
-                effort = self.commander_effort or self.default_effort
+                translated_effort, err = translate_effort(target_profile, raw_effort)
+                if err:
+                    return err
+                target_model = target_profile.provider
+                effort = translated_effort
             old_label = _model_label(self.commander_model, self.commander_effort)
             try:
                 _node, record = self.swap_commander(
@@ -962,6 +1025,9 @@ class CommanderSession:
                 )
             except Exception as exc:
                 return f"/swap failed: {type(exc).__name__}: {exc}"
+            self.commander_profile_id = (
+                target_profile.profile_id if target_profile is not None else None
+            )
             return (
                 f"Swapped commander {old_label} -> "
                 f"{_model_label(target_model, effort)} (handoff {record.handoff_id})"
@@ -1019,7 +1085,7 @@ class CommanderSession:
         emit = output_fn if output_fn is not None else print
         self.exit_requested = False
         while not self.exit_requested:
-            prompt_label = f"[{_model_label(self.commander_model, self.commander_effort)}] you> "
+            prompt_label = f"[{self._active_prompt_label()}] you> "
             try:
                 raw = read_line(prompt_label)
             except (EOFError, KeyboardInterrupt):

@@ -11,6 +11,11 @@ except ImportError:  # Python 3.13 removed the AbstractSet alias.
 
 from pydantic import BaseModel, ConfigDict
 
+from agenttree.catalog import (
+    default_profile_for_provider,
+    to_thinking_tier,
+    translate_effort,
+)
 from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
 
 _QUOTA_EXHAUSTED_PATTERN = re.compile(
@@ -153,6 +158,26 @@ class FallbackDecision(BaseModel):
     reason_text: str = ""
 
 
+def _catalog_supported_effort(
+    model: ModelKind,
+    effort: EffortLevel,
+) -> EffortLevel:
+    """Translate an effort that the model's catalog profile does not accept."""
+    profile = default_profile_for_provider(model)
+    if (
+        profile is not None
+        and profile.supported_efforts
+        and effort not in profile.supported_efforts
+    ):
+        translated, error = translate_effort(
+            profile,
+            to_thinking_tier(effort, for_auto_fallback=True),
+        )
+        if error is None and translated is not None:
+            return translated
+    return effort
+
+
 def select_handoff_candidate(
     *,
     failed_model: ModelKind,
@@ -196,6 +221,7 @@ def select_handoff_candidate(
     )
     if peers:
         m, e, _ = peers[0]
+        e = _catalog_supported_effort(m, e)
         return FallbackDecision(
             strategy="PEER_SWAP",
             to_model=m,
@@ -229,6 +255,7 @@ def select_handoff_candidate(
     if node_role == NodeRole.MANAGER:
         if stronger and allow_upgrade:
             m, e, t = stronger[0]
+            e = _catalog_supported_effort(m, e)
             return FallbackDecision(
                 strategy="UPGRADE_FALLBACK",
                 to_model=m,
@@ -241,6 +268,7 @@ def select_handoff_candidate(
             )
         if weaker:
             m, e, t = weaker[0]
+            e = _catalog_supported_effort(m, e)
             return FallbackDecision(
                 strategy="DOWNGRADE_FALLBACK",
                 to_model=m,
@@ -259,6 +287,7 @@ def select_handoff_candidate(
     else:
         if failed_tier <= 2 and weaker:
             m, e, t = weaker[0]
+            e = _catalog_supported_effort(m, e)
             return FallbackDecision(
                 strategy="DOWNGRADE_FALLBACK",
                 to_model=m,
@@ -271,6 +300,7 @@ def select_handoff_candidate(
             )
         if stronger and allow_upgrade:
             m, e, t = stronger[0]
+            e = _catalog_supported_effort(m, e)
             return FallbackDecision(
                 strategy="UPGRADE_FALLBACK",
                 to_model=m,
@@ -283,6 +313,7 @@ def select_handoff_candidate(
             )
         if weaker:
             m, e, t = weaker[0]
+            e = _catalog_supported_effort(m, e)
             return FallbackDecision(
                 strategy="DOWNGRADE_FALLBACK",
                 to_model=m,
