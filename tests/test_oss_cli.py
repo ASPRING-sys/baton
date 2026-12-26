@@ -207,10 +207,14 @@ def test_detect_local_adapters_recognizes_claude_toggle(tmp_path: Path) -> None:
     assert "claude" not in info_off["available_models"]
 
 
-def test_bare_atree_prints_quickstart_and_version_is_0_11_0(
+def test_bare_atree_prints_quickstart_and_version_matches_pyproject(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert __version__ == "0.11.0"
+    import tomllib
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected_version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert __version__ == expected_version
     assert cli_main([]) == 0
     out = capsys.readouterr().out
     for token in (
