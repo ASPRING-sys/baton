@@ -125,11 +125,11 @@ AgentTree is the only option in this table that treats *every* CLI on your machi
 | --- | --- | --- | --- | --- |
 | **DeepSeek DSH NEXT** (V4.1-Flash) | `--profile headless --patch <profile.yml> --permission-mode <read-only\|workspace-write> --approval-policy never --json -` | ✅ Measured (`--json` NDJSON `step_end`) | ✅ `cacheRead`/`cacheWrite` | **Live-Verified** |
 | **DeepSeek DSH NEXT** (V4-Pro) | `--profile headless --patch <self-contained overlay> --permission-mode <…> --approval-policy never --json -` | ✅ Measured | ✅ `cacheRead`/`cacheWrite` | **Live-Verified** |
-| **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral -s <sandbox> -` | ✅ Measured (JSON usage) | ✅ prompt cache | **Live-Verified** |
-| **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ Measured (JSON usage) | ✅ `cache_read` | Flag-Aligned & Unit-Tested |
-| **Gemini CLI** | `gemini -p --output-format json [--yolo]` | ✅ Measured (JSON usage) | ⚠️ best-effort | Flag-Aligned & Unit-Tested |
-| **Qwen Code** | `qwen -p --output-format json [--yolo]` | ✅ Measured (JSON usage) | ⚠️ best-effort | Flag-Aligned & Unit-Tested |
-| **Kimi Code CLI** | `kimi -p [--yolo]` | ⚠️ plain-text summary → estimate fallback | ❌ estimate fallback | Flag-Aligned & Unit-Tested |
+| **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral --json [--no-subagents] -s <sandbox> -` | ✅ Measured (`--json` `turn.completed`) | ✅ `cached_input_tokens` | **Live-Verified** |
+| **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ Measured (`usage`) | ✅ `cache_read_input_tokens` | Flag-Aligned & Unit-Tested |
+| **Gemini CLI** | `gemini -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
+| **Qwen Code** | `qwen -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
+| **Kimi Code CLI** | `kimi --print --output-format stream-json [--auto]` | ✅ JSONL / estimate fallback | ⚠️ provider-dependent | Flag-Aligned & Unit-Tested |
 
 > **Status legend.** **Live-Verified** = exercised against a real binary with measured token + cache accounting in a full run. **Flag-Aligned & Unit-Tested** = adapter flags match the vendor's documented headless interface and are covered by unit tests, but not yet exercised end-to-end against a live binary. When a provider does not expose cache or usage, AgentTree falls back to a deterministic local estimate — and *marks it as estimated* in the ledger so you never confuse a guess with a measurement.
 

@@ -125,11 +125,11 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | **DeepSeek DSH NEXT**（V4.1-Flash） | `--profile headless --patch <profile.yml> --permission-mode <read-only\|workspace-write> --approval-policy never --json -` | ✅ 实测（`--json` NDJSON `step_end`） | ✅ `cacheRead`/`cacheWrite` | **实测验证** |
 | **DeepSeek DSH NEXT**（V4-Pro） | `--profile headless --patch <自包含 overlay> --permission-mode <…> --approval-policy never --json -` | ✅ 实测 | ✅ `cacheRead`/`cacheWrite` | **实测验证** |
-| **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral -s <sandbox> -` | ✅ 实测（JSON usage） | ✅ prompt cache | **实测验证** |
-| **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ 实测（JSON usage） | ✅ `cache_read` | 参数对齐 & 单测覆盖 |
-| **Gemini CLI** | `gemini -p --output-format json [--yolo]` | ✅ 实测（JSON usage） | ⚠️ 尽力而为 | 参数对齐 & 单测覆盖 |
-| **Qwen Code** | `qwen -p --output-format json [--yolo]` | ✅ 实测（JSON usage） | ⚠️ 尽力而为 | 参数对齐 & 单测覆盖 |
-| **Kimi Code CLI** | `kimi -p [--yolo]` | ⚠️ 纯文本摘要 → 估算回退 | ❌ 估算回退 | 参数对齐 & 单测覆盖 |
+| **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral --json [--no-subagents] -s <sandbox> -` | ✅ 实测（`--json` `turn.completed`） | ✅ `cached_input_tokens` | **实测验证** |
+| **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ 实测（`usage`） | ✅ `cache_read_input_tokens` | 参数对齐 & 单测覆盖 |
+| **Gemini CLI** | `gemini -p "" --output-format json [--yolo]` | ✅ 实测（`stats.models`） | ✅ `tokens.cached` | 参数对齐 & 单测覆盖 |
+| **Qwen Code** | `qwen -p "" --output-format json [--yolo]` | ✅ 实测（`stats.models`） | ✅ `tokens.cached` | 参数对齐 & 单测覆盖 |
+| **Kimi Code CLI** | `kimi --print --output-format stream-json [--auto]` | ✅ JSONL / 估算回退 | ⚠️ 视版本而定 | 参数对齐 & 单测覆盖 |
 
 > **状态图例。** **实测验证** = 已在真实二进制上跑通完整运行，并取得实测 Token 与缓存账本。**参数对齐 & 单测覆盖** = 适配器参数与厂商文档化的无头接口一致、且已由单元测试覆盖，但尚未针对真实二进制做端到端演练。当厂商不暴露缓存或用量时，AgentTree 会回退到确定性的本地估算——并*在账本中明确标注为「估算」*，让你绝不会把猜测误当成实测。
 
