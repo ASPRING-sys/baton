@@ -789,11 +789,13 @@ def cmd_config(args: argparse.Namespace) -> int:
     if getattr(args, "routing_strategy", None):
         updates["routing_strategy"] = args.routing_strategy
     if args.default_leaf:
-        updates["default_leaf_model"] = args.default_leaf
+        updates["default_leaf_model_override"] = args.default_leaf != "auto"
+        updates["default_leaf_model"] = args.default_leaf if args.default_leaf != "auto" else "dsh"
     if args.default_leaf_effort:
         updates["default_leaf_effort"] = EffortLevel(args.default_leaf_effort)
     if args.heavy_model:
-        updates["heavy_task_model"] = args.heavy_model
+        updates["heavy_task_model_override"] = args.heavy_model != "auto"
+        updates["heavy_task_model"] = args.heavy_model if args.heavy_model != "auto" else "dsh_pro"
     if args.heavy_effort:
         updates["heavy_task_effort"] = EffortLevel(args.heavy_effort)
     if args.auto_init_git is not None:
@@ -1451,13 +1453,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cfg.add_argument(
         "--default-leaf",
-        choices=["antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        choices=["auto", "antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
         default=None,
     )
     p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
     p_cfg.add_argument(
         "--heavy-model",
-        choices=["antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        choices=["auto", "antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
         default=None,
     )
     p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)

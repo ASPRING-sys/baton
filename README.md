@@ -79,7 +79,7 @@ baton verify-asset cabin.png                         # check the real file is va
 
 Each attempt writes to a temporary file. Baton checks its format and modality before replacing the destination. Offline placeholders require an explicit `--provider mock`. Built-in image generation respects `--disable-antigravity` and shares the agy cooldown.
 
-The default `smart_hybrid` strategy prefers ready subscriptions for heavy tasks and DSH for bulk work. Use `baton config --routing-strategy subscription_first` to prefer subscriptions for leaf tasks too. An explicit `--heavy-model` or `--default-leaf` takes priority. Legacy configs cannot distinguish a manually selected DSH default from a generated one. To keep those pins, run `baton config --heavy-model dsh_pro --default-leaf dsh` once after upgrading.
+The default `smart_hybrid` strategy prefers ready subscriptions for heavy tasks and DSH for bulk work. Use `baton config --routing-strategy subscription_first` to prefer subscriptions for leaf tasks too. An explicit `--heavy-model` or `--default-leaf` takes priority. Legacy configs cannot distinguish a manually selected DSH default from a generated one. To keep those pins, run `baton config --heavy-model dsh_pro --default-leaf dsh` once after upgrading. Use `baton config --heavy-model auto --default-leaf auto` to clear both pins.
 
 Image generation works out of the box through `agy` (Nano-Banana). Add your own image / video / audio providers under `media_providers` in `~/.baton/config.yaml`.
 

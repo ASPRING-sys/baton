@@ -79,7 +79,7 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 
 每次生成先写入临时文件，格式和模态校验通过后才替换目标文件。离线占位素材需显式指定 `--provider mock`。内置图片生成遵守 `--disable-antigravity` 开关，并与 agy 共用额度冷却状态。
 
-默认的 `smart_hybrid` 策略优先把重任务交给可用的订阅模型，批量任务优先用 DSH。运行 `baton config --routing-strategy subscription_first` 可让叶子任务也优先使用订阅。显式指定的 `--heavy-model` 和 `--default-leaf` 优先级最高。旧配置无法区分自动生成的 DSH 默认值和手动指定的同名模型。如需固定使用原来的 DSH 组合，升级后执行一次 `baton config --heavy-model dsh_pro --default-leaf dsh`。
+默认的 `smart_hybrid` 策略优先把重任务交给可用的订阅模型，批量任务优先用 DSH。运行 `baton config --routing-strategy subscription_first` 可让叶子任务也优先使用订阅。显式指定的 `--heavy-model` 和 `--default-leaf` 优先级最高。旧配置无法区分自动生成的 DSH 默认值和手动指定的同名模型。如需固定使用原来的 DSH 组合，升级后执行一次 `baton config --heavy-model dsh_pro --default-leaf dsh`。运行 `baton config --heavy-model auto --default-leaf auto` 恢复自动选择。
 
 图片生成开箱即用：`agy` 自带 Nano-Banana 图像生成。想接自己的图片 / 视频 / 音频服务，在 `~/.baton/config.yaml` 的 `media_providers` 里声明即可。
 

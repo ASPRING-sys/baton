@@ -554,3 +554,12 @@ def test_preserve_flagship_keeps_dsh_defaults_and_distinct_fallback(
     assert r_no_flash["quota_fallback"]["model"] != r_no_flash["heavy"]["model"]
 
 
+def test_subscription_first_uses_catalog_billing_before_payg(tmp_path, monkeypatch):
+    from baton.config import detect_local_adapters
+
+    kwargs, _ = _setup_mocked_cli_env(
+        tmp_path, monkeypatch, installed={"kimi", "dsh", "dsh_flash"}
+    )
+    cfg = GlobalConfig(routing_strategy="subscription_first")
+    routing = detect_local_adapters(cfg, **kwargs)["recommended_routing"]
+    assert routing["heavy"]["model"] == routing["leaf"]["model"] == "kimi"

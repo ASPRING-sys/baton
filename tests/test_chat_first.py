@@ -180,6 +180,11 @@ def test_cli_config_preserves_saved_default_named_overrides_and_upgrades_old_con
     assert info_pinned["recommended_routing"]["leaf"]["model"] == "dsh"
     assert info_pinned["recommended_routing"]["quota_fallback"]["model"] == "antigravity"
 
+    assert cli_main(["config", "--heavy-model", "auto", "--default-leaf", "auto"]) == 0
+    unpinned = detect_local_adapters(load_global_config(cfg_path), **adapter_kwargs)
+    for role in ("heavy", "leaf"):
+        assert unpinned["recommended_routing"][role]["model"] == "antigravity"
+
 
 def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report(
     tmp_path: Path,

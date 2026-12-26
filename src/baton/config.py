@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
 
@@ -114,26 +113,6 @@ class GlobalConfig(BaseModel):
         ):
             self.heavy_task_model_override = True
         return self
-
-    def model_copy(
-        self,
-        *,
-        update: Mapping[str, Any] | None = None,
-        deep: bool = False,
-    ) -> GlobalConfig:
-        merged_update = dict(update) if update else None
-        if merged_update is not None:
-            if (
-                "default_leaf_model" in merged_update
-                and "default_leaf_model_override" not in merged_update
-            ):
-                merged_update["default_leaf_model_override"] = True
-            if (
-                "heavy_task_model" in merged_update
-                and "heavy_task_model_override" not in merged_update
-            ):
-                merged_update["heavy_task_model_override"] = True
-        return super().model_copy(update=merged_update, deep=deep)
 
     def explicit_leaf_model(self) -> ModelChoice | None:
         if self.default_leaf_model_override or self.default_leaf_model != "dsh":
@@ -508,6 +487,19 @@ def detect_local_adapters(
     )
 
     strategy = cfg.routing_strategy
+    if strategy == "subscription_first":
+        from baton.catalog import default_profile_for_provider
+
+        # Stable within each billing group. Hybrid may still prefer a higher
+        # capability PAYG model over a lower tier subscription.
+        def subscription_rank(name: str) -> int:
+            profile = default_profile_for_provider(ModelKind(name))
+            if profile is None:
+                return 2
+            return 0 if profile.billing == "subscription" else 1
+
+        subscription_heavy_order = tuple(sorted(subscription_heavy_order, key=subscription_rank))
+        subscription_standard_order = tuple(sorted(subscription_standard_order, key=subscription_rank))
     explicit_leaf = cfg.explicit_leaf_model()
     explicit_heavy = cfg.explicit_heavy_model()
     if strategy == "subscription_first":
