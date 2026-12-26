@@ -32,7 +32,7 @@
       <div class="topbar-right">
         <button class="btn btn-primary" id="btn-new-run">+ 指定总负责人</button>
         <button class="btn btn-accent" id="btn-demo-tree">⚡ 零额度 Demo</button>
-        <button class="btn btn-emerald" id="btn-finalize-run" title="人工确认后将已验收的 root/buffer 合入主分支">✅ 合入 main</button>
+        <button class="btn btn-emerald" id="btn-finalize-run" disabled title="需满足：根节点运行中、无待裁决异常、所有非根节点已完成或已取消">✅ 合入 main</button>
         <button class="btn btn-ghost" id="btn-cleanup-run" title="清理当前 Run 的临时 Worktree 与分支（保留效率历史）">🧹 清理 Worktree</button>
         <button class="btn btn-ghost" id="btn-toggle-metrics">📊 趋势详情</button>
         <div class="ws-badge" id="ws-badge">
@@ -78,6 +78,7 @@
         <div class="canvas-hud-top">
           <div class="legend">
             <span class="legend-item"><i class="swatch sw-merged"></i>已合入</span>
+            <span class="legend-item"><i class="swatch sw-ready"></i>可合入</span>
             <span class="legend-item"><i class="swatch sw-running"></i>执行中</span>
             <span class="legend-item"><i class="swatch sw-overlap"></i>路径重叠 / 暂停</span>
             <span class="legend-item"><i class="swatch sw-escalated"></i>异常 / 失败</span>
