@@ -15,6 +15,13 @@ from pathlib import Path
 
 from agenttree import __version__
 from agenttree import discovery
+from agenttree.catalog import (
+    default_profile_for_provider,
+    format_pool_table,
+    list_installed_profiles,
+    resolve_profile,
+    translate_effort,
+)
 from agenttree.commander import CommanderExecOutcome, CommanderSession
 from agenttree.config import (
     detect_local_adapters,
@@ -246,12 +253,43 @@ def _prepare_commander_session(
         GitWorktreeManager.ensure_git_repo(repo)
     rt = TreeRuntime(repo)
 
-    explicit_commander = getattr(args, "commander", "auto") != "auto"
-    requested_model = _resolve_commander_choice(
-        getattr(args, "commander", "auto"), cfg
-    )
+    raw_commander = str(getattr(args, "commander", "auto") or "auto").strip()
+    explicit_commander = raw_commander != "auto"
+    matched_profile = None
+    if not explicit_commander:
+        requested_model = _resolve_commander_choice("auto", cfg)
+        matched_profile = default_profile_for_provider(requested_model)
+    else:
+        matched_profile = resolve_profile(raw_commander)
+        if matched_profile is not None:
+            requested_model = matched_profile.provider
+        else:
+            try:
+                requested_model = ModelKind(raw_commander)
+            except ValueError:
+                try:
+                    requested_model = ModelKind(raw_commander.casefold())
+                except ValueError:
+                    raise SystemExit(
+                        f"Unknown commander {raw_commander!r}. "
+                        f"Valid: {[m.value for m in ModelKind]} or a catalog profile "
+                        "such as dsh/deepseek-v4.1-flash."
+                    )
     raw_effort = getattr(args, "effort", None)
-    requested_effort = EffortLevel(raw_effort) if raw_effort else None
+    if matched_profile is not None:
+        requested_effort, effort_err = translate_effort(matched_profile, raw_effort)
+        if effort_err:
+            raise SystemExit(effort_err)
+    elif raw_effort:
+        try:
+            requested_effort = EffortLevel(str(raw_effort).strip().casefold())
+        except ValueError:
+            raise SystemExit(
+                f"Invalid effort {raw_effort!r}. "
+                f"Valid: {[e.value for e in EffortLevel]}"
+            )
+    else:
+        requested_effort = None
     default_effort = requested_effort or EffortLevel.HIGH
 
     run_id = getattr(args, "run_id", None)
@@ -366,6 +404,8 @@ def _prepare_commander_session(
                 except Exception:
                     session.commander_model = requested_model
                     session.commander_effort = target_effort
+    if matched_profile is not None and session.commander_model == requested_model:
+        session.commander_profile_id = matched_profile.profile_id
     return session, run_id
 
 
@@ -540,6 +580,9 @@ def cmd_pool(args: argparse.Namespace) -> int:
         str(m) for m in adapter_info.get("available_models", []) if str(m) != "mock"
     }
     installed_disabled = {str(m) for m in adapter_info.get("disabled_by_config", [])}
+    installed_profiles = list_installed_profiles(
+        adapter_info.get("available_models", [])
+    )
     earliest = status.get("earliest_reset_at")
     earliest_iso = None
     if earliest is not None:
@@ -563,6 +606,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
         "earliest_reset_at": earliest,
         "earliest_reset_iso": earliest_iso,
         "desktop_harnesses": desktop_harnesses,
+        "profiles": [p.model_dump(mode="json") for p in installed_profiles],
         "reset": reset_summary,
         "probes": probe_results,
         "status": status,
@@ -574,22 +618,13 @@ def cmd_pool(args: argparse.Namespace) -> int:
     print(f"AgentTree Global Compute Pool · {pool.state_path}")
     if reset_summary is not None:
         print(f"- Reset: {reset_summary}")
-    for model_name, entry in payload["models"].items():
-        if model_name not in installed_enabled and model_name not in installed_disabled:
-            print(f"- {model_name}: NOT INSTALLED")
-            continue
-        state = entry.get("state", "UNKNOWN") if isinstance(entry, dict) else "UNKNOWN"
-        disabled_tag = " [DISABLED in config]" if model_name in installed_disabled else ""
-        reset_hint = ""
-        if isinstance(entry, dict) and entry.get("cooldown_until"):
-            try:
-                reset_time = datetime.fromtimestamp(
-                    float(entry["cooldown_until"])
-                ).astimezone()
-                reset_hint = f" · reset at {reset_time.isoformat(timespec='seconds')}"
-            except (OverflowError, OSError, ValueError):
-                pass
-        print(f"- {model_name}: {state}{disabled_tag}{reset_hint}")
+    print(
+        format_pool_table(
+            installed_profiles,
+            status,
+            disabled_providers=installed_disabled,
+        )
+    )
     if earliest_iso:
         print(f"- Earliest reset: {earliest_iso}")
     harness_names = ", ".join(sorted(str(k) for k in desktop_harnesses)) or "none detected"
@@ -1324,29 +1359,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also register the AgentTree MCP server for the Antigravity desktop harness",
     )
 
-    commander_choices = [
-        "auto",
-        "antigravity",
-        "claude",
-        "codex",
-        "dsh",
-        "dsh_pro",
-        "gemini",
-        "qwen",
-        "kimi",
-        "mock",
-        "human",
-    ]
-    effort_choices = ["low", "medium", "high", "xhigh", "max"]
-
     p_chat = sub.add_parser(
         "chat",
         help="Start the single-terminal Commander REPL with in-place Root Failover",
     )
     p_chat.add_argument("--repo", type=Path, default=Path.cwd())
     p_chat.add_argument("--run-id", default=None)
-    p_chat.add_argument("--commander", default="auto", choices=commander_choices)
-    p_chat.add_argument("--effort", default=None, choices=effort_choices)
+    p_chat.add_argument("--commander", default="auto")
+    p_chat.add_argument("--effort", default=None)
     p_chat.add_argument("--goal", default="Interactive AgentTree session")
     p_chat.add_argument("--resume", action="store_true")
 
@@ -1357,8 +1377,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("prompt")
     p_run.add_argument("--repo", type=Path, default=Path.cwd())
     p_run.add_argument("--run-id", default=None)
-    p_run.add_argument("--commander", default="auto", choices=commander_choices)
-    p_run.add_argument("--effort", default=None, choices=effort_choices)
+    p_run.add_argument("--commander", default="auto")
+    p_run.add_argument("--effort", default=None)
     p_run.add_argument("--timeout", type=float, default=300.0)
     p_run.add_argument("--json", action="store_true")
 

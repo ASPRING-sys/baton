@@ -233,9 +233,13 @@ def test_slash_commands_and_journal_resume_across_restart(tmp_path: Path) -> Non
     assert tree_data["run_id"] == rid
     assert any(node["node_id"] == "root" for node in tree_data["nodes"])
 
-    pool_out = json.loads(session.handle_slash_command("/pool"))
+    pool_out = json.loads(session.handle_slash_command("/pool --json"))
     assert pool_out["commander"].startswith("codex")
     assert "dsh_pro" in pool_out["available_models"]
+    pool_table = session.handle_slash_command("/pool")
+    assert "Harness / Model" in pool_table
+    assert "1" in pool_table and "dsh / DeepSeek-V4-Pro" in pool_table
+    assert "2" in pool_table and "codex / GPT-6.3-Astra" in pool_table
 
     swap_out = session.handle_slash_command("/swap dsh_pro:high")
     assert "dsh_pro" in swap_out.lower()
@@ -422,10 +426,14 @@ def test_swap_rejects_uninstalled_model_and_pool_shows_global_cooldown(tmp_path:
     assert "not installed" in msg.lower()
     assert session.commander_model == ModelKind.DSH_PRO
 
-    pool_out = json.loads(session.handle_slash_command("/pool"))
+    pool_out = json.loads(session.handle_slash_command("/pool --json"))
     assert pool_out["installed_pool"] == ["dsh_pro", "dsh", "codex"]
     assert "codex" in pool_out["cooled_down_models"]
     assert pool_out["pool_states"]["codex"] == "COOLDOWN"
+    pool_table = session.handle_slash_command("/pool")
+    assert "Harness / Model" in pool_table
+    assert "1" in pool_table and "dsh / DeepSeek-V4-Pro" in pool_table
+    assert "COOLDOWN" in pool_table
 
     res = session.run_turn("ping", on_event=events.append)
     assert res.success is True
