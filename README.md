@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple" alt="MCP: JSON-RPC 2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.12.0-orange" alt="Version: 0.12.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
 </p>
 
 # AgentTree
@@ -28,7 +28,7 @@ you> Build a transactional MiniQL engine with planner, window functions, and 40+
 
 ---
 
-## Quickstart — v0.12 Single-Terminal Meta-Harness
+## Quickstart — v0.13 Single-Terminal Meta-Harness
 
 Run it inside **any** project folder — a brand-new empty directory needs **no manual `git init` and no `atree setup`**:
 
@@ -51,6 +51,15 @@ Running `atree chat` or `atree run` in any folder automatically:
 - keeps **both the Root Commander and all Workers inside one terminal**, including **live same-terminal Root Failover** if the Commander hits a quota wall.
 
 `atree pool` is a zero-token passive view of the global live compute pool. `atree demo` needs **no API keys** — it boots a deterministic zero-token sandbox tree and opens an interactive 3-level tree & handoff tour in your browser. `atree setup --install-mcp` discovers local CLIs, writes `~/.agenttree/config.yaml`, and registers the MCP server in one shot.
+
+### Connecting Local AI Accounts (CLI Onboarding Guide)
+
+| Provider / Models | Setup (2 steps or less) | Notes |
+| --- | --- | --- |
+| **DeepSeek DSH NEXT** (`V4-Pro` / `V4.1-Flash`) | Install the desktop app and sign in. | **Zero extra CLI setup** — AgentTree auto-discovers it and creates self-contained effort profiles. |
+| **Google Antigravity CLI (`agy`)** — `Gemini 4 Neon/Carbon/Helium/Hydrogen` & `Claude Opus/Sonnet 5.5` | **Windows PowerShell:** run `irm https://antigravity.google/cli/install.ps1 \| iex`, open a **new** terminal, then run `agy login`.<br>**macOS / Linux:** install `agy` CLI from `https://antigravity.google`, then run `agy login`. | ⚠️ Google migrated personal Google accounts off the legacy `gemini` CLI onto `agy` CLI — use `agy` for personal Gemini accounts. |
+| **OpenAI Codex CLI** (`GPT-6.3-Astra` / `GPT-6.2-Sol`) | `npm install -g @openai/codex` → `codex login` | Sign in with your OpenAI account. |
+| **Claude Code / Qwen / Kimi / Legacy Gemini CLI** | Claude Code: install and run `claude` to log in · Qwen: `npm install -g @qwen-code/qwen-code` then `qwen` · Kimi: install `kimi` CLI then log in · Legacy Gemini: `npm install -g @google/gemini-cli` | Legacy `@google/gemini-cli` now requires a **Gemini API Key or Vertex AI** for personal users — prefer `agy` above. |
 
 ### Mode 2 — <a id="native-mcp-server-integration"></a>Native MCP Server & IDE Chat-First Integration
 
@@ -204,6 +213,7 @@ To be fully honest: this live test also uncovered and immediately fixed **3 real
 | **DeepSeek DSH NEXT** (V4-Pro) | `--profile headless --patch <self-contained overlay> --permission-mode <…> --approval-policy never --json -` | ✅ Measured | ✅ `cacheRead`/`cacheWrite` | **Live-Verified** |
 | **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral --json [--no-subagents] -s <sandbox> -` | ✅ Measured (`--json` `turn.completed`) | ✅ `cached_input_tokens` | **Live-Verified** |
 | **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ Measured (`usage`) | ✅ `cache_read_input_tokens` | Flag-Aligned & Unit-Tested |
+| **Google Antigravity CLI (`agy`)** | `agy -p --output-format json --disable-slash-commands --model <id>-<effort> --effort <level> --mode <plan\|accept-edits> [--dangerously-skip-permissions]` | ✅ Parsed / estimate fallback (no live headless run yet) | ⚠️ Pending real headless run | **Flag-Aligned & Unit-Tested** |
 | **Gemini CLI** | `gemini -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
 | **Qwen Code** | `qwen -p "" --output-format json [--yolo]` | ✅ Measured (`stats.models`) | ✅ `tokens.cached` | Flag-Aligned & Unit-Tested |
 | **Kimi Code CLI** | `kimi --print --output-format stream-json [--auto]` | ✅ JSONL / estimate fallback | ⚠️ provider-dependent | Flag-Aligned & Unit-Tested |
