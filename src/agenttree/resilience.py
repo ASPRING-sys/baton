@@ -92,6 +92,9 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.DSH_PRO, EffortLevel.MAX): 1,
     (ModelKind.GEMINI, EffortLevel.HIGH): 1,
     (ModelKind.GEMINI, EffortLevel.MAX): 1,
+    (ModelKind.ANTIGRAVITY, EffortLevel.HIGH): 1,
+    (ModelKind.ANTIGRAVITY, EffortLevel.XHIGH): 1,
+    (ModelKind.ANTIGRAVITY, EffortLevel.MAX): 1,
     # Tier 2 (Standard)
     (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
     (ModelKind.CLAUDE, EffortLevel.MEDIUM): 2,
@@ -102,6 +105,7 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.KIMI, EffortLevel.HIGH): 2,
     (ModelKind.KIMI, EffortLevel.MEDIUM): 2,
     (ModelKind.QWEN, EffortLevel.HIGH): 2,
+    (ModelKind.ANTIGRAVITY, EffortLevel.MEDIUM): 2,
     # Tier 3 (Fast)
     (ModelKind.DSH, EffortLevel.LOW): 3,
     (ModelKind.CODEX, EffortLevel.LOW): 3,
@@ -110,6 +114,7 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.QWEN, EffortLevel.MEDIUM): 3,
     (ModelKind.KIMI, EffortLevel.LOW): 3,
     (ModelKind.GEMINI, EffortLevel.LOW): 3,
+    (ModelKind.ANTIGRAVITY, EffortLevel.LOW): 3,
 }
 
 FallbackStrategy = Literal[
@@ -127,16 +132,18 @@ _ELIGIBLE_MODELS = (
     ModelKind.QWEN,
     ModelKind.KIMI,
     ModelKind.GEMINI,
+    ModelKind.ANTIGRAVITY,
 )
 
 _MODEL_PREF: dict[ModelKind, int] = {
     ModelKind.DSH_PRO: 0,
-    ModelKind.CLAUDE: 1,
-    ModelKind.CODEX: 2,
-    ModelKind.GEMINI: 3,
-    ModelKind.KIMI: 4,
-    ModelKind.QWEN: 5,
-    ModelKind.DSH: 6,
+    ModelKind.ANTIGRAVITY: 1,
+    ModelKind.CLAUDE: 2,
+    ModelKind.CODEX: 3,
+    ModelKind.GEMINI: 4,
+    ModelKind.KIMI: 5,
+    ModelKind.QWEN: 6,
+    ModelKind.DSH: 7,
 }
 
 _EFFORT_STRENGTH: dict[EffortLevel, int] = {

@@ -61,6 +61,7 @@ class GlobalConfig(BaseModel):
     qwen_enabled: bool = True
     kimi_enabled: bool = True
     gemini_enabled: bool = True
+    antigravity_enabled: bool = True
     worktrees_root: str | None = None
 
     auto_handoff_codex_to_dsh_pro: bool = True
@@ -159,6 +160,7 @@ def detect_local_adapters(
     qwen_cmd: Path | None = None,
     kimi_cmd: Path | None = None,
     gemini_cmd: Path | None = None,
+    agy_cmd: Path | None = None,
 ) -> dict[str, Any]:
     """Detect locally installed agent CLIs and compute active routing respecting quota switches."""
     discovery_data: dict[str, Any] | None = None
@@ -231,6 +233,19 @@ def detect_local_adapters(
     resolved_kimi = _resolve_simple(kimi_cmd, "ATREE_KIMI_CMD", "kimi")
     resolved_gemini = _resolve_simple(gemini_cmd, "ATREE_GEMINI_CMD", "gemini")
 
+    if agy_cmd is not None:
+        resolved_agy = agy_cmd
+    elif os.environ.get("ATREE_AGY_CMD", "").strip():
+        resolved_agy = Path(os.environ["ATREE_AGY_CMD"])
+    else:
+        resolved_agy = _discovered_cli_executable("agy")
+        if resolved_agy is None:
+            localappdata = os.environ.get("LOCALAPPDATA", "").strip()
+            if localappdata:
+                resolved_agy = Path(localappdata) / "agy" / "bin" / "agy.exe"
+            else:
+                resolved_agy = Path("agy")
+
     if dsh_exe is not None:
         resolved_dsh = dsh_exe
     elif os.environ.get("ATREE_DSH_EXE", "").strip():
@@ -280,6 +295,7 @@ def detect_local_adapters(
     qwen_installed = resolved_qwen.is_file() or bool(shutil.which(str(resolved_qwen)))
     kimi_installed = resolved_kimi.is_file() or bool(shutil.which(str(resolved_kimi)))
     gemini_installed = resolved_gemini.is_file() or bool(shutil.which(str(resolved_gemini)))
+    agy_installed = resolved_agy.is_file() or bool(shutil.which(str(resolved_agy)))
 
     available: list[str] = []
     disabled_by_config: list[str] = []
@@ -312,6 +328,7 @@ def detect_local_adapters(
         ("qwen", qwen_installed, cfg.qwen_enabled),
         ("kimi", kimi_installed, cfg.kimi_enabled),
         ("gemini", gemini_installed, cfg.gemini_enabled),
+        ("antigravity", agy_installed, cfg.antigravity_enabled),
     ):
         if installed:
             if enabled:
@@ -364,17 +381,48 @@ def detect_local_adapters(
 
     leaf_model = _pick(
         cfg.default_leaf_model,
-        ("dsh", "dsh_pro", "codex", "claude", "gemini", "kimi", "qwen", "mock"),
+        (
+            "dsh",
+            "dsh_pro",
+            "codex",
+            "antigravity",
+            "claude",
+            "gemini",
+            "kimi",
+            "qwen",
+            "mock",
+        ),
     )
     heavy_model = _pick(
         cfg.heavy_task_model,
-        ("dsh_pro", "codex", "dsh", "claude", "gemini", "kimi", "qwen", "mock"),
+        (
+            "dsh_pro",
+            "codex",
+            "antigravity",
+            "dsh",
+            "claude",
+            "gemini",
+            "kimi",
+            "qwen",
+            "mock",
+        ),
     )
     audit_model = _pick(
-        "dsh", ("dsh_pro", "codex", "claude", "gemini", "kimi", "qwen", "mock")
+        "dsh",
+        (
+            "dsh_pro",
+            "codex",
+            "antigravity",
+            "claude",
+            "gemini",
+            "kimi",
+            "qwen",
+            "mock",
+        ),
     )
     fallback_model = _pick(
-        "dsh_pro", ("dsh", "claude", "gemini", "kimi", "qwen", "mock")
+        "dsh_pro",
+        ("dsh", "claude", "antigravity", "gemini", "kimi", "qwen", "mock"),
     )
 
     desktop_harnesses: dict[str, Any] = {}
@@ -405,6 +453,7 @@ def detect_local_adapters(
             "qwen_cmd": str(resolved_qwen) if qwen_installed else "not found",
             "kimi_cmd": str(resolved_kimi) if kimi_installed else "not found",
             "gemini_cmd": str(resolved_gemini) if gemini_installed else "not found",
+            "agy_cmd": str(resolved_agy) if agy_installed else "not found",
         },
         "available_models": available,
         "cooling_models": sorted(cooling_models),

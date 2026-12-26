@@ -80,6 +80,21 @@ def _resolve_claude_cmd(explicit: Path | None) -> Path:
     return Path("claude")
 
 
+def _resolve_agy_cmd(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    env_cmd = os.environ.get("ATREE_AGY_CMD")
+    if env_cmd and env_cmd.strip():
+        return Path(env_cmd)
+    found = shutil.which("agy")
+    if found:
+        return Path(found)
+    localappdata = os.environ.get("LOCALAPPDATA", "").strip()
+    if localappdata:
+        return Path(localappdata) / "agy" / "bin" / "agy.exe"
+    return Path("agy")
+
+
 def _resolve_simple_cli_cmd(
     explicit: Path | None,
     env_var: str,
@@ -218,15 +233,17 @@ class CodexAdapter:
         )
 
         env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
+        override = env.get("ATREE_MODEL_OVERRIDE", "").strip()
         # Mandatory 5 process-local environment resets (case-insensitive on Windows)
         strip_upper = {k.upper() for k in CODEX_STRIP_ENV_VARS}
         for existing_key in list(env.keys()):
             if existing_key.upper() in strip_upper:
                 env.pop(existing_key, None)
 
-        cmd = [
-            str(self.codex_cmd),
-            "exec",
+        cmd = [str(self.codex_cmd), "exec"]
+        if override:
+            cmd += ["-m", override]
+        cmd += [
             "-c",
             'approval_policy="never"',
             "-c",
@@ -579,6 +596,61 @@ class GeminiCliAdapter:
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
 
 
+class AgyCliAdapter:
+    """Google Antigravity CLI (`agy`) headless adapter."""
+
+    name = "antigravity"
+
+    def __init__(self, agy_cmd: Path | None = None) -> None:
+        self.agy_cmd = _resolve_agy_cmd(agy_cmd)
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not (
+            self.agy_cmd.is_file() or shutil.which(str(self.agy_cmd))
+        ):
+            raise AdapterConfigError(f"Antigravity CLI not found at {self.agy_cmd}")
+
+        effort = node.effort or EffortLevel.HIGH
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        base_model = (
+            (env.get("ATREE_MODEL_OVERRIDE") or "gemini-4-neon").strip()
+            or "gemini-4-neon"
+        )
+        if base_model.endswith(("-low", "-medium", "-high", "-xhigh", "-max")):
+            model_id = base_model
+        else:
+            model_id = f"{base_model}-{effort.value}"
+        writable = node.contract.write_mode == WriteMode.WORKTREE_WRITE
+        cmd = [
+            str(self.agy_cmd),
+            "-p",
+            "--output-format",
+            "json",
+            "--disable-slash-commands",
+            "--model",
+            model_id,
+            "--effort",
+            effort.value,
+            "--mode",
+            "accept-edits" if writable else "plan",
+        ]
+        if writable:
+            cmd.append("--dangerously-skip-permissions")
+        return PreparedInvocation(
+            cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False
+        )
+
+
 def get_adapter(
     model: ModelKind,
 ) -> (
@@ -590,6 +662,7 @@ def get_adapter(
     | QwenCodeAdapter
     | KimiCodeAdapter
     | GeminiCliAdapter
+    | AgyCliAdapter
 ):
     if model == ModelKind.MOCK:
         return MockAdapter()
@@ -607,6 +680,8 @@ def get_adapter(
         return KimiCodeAdapter()
     if model == ModelKind.GEMINI:
         return GeminiCliAdapter()
+    if model == ModelKind.ANTIGRAVITY:
+        return AgyCliAdapter()
     raise AdapterConfigError(
         f"Model {model.value!r} is an entry/interactive role and has no headless subprocess adapter"
     )
