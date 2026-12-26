@@ -137,6 +137,18 @@ def parse_provider_token_breakdown(
         if isinstance(whole, dict):
             parsed_json_objs.append(whole)
 
+    # Antigravity streams step usage and one authoritative result. Count only the latter.
+    for obj in reversed(parsed_json_objs):
+        result = obj.get("result") if obj.get("event") == "result" else obj
+        if not isinstance(result, dict) or "status" not in result:
+            continue
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            inputs, outputs = usage.get("input_tokens"), usage.get("output_tokens")
+            if _is_nonneg_int(inputs) and _is_nonneg_int(outputs):
+                cache = usage.get("cache_read_tokens")
+                return inputs, outputs, cache if _is_nonneg_int(cache) else None
+
     # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
     step_in_total = 0
     step_out_total = 0
@@ -270,6 +282,26 @@ def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
     return in_tok, out_tok
 
 
+def agy_result_error(stdout: str) -> str | None:
+    """An agy stream can end with an error or no answer even with exit code zero."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        result = event.get("result") if event.get("event") == "result" else event
+        if not isinstance(result, dict) or "status" not in result:
+            continue
+        if result["status"] != "SUCCESS":
+            return str(result.get("error") or "agy did not complete")
+        if not str(result.get("response") or "").strip():
+            return "agy returned no answer"
+        return None
+    return "agy returned no final result"
+
+
 def extract_provider_final_text(stdout: str) -> str:
     """Extract clean assistant output from provider JSON/NDJSON streams.
 
@@ -299,6 +331,11 @@ def extract_provider_final_text(stdout: str) -> str:
             whole = None
         if isinstance(whole, dict):
             parsed_objs.append(whole)
+
+    for obj in reversed(parsed_objs):
+        result = obj.get("result") if obj.get("event") == "result" else obj
+        if isinstance(result, dict) and "status" in result and "response" in result:
+            return str(result.get("response") or result.get("error") or "")
 
     # Claude Code single JSON object: {"result": "...", "usage": {...}}
     for obj in reversed(parsed_objs):

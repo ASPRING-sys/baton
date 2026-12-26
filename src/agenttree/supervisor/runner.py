@@ -20,6 +20,7 @@ from agenttree.metrics import (
     NodeTelemetry,
     RunEfficiencyReport,
     aggregate_version_trend,
+    agy_result_error,
     compute_run_efficiency,
     extract_provider_final_text,
     parse_provider_token_usage,
@@ -58,7 +59,7 @@ from agenttree.state_machine import (
 )
 from agenttree.store import InvariantViolationError, SQLiteTreeStore
 from agenttree.supervisor import ExecutionResult
-from agenttree.supervisor.adapters import get_adapter
+from agenttree.supervisor.adapters import PreparedInvocation, get_adapter
 from agenttree.supervisor.job_windows import ManagedProcessTree
 from agenttree.supervisor.locks import FileMutex
 from agenttree.worktree import GitWorktreeManager, MergeResult
@@ -458,6 +459,9 @@ class TreeRuntime:
             timeout=15,
             check=False,
         ).check_returncode()
+        if node.role == NodeRole.ROOT:
+            # Leave failed checks staged for human review. Never publish or reset them.
+            self.worktrees._run_git(["diff", "--cached", "--check"], cwd=wt_path)
         msg = f"atree(auto-commit): {node.node_id} {node.contract.title}"
         commit_proc = subprocess.run(
             ["git", "commit", "-m", msg],
@@ -511,6 +515,54 @@ class TreeRuntime:
                     payload={"commit": commit_sha, "files_touched": len(dirty_lines)},
                 )
         return commit_sha
+
+    def execute_commander(
+        self, root: AgentNode, prepared: PreparedInvocation, timeout_s: float,
+    ) -> ExecutionResult:
+        """Own the Root worker through collection and checkpoint direct edits on success."""
+        rid = root.run_id
+        checkout = self.worktrees.buffer_dir(rid, "root")
+        buf_lock = self._get_buffer_lock(rid, "root")
+        run_lock = self._get_run_lock(rid)
+        with buf_lock, run_lock:
+            current = self.store.get_node(rid, "root")
+            if (not current or current.status != NodeStatus.RUNNING or current.terminating
+                    or current.model != root.model or self.has_worker(rid, "root")
+                    or "root" in self.store.pending_merges(rid)):
+                raise InvariantViolationError("Root is busy, inactive or has changed. Reload the session.")
+            if Path(current.worktree_path or "").resolve() != checkout.resolve():
+                raise InvariantViolationError("Unexpected root checkout")
+            self.worktrees._assert_worktree_identity(checkout, current.buffer_branch)
+            if self.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
+                raise InvariantViolationError("Root buffer contains uncommitted changes. Review them before continuing.")
+            tree = ManagedProcessTree(
+                prepared.cmd, cwd=checkout, env=prepared.env, stdin_text=prepared.stdin_text,
+                suppress_stderr=prepared.suppress_stderr,
+            )
+            self._track_worker(rid, "root", tree, prepared.stdin_text or "")
+
+        # No run or buffer lock during the subprocess: it may itself run atree spawn/merge.
+        try:
+            code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
+            with buf_lock, run_lock:
+                current = self.store.get_node(rid, "root")
+                if not current or current.status != NodeStatus.RUNNING or current.terminating:
+                    return ExecutionResult("root", 1, "", "Root stopped during execution", cancelled=True)
+                if code == 0 and current.model == ModelKind.ANTIGRAVITY:
+                    error = agy_result_error(stdout)
+                    if error:
+                        code, stdout = 1, error
+                if code == 0 and not timed_out:
+                    if "root" in self.store.pending_merges(rid):
+                        raise InvariantViolationError("Recover the pending trial before continuing")
+                    self._auto_commit_worktree_if_dirty(current)
+                return ExecutionResult("root", code, extract_provider_final_text(stdout), stderr, timed_out)
+        except BaseException:
+            if tree.is_running():
+                tree.terminate_tree()
+            raise
+        finally:
+            self._forget_worker(rid, "root", tree)
 
     def _start_background_collector(
         self,
@@ -742,6 +794,11 @@ class TreeRuntime:
         cancelled = node is not None and node.status == NodeStatus.CANCELLED
 
         if node is not None:
+            if node.model == ModelKind.ANTIGRAVITY and exit_code == 0:
+                error = agy_result_error(stdout)
+                if error:
+                    exit_code, clean_stdout = 1, error
+                    out_bytes = len(error.encode("utf-8"))
             _, per_file = _measure_repo_tracked_bytes(self.repo_root)
             ctx_bytes = _estimate_scope_context_bytes(per_file, node.contract)
 

@@ -10,6 +10,7 @@ Strictly reuses the verified local invocation conventions from ~/.agents/skills/
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -166,7 +167,8 @@ def _inject_atree_env(
     node: AgentNode,
     worktree_path: Path,
 ) -> dict[str, str]:
-    out = dict(env)
+    # A model selection belongs to this invocation, never to nested atree commands.
+    out = {k: v for k, v in env.items() if k.upper() != "ATREE_MODEL_OVERRIDE"}
     out["ATREE_RUN_ID"] = node.run_id
     out["ATREE_NODE_ID"] = node.node_id
     out["ATREE_ROLE"] = node.role.value
@@ -233,7 +235,7 @@ class CodexAdapter:
         )
 
         env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
-        override = env.get("ATREE_MODEL_OVERRIDE", "").strip()
+        override = (os.environ if base_env is None else base_env).get("ATREE_MODEL_OVERRIDE", "").strip()
         # Mandatory 5 process-local environment resets (case-insensitive on Windows)
         strip_upper = {k.upper() for k in CODEX_STRIP_ENV_VARS}
         for existing_key in list(env.keys()):
@@ -623,7 +625,7 @@ class AgyCliAdapter:
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
         base_model = (
-            (env.get("ATREE_MODEL_OVERRIDE") or "gemini-4-neon").strip()
+            (os.environ if base_env is None else base_env).get("ATREE_MODEL_OVERRIDE", "").strip()
             or "gemini-4-neon"
         )
         if base_model.endswith(("-low", "-medium", "-high", "-xhigh", "-max")):
@@ -633,10 +635,8 @@ class AgyCliAdapter:
         writable = node.contract.write_mode == WriteMode.WORKTREE_WRITE
         cmd = [
             str(self.agy_cmd),
-            "-p",
-            "--output-format",
-            "json",
-            "--disable-slash-commands",
+            "--input-format", "stream-json",
+            "--output-format", "stream-json",
             "--model",
             model_id,
             "--effort",
@@ -644,10 +644,10 @@ class AgyCliAdapter:
             "--mode",
             "accept-edits" if writable else "plan",
         ]
-        if writable:
-            cmd.append("--dangerously-skip-permissions")
+        # -p expects an argument. NDJSON keeps the entire prompt off the command line.
+        message = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
         return PreparedInvocation(
-            cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False
+            cmd=cmd, env=env, stdin_text=message + "\n", suppress_stderr=False
         )
 
 
