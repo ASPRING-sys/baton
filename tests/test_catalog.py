@@ -156,10 +156,10 @@ def test_list_installed_strict_provider_filter() -> None:
 
 def test_list_installed_accepts_strings_and_excludes_mock_by_default() -> None:
     installed = list_installed_profiles(["dsh", "gemini", "mock"])
-    # mock has no builtin profile, but must never pull in other providers
+    # mock has no builtin profile; Tier 1 gemini sorts before Tier 2 dsh flash
     assert [p.profile_id for p in installed] == [
-        "dsh/deepseek-v4.1-flash",
         "gemini/gemini-cli",
+        "dsh/deepseek-v4.1-flash",
     ]
 
 

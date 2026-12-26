@@ -585,9 +585,7 @@ def _status_label(
         profile.harness.casefold(),
         profile.display_name.casefold(),
     }
-    disabled = any(key in disabled_set for key in keys) or (
-        active_profile_id is not None and active_profile_id.casefold() in disabled_set
-    )
+    disabled = any(key in disabled_set for key in keys)
 
     if disabled:
         label = "DISABLED"
@@ -626,7 +624,11 @@ def format_pool_table(
 ) -> str:
     """Render a crisp aligned table of catalog profiles and live pool status."""
 
-    disabled_set = {str(p).strip().casefold() for p in disabled_providers if str(p).strip()}
+    disabled_set = {
+        (p.value if isinstance(p, ModelKind) else str(p)).strip().casefold()
+        for p in disabled_providers
+        if (p.value if isinstance(p, ModelKind) else str(p)).strip()
+    }
 
     header = ("#", "Harness / Model", "Tier", "Native Efforts", "Status")
     rows: list[tuple[str, str, str, str, str]] = []
