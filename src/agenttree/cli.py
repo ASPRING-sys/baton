@@ -411,6 +411,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         reason=HandoffReason(args.reason),
         note=args.note,
         resume_with_adapter=args.resume,
+        clean_rollback=args.clean_rollback,
     )
     payload = {
         "run_id": run_id,
@@ -423,6 +424,17 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         "stdout_tail": exec_res.stdout_tail if exec_res is not None else "",
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    rt = TreeRuntime(args.repo)
+    result = rt.resume_run(
+        args.run_id,
+        new_root_agent=ModelKind(args.root_agent) if args.root_agent else None,
+        clean_locks=not args.no_clean_locks,
+    )
+    print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 0
 
 
@@ -676,9 +688,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--disable-codex", action="store_true", help="Disable Codex CLI (protect exhausted quota)")
     p_cfg.add_argument("--enable-claude", action="store_true", help="Enable Claude Code CLI in automatic routing")
     p_cfg.add_argument("--disable-claude", action="store_true", help="Disable Claude Code CLI (protect exhausted quota)")
-    p_cfg.add_argument("--default-leaf", choices=["dsh", "dsh_pro", "codex", "claude", "mock"], default=None)
+    p_cfg.add_argument(
+        "--default-leaf",
+        choices=["dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        default=None,
+    )
     p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
-    p_cfg.add_argument("--heavy-model", choices=["dsh", "dsh_pro", "codex", "claude", "mock"], default=None)
+    p_cfg.add_argument(
+        "--heavy-model",
+        choices=["dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        default=None,
+    )
     p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
     p_cfg.add_argument("--auto-init-git", dest="auto_init_git", action="store_true", default=None)
     p_cfg.add_argument("--no-auto-init-git", dest="auto_init_git", action="store_false")
@@ -707,7 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument(
         "--root-agent",
         default="antigravity",
-        choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "human"],
+        choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
     )
     p_init.add_argument("--run-id", default=None)
     p_init.add_argument("--workflow-version", default="v0.5-chat-first")
@@ -723,7 +743,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--parent", default="root")
     p_spawn.add_argument("--node-id", required=True)
     p_spawn.add_argument("--role", default="leaf", choices=["manager", "leaf"])
-    p_spawn.add_argument("--model", required=True, choices=["mock", "codex", "claude", "dsh", "dsh_pro"])
+    p_spawn.add_argument(
+        "--model",
+        required=True,
+        choices=["mock", "codex", "claude", "dsh", "dsh_pro", "qwen", "kimi", "gemini"],
+    )
     p_spawn.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_spawn.add_argument("--title", required=True)
     p_spawn.add_argument("--goal", required=True)
@@ -776,7 +800,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument("--repo", type=Path, default=Path.cwd())
     p_handoff.add_argument("--run-id", default=None)
     p_handoff.add_argument("--node", required=True)
-    p_handoff.add_argument("--to-model", required=True, choices=["dsh_pro", "dsh", "codex", "claude", "antigravity", "mock"])
+    p_handoff.add_argument(
+        "--to-model",
+        required=True,
+        choices=["dsh_pro", "dsh", "codex", "claude", "antigravity", "qwen", "kimi", "gemini", "mock"],
+    )
     p_handoff.add_argument("--to-effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_handoff.add_argument(
         "--reason",
@@ -785,6 +813,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_handoff.add_argument("--note", default="")
     p_handoff.add_argument("--resume", action="store_true")
+    p_handoff.add_argument("--clean-rollback", dest="clean_rollback", action="store_true", default=None)
+    p_handoff.add_argument("--keep-wip", dest="clean_rollback", action="store_false")
+
+    p_resume = sub.add_parser("resume", help="Recover a run after a crash or root-agent exhaustion")
+    p_resume.add_argument("--repo", type=Path, default=Path.cwd())
+    p_resume.add_argument("--run-id", default=None)
+    p_resume.add_argument(
+        "--root-agent",
+        choices=["antigravity", "codex", "claude", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
+        default=None,
+    )
+    p_resume.add_argument("--no-clean-locks", action="store_true")
 
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
@@ -836,6 +876,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_prune(args)
     if args.command == "handoff":
         return cmd_handoff(args)
+    if args.command == "resume":
+        return cmd_resume(args)
     if args.command == "finalize":
         return cmd_finalize(args)
     if args.command == "report":
