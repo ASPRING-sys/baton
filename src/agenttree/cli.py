@@ -502,6 +502,15 @@ def cmd_pool(args: argparse.Namespace) -> int:
     model_kinds = _pool_model_kinds()
     status = pool.get_status(model_kinds)
     desktop_harnesses = _desktop_harnesses()
+    cfg = load_global_config()
+    try:
+        adapter_info = detect_local_adapters(cfg)
+    except Exception:
+        adapter_info = {"available_models": [], "disabled_by_config": []}
+    installed_enabled = {
+        str(m) for m in adapter_info.get("available_models", []) if str(m) != "mock"
+    }
+    installed_disabled = {str(m) for m in adapter_info.get("disabled_by_config", [])}
     earliest = status.get("earliest_reset_at")
     earliest_iso = None
     if earliest is not None:
@@ -516,6 +525,8 @@ def cmd_pool(args: argparse.Namespace) -> int:
         "state_path": str(pool.state_path),
         "timestamp": status.get("timestamp"),
         "models": status.get("models", {}),
+        "installed_models": sorted(installed_enabled | installed_disabled),
+        "disabled_by_config": sorted(installed_disabled),
         "healthy": status.get("healthy", []),
         "cooldown": status.get("cooldown", []),
         "half_open": status.get("half_open", []),
@@ -535,7 +546,11 @@ def cmd_pool(args: argparse.Namespace) -> int:
     if reset_summary is not None:
         print(f"- Reset: {reset_summary}")
     for model_name, entry in payload["models"].items():
+        if model_name not in installed_enabled and model_name not in installed_disabled:
+            print(f"- {model_name}: NOT INSTALLED")
+            continue
         state = entry.get("state", "UNKNOWN") if isinstance(entry, dict) else "UNKNOWN"
+        disabled_tag = " [DISABLED in config]" if model_name in installed_disabled else ""
         reset_hint = ""
         if isinstance(entry, dict) and entry.get("cooldown_until"):
             try:
@@ -545,7 +560,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
                 reset_hint = f" · reset at {reset_time.isoformat(timespec='seconds')}"
             except (OverflowError, OSError, ValueError):
                 pass
-        print(f"- {model_name}: {state}{reset_hint}")
+        print(f"- {model_name}: {state}{disabled_tag}{reset_hint}")
     if earliest_iso:
         print(f"- Earliest reset: {earliest_iso}")
     harness_names = ", ".join(sorted(str(k) for k in desktop_harnesses)) or "none detected"
