@@ -203,14 +203,7 @@ def detect_local_adapters(
     elif os.environ.get("ATREE_CODEX_CMD", "").strip():
         resolved_codex = Path(os.environ["ATREE_CODEX_CMD"])
     else:
-        resolved_codex = None
-        for name in ("codex", "codex.cmd"):
-            found = shutil.which(name)
-            if found:
-                resolved_codex = Path(found)
-                break
-        if resolved_codex is None:
-            resolved_codex = _discovered_cli_executable("codex")
+        resolved_codex = _discovered_cli_executable("codex")
         if resolved_codex is None:
             resolved_codex = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
 
@@ -219,28 +212,16 @@ def detect_local_adapters(
     elif os.environ.get("ATREE_CLAUDE_CMD", "").strip():
         resolved_claude = Path(os.environ["ATREE_CLAUDE_CMD"])
     else:
-        resolved_claude = None
-        for name in ("claude", "claude.cmd"):
-            found = shutil.which(name)
-            if found:
-                resolved_claude = Path(found)
-                break
-        if resolved_claude is None:
-            resolved_claude = _discovered_cli_executable("claude")
+        resolved_claude = _discovered_cli_executable("claude")
         if resolved_claude is None:
             resolved_claude = Path("claude")
 
-    def _resolve_simple(
-        explicit: Path | None, env_var: str, binary_name: str
-    ) -> Path:
+    def _resolve_simple(explicit: Path | None, env_var: str, binary_name: str) -> Path:
         if explicit is not None:
             return explicit
         env_cmd = os.environ.get(env_var, "")
         if env_cmd.strip():
             return Path(env_cmd)
-        found = shutil.which(binary_name)
-        if found:
-            return Path(found)
         discovered = _discovered_cli_executable(binary_name)
         if discovered is not None:
             return discovered
@@ -255,23 +236,18 @@ def detect_local_adapters(
     elif os.environ.get("ATREE_DSH_EXE", "").strip():
         resolved_dsh = Path(os.environ["ATREE_DSH_EXE"])
     else:
-        resolved_dsh = None
-        found_dsh = shutil.which("dsh")
-        if found_dsh:
-            resolved_dsh = Path(found_dsh)
-        else:
-            resolved_dsh = _discovered_cli_executable("dsh")
-            if resolved_dsh is None:
-                dsh_candidates: list[Path] = []
-                localappdata = os.environ.get("LOCALAPPDATA", "")
-                if localappdata:
-                    dsh_candidates.append(
-                        Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
-                    )
-                dsh_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
-                resolved_dsh = next(
-                    (p for p in dsh_candidates if p.is_file()), dsh_candidates[-1]
+        resolved_dsh = _discovered_cli_executable("dsh")
+        if resolved_dsh is None:
+            dsh_candidates: list[Path] = []
+            localappdata = os.environ.get("LOCALAPPDATA", "")
+            if localappdata:
+                dsh_candidates.append(
+                    Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
                 )
+            dsh_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
+            resolved_dsh = next(
+                (p for p in dsh_candidates if p.is_file()), dsh_candidates[-1]
+            )
 
     explicit_dsh_skills_dir = dsh_skills_dir is not None
     resolved_dsh_skills = (

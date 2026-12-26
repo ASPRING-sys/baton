@@ -26,6 +26,7 @@ from agenttree.models import (
     NodeRole,
     WriteMode,
 )
+from agenttree.resilience import is_provider_quota_exhausted
 
 CODEX_STRIP_ENV_VARS: tuple[str, ...] = (
     "CODEX_APP_RUNTIME_CLI_PATH",
@@ -43,19 +44,10 @@ DSH_PROFILE_FILES: dict[EffortLevel, str] = {
 
 DEFAULT_DSH_PRO_MODEL = "deepseek-v4-pro"
 
-_QUOTA_ERROR_RE = re.compile(
-    r"(rate[\s_-]?limit|too many requests|429|usage limit|quota exceeded|"
-    r"insufficient_quota|5-hour|weekly limit|out of quota|limit reached)",
-    re.IGNORECASE,
-)
-
 
 def is_codex_quota_exhausted(exit_code: int, stdout: str, stderr: str) -> bool:
     """Detect whether a Codex CLI failure indicates subscription quota / rate-limit exhaustion."""
-    if exit_code == 0:
-        return False
-    combined = f"{stdout}\n{stderr}"
-    return bool(_QUOTA_ERROR_RE.search(combined))
+    return is_provider_quota_exhausted(ModelKind.CODEX, exit_code, stdout, stderr)
 
 
 class AdapterConfigError(RuntimeError):

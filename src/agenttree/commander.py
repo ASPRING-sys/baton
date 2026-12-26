@@ -32,6 +32,7 @@ from agenttree.models import (
     utc_now,
     validate_run_id_str,
 )
+from agenttree.pool import GlobalComputePool
 from agenttree.resilience import (
     FallbackDecision,
     classify_provider_error,
@@ -75,119 +76,14 @@ class ComputePoolProtocol(Protocol):
     ) -> Any: ...
 
 
-class _InMemoryFallbackPool:
-    """Deterministic in-process pool used when ``agenttree.pool`` is unavailable.
-
-    The real ``GlobalComputePool`` (added in v0.11) persists cooldowns and can
-    run external wake-up probes.  This fallback mirrors the same shape with a
-    small in-memory failure table so the commander works standalone.
-    """
-
-    def __init__(self) -> None:
-        self.failures: dict[ModelKind, dict[str, Any]] = {}
-        self._cooled: set[ModelKind] = set()
-
-    def record_failure(
-        self,
-        model: ModelKind,
-        error_kind: str = "",
-        reason: str = "",
-        **_kwargs: Any,
-    ) -> None:
-        entry = self.failures.get(model, {"count": 0, "error_kind": "", "reason": ""})
-        entry["count"] = int(entry.get("count", 0)) + 1
-        entry["error_kind"] = error_kind
-        entry["reason"] = reason[:500]
-        self.failures[model] = entry
-        self._cooled.add(model)
-
-    def select_with_wakeup(
-        self,
-        *,
-        failed_model: ModelKind,
-        failed_effort: EffortLevel | None = None,
-        available_models: Sequence[ModelKind] = (),
-        cooled_down_models: Any = frozenset(),
-        probe_fn: Callable[[ModelKind], bool] | None = None,
-        node_role: NodeRole = NodeRole.ROOT,
-        **_kwargs: Any,
-    ) -> FallbackDecision | None:
-        available: list[ModelKind] = []
-        for m in available_models or _DEFAULT_AVAILABLE_MODELS:
-            try:
-                mk = m if isinstance(m, ModelKind) else ModelKind(str(m))
-            except ValueError:
-                continue
-            if mk not in available:
-                available.append(mk)
-
-        cooled: set[ModelKind] = set(self._cooled)
-        for m in cooled_down_models or ():
-            try:
-                cooled.add(m if isinstance(m, ModelKind) else ModelKind(str(m)))
-            except ValueError:
-                continue
-
-        def _pick(cooled_set: set[ModelKind]) -> FallbackDecision:
-            return select_handoff_candidate(
-                failed_model=failed_model,
-                failed_effort=failed_effort,
-                node_role=node_role,
-                available_models=available,
-                cooled_down_models=cooled_set,
-                allow_upgrade=True,
-                allow_downgrade_manager=True,
-            )
-
-        decision = _pick(cooled)
-        if decision.to_model is not None and decision.strategy != "EXHAUSTED_NO_CANDIDATE":
-            return decision
-
-        # No healthy candidate: try to wake cooled providers via probe_fn.
-        if probe_fn is not None:
-            woken: list[ModelKind] = []
-            # Prefer available-model order so routing stays deterministic.
-            probe_order = [m for m in available if m in cooled]
-            for model in probe_order:
-                try:
-                    woke = bool(probe_fn(model))
-                except Exception:
-                    woke = False
-                if woke:
-                    cooled.discard(model)
-                    self._cooled.discard(model)
-                    woken.append(model)
-            if woken:
-                decision = _pick(cooled)
-                if decision.to_model is not None and decision.strategy != "EXHAUSTED_NO_CANDIDATE":
-                    return decision
-                # The only woken model may be the one that just failed; allow it back.
-                for model in woken:
-                    entry = self.failures.get(model, {})
-                    stored_effort = entry.get("effort") if isinstance(entry, dict) else None
-                    effort = (
-                        stored_effort
-                        if isinstance(stored_effort, EffortLevel)
-                        else (failed_effort or EffortLevel.HIGH)
-                    )
-                    return FallbackDecision(
-                        strategy="PEER_SWAP",
-                        to_model=model,
-                        to_effort=effort,
-                        requires_escalation=False,
-                        reason_text=f"Wake-up probe resurrected {model.value}:{effort.value}",
-                    )
-        return None
-
-
 def _default_pool() -> ComputePoolProtocol:
-    """Lazily construct the real GlobalComputePool, falling back to in-memory."""
-    try:
-        from agenttree.pool import GlobalComputePool  # type: ignore[import-not-found]
+    """Construct the single GlobalComputePool implementation."""
+    return GlobalComputePool()
 
-        return GlobalComputePool()  # type: ignore[return-value]
-    except Exception:
-        return _InMemoryFallbackPool()
+
+# Backward-compatible alias for callers importing the former shadow-pool name.
+# GlobalComputePool is the only compute-pool implementation.
+_InMemoryFallbackPool = GlobalComputePool
 
 
 # ---------------------------------------------------------------------------
@@ -629,6 +525,44 @@ class CommanderSession:
             cooled |= set(self.rt.get_cooled_down_models(self.run_id))
         except Exception:
             pass
+        # Keep run-local cooldowns visible to the shared global pool.
+        if cooled and hasattr(self.pool, "get_status"):
+            for cooled_model in cooled:
+                try:
+                    state = (
+                        self.pool.get_status([cooled_model])
+                        .get("models", {})
+                        .get(cooled_model.value, {})
+                        .get("state", "HEALTHY")
+                    )
+                    if state == "HEALTHY":
+                        self._record_pool_failure(
+                            cooled_model, "QUOTA_COOLDOWN", "run-local cooldown"
+                        )
+                except Exception:
+                    continue
+
+        probe_fn: Callable[[ModelKind], Any] | None = self.probe_fn
+        if probe_fn is not None:
+            user_probe = probe_fn
+
+            def _adapted_probe(model: ModelKind) -> tuple[bool, str]:
+                try:
+                    raw = user_probe(model)
+                except Exception as exc:
+                    return False, f"probe exception: {exc}"
+                if isinstance(raw, tuple):
+                    ok = bool(raw[0]) if raw else False
+                    detail = str(raw[1]) if len(raw) > 1 else ""
+                    return ok, detail
+                return bool(raw), ""
+
+            probe_fn = _adapted_probe
+        elif os.environ.get("ATREE_DISABLE_LIVE_PROBE", "").strip() == "1":
+            def _disabled_probe(model: ModelKind) -> tuple[bool, str]:
+                return False, "live wake-up probe disabled by ATREE_DISABLE_LIVE_PROBE=1"
+
+            probe_fn = _disabled_probe
         try:
             raw = _call_supported(
                 self.pool.select_with_wakeup,
@@ -639,7 +573,7 @@ class CommanderSession:
                     "effort": failed_effort,
                     "available_models": list(self.available_models),
                     "cooled_down_models": cooled,
-                    "probe_fn": self.probe_fn,
+                    "probe_fn": probe_fn,
                     "node_role": NodeRole.ROOT,
                     "error_kind": error_kind,
                     "run_id": self.run_id,
@@ -647,6 +581,7 @@ class CommanderSession:
             )
         except Exception:
             return None
+        raw = getattr(raw, "decision", raw)
         return _normalize_selection(raw)
 
     def _execute(
