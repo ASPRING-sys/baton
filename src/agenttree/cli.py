@@ -672,6 +672,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    from agenttree.mcp_server import AgentTreeMCPServer
+
+    return AgentTreeMCPServer(args.repo).serve_stdio()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atree",
@@ -846,6 +852,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=18731)
 
+    p_mcp = sub.add_parser("mcp", help="Start zero-dependency MCP JSON-RPC 2.0 stdio server")
+    p_mcp.add_argument("--repo", type=Path, default=Path.cwd())
+
     return parser
 
 
@@ -886,6 +895,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_metrics(args)
     if args.command == "serve":
         return cmd_serve(args)
+    if args.command == "mcp":
+        return cmd_mcp(args)
     return 2
 
 
