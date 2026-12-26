@@ -602,6 +602,7 @@ class GlobalComputePool:
         effort: EffortLevel | str | None = None,
         now: float | datetime | None = None,
         detail: str = "",
+        only_half_open: bool = False,
         **extra: Any,
     ) -> PoolModelEntry:
         del effort, detail, extra
@@ -614,6 +615,10 @@ class GlobalComputePool:
         with self._mutex:
             self._load()
             entry = self._get_or_create(model_kind)
+            if only_half_open:
+                self._refresh_entry(entry, now_ts)
+                if entry.state != "HALF_OPEN":
+                    return entry
             self._apply_success(entry, now_ts)
             self._save()
             return entry
@@ -956,8 +961,14 @@ class GlobalComputePool:
         # Step 3: standard fallback after probes, plus earliest known quota reset.
         # Re-read effective states because failed probes may have changed them.
         snapshot = self.get_status(available, now_ts)["models"]
+        # CLIs without a verified quota probe can rejoin after the deadline.
+        # Their first real task is the health check. Keep the state HALF_OPEN
+        # until that succeeds and never count a version string as evidence.
+        unprobed = {ModelKind.DSH, ModelKind.DSH_PRO, ModelKind.GEMINI, ModelKind.KIMI, ModelKind.QWEN}
         cooled_for_fallback = {
-            model for model in available if snapshot[model.value]["state"] != "HEALTHY"
+            model for model in available
+            if snapshot[model.value]["state"] != "HEALTHY"
+            and not (model in unprobed and snapshot[model.value]["state"] == "HALF_OPEN")
         }
         fallback = select_handoff_candidate(
             failed_model=failed_kind,

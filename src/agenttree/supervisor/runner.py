@@ -799,6 +799,13 @@ class TreeRuntime:
                 if error:
                     exit_code, clean_stdout = 1, error
                     out_bytes = len(error.encode("utf-8"))
+            if not (cancelled or timed_out or exit_code) and node.model != ModelKind.MOCK:
+                from agenttree.pool import GlobalComputePool
+
+                try:
+                    GlobalComputePool().record_success(node.model, only_half_open=True)
+                except OSError:
+                    logging.warning("Cannot persist worker health for %s", node.model.value)
             _, per_file = _measure_repo_tracked_bytes(self.repo_root)
             ctx_bytes = _estimate_scope_context_bytes(per_file, node.contract)
 

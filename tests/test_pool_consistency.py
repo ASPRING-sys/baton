@@ -116,3 +116,18 @@ def test_agy_prompt_health(tmp_path, monkeypatch, code, reply, state, count):
     entry = registry.get_status(None, now=2)["antigravity"]
     assert entry["state"] == state
     assert entry["failure_count"] == count
+
+
+def test_expired_dsh_is_eligible_but_only_real_success_restores_it(tmp_path):
+    registry = GlobalComputePool(tmp_path / "pool.json")
+    registry.record_failure("dsh_pro", "429", cooldown_seconds=60, now=0)
+    args = dict(failed_model=ModelKind.CODEX, available_models=[ModelKind.DSH_PRO],
+                probe_fn=lambda m: (False, "inconclusive: no quota probe"))
+    assert registry.select_with_wakeup(**args, now=20).decision.to_model is None
+    assert registry.select_with_wakeup(**args, now=90).decision.to_model == ModelKind.DSH_PRO
+    assert registry.get_status(None, now=90)["half_open"] == ["dsh_pro"]
+    registry.record_success("dsh_pro", only_half_open=True, now=91)
+    assert registry.get_status(None, now=92)["healthy"] == ["dsh_pro"]
+    registry.record_failure("dsh_pro", "429", cooldown_seconds=60, now=93)
+    registry.record_success("dsh_pro", only_half_open=True, now=94)
+    assert registry.get_status(None, now=95)["cooldown"] == ["dsh_pro"]
