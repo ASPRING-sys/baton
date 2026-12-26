@@ -40,6 +40,12 @@ def test_builtin_catalog_has_expected_profiles() -> None:
         "gemini/gemini-cli",
         "kimi/kimi-code",
         "qwen/qwen-code",
+        "agy/gemini-4-neon",
+        "agy/gemini-4-carbon",
+        "agy/claude-opus-5.5",
+        "agy/claude-sonnet-5.5",
+        "agy/gemini-helium",
+        "agy/gemini-4-hydrogen",
     ]
     assert CANONICAL_THINKING_TIERS == ("fast", "balanced", "deep", "extreme")
 
