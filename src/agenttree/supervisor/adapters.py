@@ -88,6 +88,22 @@ def _resolve_claude_cmd(explicit: Path | None) -> Path:
     return Path("claude")
 
 
+def _resolve_simple_cli_cmd(
+    explicit: Path | None,
+    env_var: str,
+    binary_name: str,
+) -> Path:
+    if explicit is not None:
+        return explicit
+    env_cmd = os.environ.get(env_var)
+    if env_cmd and env_cmd.strip():
+        return Path(env_cmd)
+    found = shutil.which(binary_name)
+    if found:
+        return Path(found)
+    return Path(binary_name)
+
+
 def _resolve_dsh_paths(
     dsh_exe: Path | None, dsh_cli_js: Path | None
 ) -> tuple[Path, Path]:
@@ -150,6 +166,9 @@ def _inject_atree_env(
     out["ATREE_DEPTH"] = str(node.depth)
     out["ATREE_WRITE_MODE"] = node.contract.write_mode.value
     out["ATREE_WORKTREE_PATH"] = str(worktree_path.resolve())
+    # Never let child subagents hang on interactive git auth or push prompts.
+    out["GIT_TERMINAL_PROMPT"] = "0"
+    out["GIT_ASKPASS"] = ""
     if "ATREE_REPO_ROOT" not in out:
         for p in worktree_path.resolve().parents:
             if p.name == ".agenttree":
@@ -459,9 +478,111 @@ class ClaudeCodeAdapter:
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
 
 
+class QwenCodeAdapter:
+    """Qwen Code CLI adapter using headless `-p --output-format json` invocation."""
+
+    name = "qwen"
+
+    def __init__(self, qwen_cmd: Path | None = None) -> None:
+        self.qwen_cmd = _resolve_simple_cli_cmd(qwen_cmd, "ATREE_QWEN_CMD", "qwen")
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not (
+            self.qwen_cmd.is_file() or shutil.which(str(self.qwen_cmd))
+        ):
+            raise AdapterConfigError(f"Qwen Code CLI not found at {self.qwen_cmd}")
+
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        cmd = [str(self.qwen_cmd), "-p", "--output-format", "json"]
+        if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
+            cmd.append("--yolo")
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
+class KimiCodeAdapter:
+    """Kimi Code CLI adapter using headless `-p` stdin invocation."""
+
+    name = "kimi"
+
+    def __init__(self, kimi_cmd: Path | None = None) -> None:
+        self.kimi_cmd = _resolve_simple_cli_cmd(kimi_cmd, "ATREE_KIMI_CMD", "kimi")
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not (
+            self.kimi_cmd.is_file() or shutil.which(str(self.kimi_cmd))
+        ):
+            raise AdapterConfigError(f"Kimi Code CLI not found at {self.kimi_cmd}")
+
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        cmd = [str(self.kimi_cmd), "-p"]
+        if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
+            cmd.append("--yolo")
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
+class GeminiCliAdapter:
+    """Gemini CLI adapter using headless `-p --output-format json` invocation."""
+
+    name = "gemini"
+
+    def __init__(self, gemini_cmd: Path | None = None) -> None:
+        self.gemini_cmd = _resolve_simple_cli_cmd(gemini_cmd, "ATREE_GEMINI_CMD", "gemini")
+
+    def prepare(
+        self,
+        node: AgentNode,
+        worktree_path: Path,
+        prompt: str,
+        *,
+        base_env: dict[str, str] | None = None,
+        require_binary: bool = True,
+    ) -> PreparedInvocation:
+        if require_binary and not (
+            self.gemini_cmd.is_file() or shutil.which(str(self.gemini_cmd))
+        ):
+            raise AdapterConfigError(f"Gemini CLI not found at {self.gemini_cmd}")
+
+        env = _inject_atree_env(
+            base_env if base_env is not None else dict(os.environ), node, worktree_path
+        )
+        cmd = [str(self.gemini_cmd), "-p", "--output-format", "json"]
+        if node.contract.write_mode == WriteMode.WORKTREE_WRITE:
+            cmd.append("--yolo")
+        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
+
+
 def get_adapter(
     model: ModelKind,
-) -> MockAdapter | CodexAdapter | ClaudeCodeAdapter | DshAdapter | DshProAdapter:
+) -> (
+    MockAdapter
+    | CodexAdapter
+    | ClaudeCodeAdapter
+    | DshAdapter
+    | DshProAdapter
+    | QwenCodeAdapter
+    | KimiCodeAdapter
+    | GeminiCliAdapter
+):
     if model == ModelKind.MOCK:
         return MockAdapter()
     if model == ModelKind.CLAUDE:
@@ -472,6 +593,12 @@ def get_adapter(
         return DshAdapter()
     if model == ModelKind.DSH_PRO:
         return DshProAdapter()
+    if model == ModelKind.QWEN:
+        return QwenCodeAdapter()
+    if model == ModelKind.KIMI:
+        return KimiCodeAdapter()
+    if model == ModelKind.GEMINI:
+        return GeminiCliAdapter()
     raise AdapterConfigError(
         f"Model {model.value!r} is an entry/interactive role and has no headless subprocess adapter"
     )

@@ -35,6 +35,45 @@ def is_provider_quota_exhausted(
     return _QUOTA_EXHAUSTED_PATTERN.search(combined) is not None
 
 
+ProviderErrorKind = Literal[
+    "OK",
+    "TRANSIENT_NETWORK",
+    "QUOTA_COOLDOWN",
+    "MODEL_DEPRECATED",
+    "TASK_ERROR",
+]
+
+_MODEL_DEPRECATED_PATTERN = re.compile(
+    r"\b404\b|model_not_found|model.*deprecated|model.*does not exist|"
+    r"not supported.*model|模型已下架",
+    re.IGNORECASE,
+)
+
+_TRANSIENT_NETWORK_PATTERN = re.compile(
+    r"connection reset|econnreset|etimedout|timed out|proxy error|\beof\b|"
+    r"\b502\b|\b503\b|\b504\b|socket hang up|temporary failure",
+    re.IGNORECASE,
+)
+
+
+def classify_provider_error(
+    model: ModelKind,
+    exit_code: int,
+    stdout: str,
+    stderr: str,
+) -> ProviderErrorKind:
+    if exit_code == 0:
+        return "OK"
+    combined = f"{stdout}\n{stderr}"
+    if _MODEL_DEPRECATED_PATTERN.search(combined) is not None:
+        return "MODEL_DEPRECATED"
+    if is_provider_quota_exhausted(model, exit_code, stdout, stderr):
+        return "QUOTA_COOLDOWN"
+    if _TRANSIENT_NETWORK_PATTERN.search(combined) is not None:
+        return "TRANSIENT_NETWORK"
+    return "TASK_ERROR"
+
+
 CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     # Tier 1 (Heavy)
     (ModelKind.CODEX, EffortLevel.HIGH): 1,
@@ -45,16 +84,26 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.CLAUDE, EffortLevel.MAX): 1,
     (ModelKind.DSH_PRO, EffortLevel.HIGH): 1,
     (ModelKind.DSH_PRO, EffortLevel.MAX): 1,
+    (ModelKind.GEMINI, EffortLevel.HIGH): 1,
+    (ModelKind.GEMINI, EffortLevel.MAX): 1,
     # Tier 2 (Standard)
     (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
     (ModelKind.CLAUDE, EffortLevel.MEDIUM): 2,
     (ModelKind.DSH_PRO, EffortLevel.LOW): 2,
     (ModelKind.DSH, EffortLevel.HIGH): 2,
     (ModelKind.DSH, EffortLevel.MAX): 2,
+    (ModelKind.GEMINI, EffortLevel.MEDIUM): 2,
+    (ModelKind.KIMI, EffortLevel.HIGH): 2,
+    (ModelKind.KIMI, EffortLevel.MEDIUM): 2,
+    (ModelKind.QWEN, EffortLevel.HIGH): 2,
     # Tier 3 (Fast)
     (ModelKind.DSH, EffortLevel.LOW): 3,
     (ModelKind.CODEX, EffortLevel.LOW): 3,
     (ModelKind.CLAUDE, EffortLevel.LOW): 3,
+    (ModelKind.QWEN, EffortLevel.LOW): 3,
+    (ModelKind.QWEN, EffortLevel.MEDIUM): 3,
+    (ModelKind.KIMI, EffortLevel.LOW): 3,
+    (ModelKind.GEMINI, EffortLevel.LOW): 3,
 }
 
 FallbackStrategy = Literal[
@@ -64,13 +113,24 @@ FallbackStrategy = Literal[
     "EXHAUSTED_NO_CANDIDATE",
 ]
 
-_ELIGIBLE_MODELS = (ModelKind.CODEX, ModelKind.CLAUDE, ModelKind.DSH_PRO, ModelKind.DSH)
+_ELIGIBLE_MODELS = (
+    ModelKind.CODEX,
+    ModelKind.CLAUDE,
+    ModelKind.DSH_PRO,
+    ModelKind.DSH,
+    ModelKind.QWEN,
+    ModelKind.KIMI,
+    ModelKind.GEMINI,
+)
 
 _MODEL_PREF: dict[ModelKind, int] = {
     ModelKind.DSH_PRO: 0,
     ModelKind.CLAUDE: 1,
     ModelKind.CODEX: 2,
-    ModelKind.DSH: 3,
+    ModelKind.GEMINI: 3,
+    ModelKind.KIMI: 4,
+    ModelKind.QWEN: 5,
+    ModelKind.DSH: 6,
 }
 
 _EFFORT_STRENGTH: dict[EffortLevel, int] = {
