@@ -339,11 +339,11 @@ def _registry_keywords(app_name: str) -> tuple[str, ...]:
         return ("cursor",)
     if app_name == "dsh_next":
         return ("dsh next", "dsh_next", "dsh-next")
-    if app_name == "dsh":
+    if app_name in ("dsh", "dsh_pro"):
         return ("dsh next", "deepseek harness", "deepseek dsh")
-    if app_name == "dsh_pro":
-        return ("dsh next", "deepseek harness", "deepseek dsh")
-    return (app_name.casefold(),)
+    # Do not match pure CLI tools (gemini/claude/codex/qwen/kimi/opencode) against
+    # Windows Uninstall registry entries, which may point to unrelated desktop GUIs.
+    return ()
 
 
 def _registry_match(
