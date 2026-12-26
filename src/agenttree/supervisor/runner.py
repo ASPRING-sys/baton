@@ -1365,8 +1365,22 @@ class TreeRuntime:
                 try:
                     adapter = get_adapter(to_model)
                     wt_path = Path(updated_node.worktree_path)
+                    if retry_prompt:
+                        # Strip existing contract wrapper if present so successor sees clean handoff + original task
+                        task_body = (
+                            retry_prompt.split("[TASK]\n", 1)[1]
+                            if "[TASK]\n" in retry_prompt
+                            else retry_prompt
+                        )
+                        combined_body = (
+                            f"{context_summary}\n\n"
+                            "[INHERITED TASK — INSPECT EXISTING FILES IN THIS WORKTREE AND FINISH ALL REMAINING ITEMS]\n"
+                            f"{task_body}"
+                        )
+                    else:
+                        combined_body = context_summary
                     resume_prompt = _compose_effective_prompt(
-                        updated_node, retry_prompt or context_summary, repo_root=self.repo_root
+                        updated_node, combined_body, repo_root=self.repo_root
                     )
                     prepared = adapter.prepare(updated_node, wt_path, resume_prompt)
                     tree = ManagedProcessTree(
@@ -1613,6 +1627,8 @@ class TreeRuntime:
             to_effort=decision.to_effort,
             reason=reason,
             note=f"[{decision.strategy}] {decision.reason_text}",
+            clean_rollback=False,
+            retry_prompt=retry_prompt,
             resume_with_adapter=resume_with_adapter,
             background_resume=background_resume,
             timeout_s=timeout_s,

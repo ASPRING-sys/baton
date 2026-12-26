@@ -14,10 +14,10 @@ from pydantic import BaseModel, ConfigDict
 from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
 
 _QUOTA_EXHAUSTED_PATTERN = re.compile(
-    r"rate[\s_-]?limit|too many requests|\b(?:429|402)\b|usage limit|quota exceeded|"
-    r"insufficient_quota|insufficient_balance|balance.*(?:exhausted|insufficient|zero)|"
-    r"5-hour|weekly limit|out of quota|limit reached|余额不足|"
-    r"额度(?:已)?(?:耗尽|用完|不足)|请求过于频繁",
+    r"rate[\s_-]?limit|too many requests|\b(?:429|402)\b|usage limit|quota[\s_-]?exceeded|"
+    r"hit your .{0,30}limit|credit balance|insufficient_quota|insufficient_balance|"
+    r"balance.*(?:exhausted|insufficient|zero)|5-hour|weekly limit|out of quota|limit reached|"
+    r"余额不足|额度(?:已)?(?:耗尽|用完|不足)|请求过于频繁",
     re.IGNORECASE,
 )
 

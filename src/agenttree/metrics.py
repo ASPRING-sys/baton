@@ -310,20 +310,36 @@ def extract_provider_final_text(stdout: str) -> str:
         if isinstance(obj.get("response"), str) and "stats" in obj:
             return str(obj["response"])
 
-    # Codex --json JSONL: item.completed with item.type == "agent_message"
+    # Codex --json JSONL: item.completed (agent_message) + error / turn.failed diagnostics
     agent_messages: list[str] = []
+    codex_errors: list[str] = []
     for obj in parsed_objs:
-        if obj.get("type") != "item.completed":
-            continue
-        item = obj.get("item")
-        if (
-            isinstance(item, dict)
-            and item.get("type") == "agent_message"
-            and isinstance(item.get("text"), str)
-        ):
-            agent_messages.append(item["text"])
-    if agent_messages:
-        return "\n".join(agent_messages)
+        ev_type = obj.get("type")
+        if ev_type == "item.completed":
+            item = obj.get("item")
+            if (
+                isinstance(item, dict)
+                and item.get("type") == "agent_message"
+                and isinstance(item.get("text"), str)
+            ):
+                agent_messages.append(item["text"])
+        elif ev_type == "turn.failed":
+            err = obj.get("error")
+            if isinstance(err, dict):
+                msg = err.get("message") or str(err)
+            else:
+                msg = obj.get("message") or str(obj)
+            codex_errors.append(f"[turn.failed] {msg}")
+        elif ev_type == "error":
+            msg = obj.get("message") or obj.get("error") or str(obj)
+            codex_errors.append(f"[error] {msg}")
+    if agent_messages or codex_errors:
+        # Preserve error/quota lines at the tail so error classifiers never lose them
+        if agent_messages:
+            return "\n".join([*agent_messages, *codex_errors])
+        # Fall through to DSH check only if DSH events exist; otherwise return error lines directly
+        if not any(obj.get("type") in {"session", "status", "final"} for obj in parsed_objs):
+            return "\n".join(codex_errors)
 
     dsh_events: list[dict[str, object]] = []
     for obj in parsed_objs:
