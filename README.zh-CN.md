@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.14.0-orange" alt="Version: 0.14.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.14.1-orange" alt="Version: 0.14.1"></a>
 </p>
 
 # Baton
@@ -73,9 +73,13 @@ baton demo                                  # 无需任何账号/Key，10 秒在
 
 ```bash
 baton pool --modality all                            # 查看代码 + 多媒体供应商
-baton generate --modality image "黄昏时分的小木屋"
+baton generate --modality image --out cabin.png "黄昏时分的小木屋"
 baton verify-asset cabin.png                         # 校验生成文件真的可用
 ```
+
+每次生成先写入临时文件，格式和模态校验通过后才替换目标文件。离线占位素材需显式指定 `--provider mock`。内置图片生成遵守 `--disable-antigravity` 开关，并与 agy 共用额度冷却状态。
+
+默认的 `smart_hybrid` 策略优先把重任务交给可用的订阅模型，批量任务优先用 DSH。运行 `baton config --routing-strategy subscription_first` 可让叶子任务也优先使用订阅。显式指定的 `--heavy-model` 和 `--default-leaf` 优先级最高。旧配置无法区分自动生成的 DSH 默认值和手动指定的同名模型。如需固定使用原来的 DSH 组合，升级后执行一次 `baton config --heavy-model dsh_pro --default-leaf dsh`。
 
 图片生成开箱即用：`agy` 自带 Nano-Banana 图像生成。想接自己的图片 / 视频 / 音频服务，在 `~/.baton/config.yaml` 的 `media_providers` 里声明即可。
 
@@ -211,7 +215,7 @@ flowchart TB
 <summary><b>多模态支持（代码 | 图片 | 视频 | 音频）</b></summary>
 
 - **一个池子，四种模态：** 默认是代码；`baton pool --modality all` 会把图片、视频、音频供应商也一并列出。
-- **生成 + 校验：** `baton generate --modality <image|video|audio> "<提示词>"` 生成素材，`baton verify-asset <文件>` 检查真实的格式、大小和尺寸（PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG），确认没问题再往下游用。
+- **生成 + 校验：** `baton generate --modality <image|video|audio> --out <path> "<提示词>"` 生成素材，`baton verify-asset <文件>` 检查真实的格式、大小和尺寸（PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG），确认没问题再往下游用。
 - **自带或自接供应商：** 在 `~/.baton/config.yaml` 的 `media_providers` 里声明——支持 HTTP 接口（`http_openai_image`、`http_generic`）、本地 CLI（`cli`）以及内置的 `agy` 图像生成（`agy_image`，Nano-Banana）。旧配置里没有 `media_providers` 也完全兼容。
 
 </details>
@@ -276,7 +280,7 @@ flowchart TB
 | `baton chat` | 单终端交互式会话（自动 `git init`、自动发现 AI、同窗口活体换帅） |
 | `baton run "<任务>"` | 一行直跑任务并输出最终汇报 |
 | `baton pool [--modality all] [--probe] [--reset] [--json]` | 查看 / 主动探测 / 重置全局算力池（加 `--modality all` 可看代码 + 多媒体供应商） |
-| `baton generate --modality image\|video\|audio "<提示词>"` | 用当前最合适的供应商生成图片 / 视频 / 音频素材 |
+| `baton generate --modality image\|video\|audio --out <path> "<提示词>"` | 用当前最合适的供应商生成图片 / 视频 / 音频素材 |
 | `baton verify-asset <文件>` | 校验生成素材的真实格式、大小与尺寸 |
 | `baton setup [--install-mcp]` | 扫描本机 CLI、生成 `~/.baton/config.yaml`、可选注册 MCP |
 | `baton demo` · `baton serve` | 零 Key 互动演示 · 本机可视化大屏 |

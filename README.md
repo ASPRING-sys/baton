@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.14.0-orange" alt="Version: 0.14.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.14.1-orange" alt="Version: 0.14.1"></a>
 </p>
 
 # Baton
@@ -73,9 +73,13 @@ Want images, video or audio too? Your pool can hold **code, image, video and aud
 
 ```bash
 baton pool --modality all                            # show code + media providers
-baton generate --modality image "a cozy cabin at dusk"
+baton generate --modality image --out cabin.png "a cozy cabin at dusk"
 baton verify-asset cabin.png                         # check the real file is valid
 ```
+
+Each attempt writes to a temporary file. Baton checks its format and modality before replacing the destination. Offline placeholders require an explicit `--provider mock`. Built-in image generation respects `--disable-antigravity` and shares the agy cooldown.
+
+The default `smart_hybrid` strategy prefers ready subscriptions for heavy tasks and DSH for bulk work. Use `baton config --routing-strategy subscription_first` to prefer subscriptions for leaf tasks too. An explicit `--heavy-model` or `--default-leaf` takes priority. Legacy configs cannot distinguish a manually selected DSH default from a generated one. To keep those pins, run `baton config --heavy-model dsh_pro --default-leaf dsh` once after upgrading.
 
 Image generation works out of the box through `agy` (Nano-Banana). Add your own image / video / audio providers under `media_providers` in `~/.baton/config.yaml`.
 
@@ -211,7 +215,7 @@ flowchart TB
 <summary><b>Multimodal support (code | image | video | audio)</b></summary>
 
 - **One pool, four modalities:** code is the default; `baton pool --modality all` also lists image, video and audio providers.
-- **Generate and check:** `baton generate --modality <image|video|audio> "<prompt>"` creates an asset, and `baton verify-asset <file>` checks its real format, size and dimensions (PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG) before anything downstream relies on it.
+- **Generate and check:** `baton generate --modality <image|video|audio> --out <path> "<prompt>"` creates an asset, and `baton verify-asset <file>` checks its real format, size and dimensions (PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG) before anything downstream relies on it.
 - **Bring your own providers:** declare them under `media_providers` in `~/.baton/config.yaml` — HTTP endpoints (`http_openai_image`, `http_generic`), local CLIs (`cli`), or built-in `agy` image generation (`agy_image`, Nano-Banana). Older configs without `media_providers` keep working unchanged.
 
 </details>
@@ -276,7 +280,7 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 | `baton chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
 | `baton run "<task>"` | One-shot task with a final report |
 | `baton pool [--modality all] [--probe] [--reset] [--json]` | Show / probe / reset the AI pool (add `--modality all` for code + media providers) |
-| `baton generate --modality image\|video\|audio "<prompt>"` | Generate a media asset with the best available provider |
+| `baton generate --modality image\|video\|audio --out <path> "<prompt>"` | Generate a media asset with the best available provider |
 | `baton verify-asset <file>` | Verify a generated asset's real format, size and dimensions |
 | `baton setup [--install-mcp]` | Detect CLIs, write `~/.baton/config.yaml`, optionally register MCP |
 | `baton demo` · `baton serve` | Zero-key demo · local dashboard |
