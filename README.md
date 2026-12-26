@@ -14,7 +14,17 @@
 
 > Don't burn your scarce 5-hour Claude/Codex flagship quota writing boilerplate or tests. AgentTree turns all CLIs installed on your machine into one resilient, fault-tolerant compute pool backed by isolated Git Worktrees, 4-gate Merge Buffers, and automatic quota-wall Handoff — natively on **Windows (no `tmux`/WSL required)**, macOS, and Linux.
 
-![AgentTree Live Worktree & Handoff Dashboard](docs/assets/dashboard-handoff.png)
+```text
+$ atree chat --commander codex
+AgentTree Global Compute Pool · ~/.agenttree/pool_state.json
+- codex: HEALTHY | dsh_pro: HEALTHY | dsh: HEALTHY | gemini: HEALTHY
+
+you> Build a transactional MiniQL engine with planner, window functions, and 40+ tests
+⚡ [Root Failover] codex:high hit 5h usage limit (reset parsed: 19:57)
+   -> auto-swapped to dsh_pro:high in the same terminal (2 merged branches + worktree preserved)
+✓ [Wave 2] n-planner merged via 4-gate buffer (101/101 tests passed)
+✓ [Wake-Up] codex recovered -> rejoined pool as HEALTHY automatically
+```
 
 ---
 
@@ -75,7 +85,7 @@ flowchart TB
     POOL["Global Live Compute Pool<br/>(~/.agenttree/pool_state.json)<br/>Circuit-Breaker: HEALTHY -> COOLDOWN -> HALF_OPEN<br/>(Wake-Up Probe)"] --> WT["Isolated Git Worktrees<br/>(Hydrated .env / .venv / node_modules)"]
     WT --> MB["4-Gate Recursive Merge Buffer<br/>(Scope Guard -> Savepoint -> 3-Way Merge -> verify_cmd)"]
     MB --> FIN["Human-Confirmed atree finalize -> main"]
-    POOL -.-> GUI["Control dashboard<br/>(atree serve)"]
+    POOL -.-> GUI["Optional live visualizer<br/>(atree serve / atree demo)"]
 ```
 
 1. **Two entries, one control plane** — either drive everything from one terminal (`atree chat` / `atree run`) or plug your existing IDE chat in through MCP. Both feed the same global pool and run ledger.
@@ -83,7 +93,7 @@ flowchart TB
 3. **Git worktrees** — workers have separate checkouts. Environment files may be copied and dependency directories may be shared. Only use trusted repositories and verification commands.
 4. **4-Gate Recursive Merge Buffer** — child changes flow upward through Scope Guard → Savepoint → 3-Way Merge → `verify_cmd` before they ever touch the parent.
 5. **Human-Confirmed finalize** — the verified root buffer lands on `main` only after *you* say yes (`atree finalize --cleanup`).
-6. **Control dashboard** — `atree serve` can spawn, stop, merge, finalize and clean up tasks. Keep it on localhost.
+6. **Optional live visualizer** — `atree serve` (and zero-key `atree demo`) opens a local browser dashboard to inspect tree progress, handoff history, and per-model token spend alongside your terminal. Keep it on localhost.
 
 ### Circuit-Breaker Wake-Up Probe
 

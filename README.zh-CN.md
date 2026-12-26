@@ -14,7 +14,17 @@
 
 > 别再用你那稀缺的 5 小时 Claude/Codex 旗舰额度去写样板代码或测试了。AgentTree 把你机器上已安装的所有 CLI 汇聚成一个高可用、容错的算力池——背后是隔离的 Git Worktree、四道闸门的 Merge Buffer，以及自动的额度撞墙 Handoff——原生支持 **Windows（无需 `tmux`/WSL）**、macOS 和 Linux。
 
-![AgentTree 实时 Worktree 与 Handoff 控制台](docs/assets/dashboard-handoff.png)
+```text
+$ atree chat --commander codex
+AgentTree Global Compute Pool · ~/.agenttree/pool_state.json
+- codex: HEALTHY | dsh_pro: HEALTHY | dsh: HEALTHY | gemini: HEALTHY
+
+you> 给我实现带查询计划、窗口函数和 40+ 单元测试的内存 SQL 引擎 MiniQL
+⚡ [Root Failover] codex:high 触发 5h 额度限额（已解析重置时间：19:57）
+   -> 同终端自动换帅 dsh_pro:high（保留 2 个已合入分支与现场 Worktree）
+✓ [Wave 2] n-planner 通过四道 Merge Buffer 门禁合入（101/101 测试全绿）
+✓ [Wake-Up] codex 额度恢复 -> 已自动唤醒归队（HEALTHY）
+```
 
 ---
 
@@ -75,7 +85,7 @@ flowchart TB
     POOL["全局实时算力池<br/>(~/.agenttree/pool_state.json)<br/>熔断器：HEALTHY -> COOLDOWN -> HALF_OPEN<br/>(唤醒探测)"] --> WT["隔离的 Git Worktrees<br/>(已水合 .env / .venv / node_modules)"]
     WT --> MB["四道闸门递归 Merge Buffer<br/>(越界守卫 -> 保存点 -> 三方合并 -> verify_cmd)"]
     MB --> FIN["人工确认 atree finalize -> main"]
-    POOL -.-> GUI["控制台<br/>(atree serve)"]
+    POOL -.-> GUI["可选旁路可视化大屏<br/>(atree serve / atree demo)"]
 ```
 
 1. **双入口、单控制平面** —— 要么在一个终端内驱动一切（`atree chat` / `atree run`），要么通过 MCP 接入你现有的 IDE 对话。二者共用同一个全局算力池与 Run 账本。
@@ -83,7 +93,7 @@ flowchart TB
 3. **Git 工作树** —— 每个节点独立检出。运行时可能复制本地环境文件并共享依赖目录，请只使用可信的仓库和验收命令。
 4. **四道闸门递归 Merge Buffer** —— 子节点改动须依次通过 越界守卫 → 保存点 → 三方合并 → `verify_cmd`，才会流向父节点。
 5. **人工确认 finalize** —— 已验收的 root buffer 只有在*你*确认后（`atree finalize --cleanup`）才会合入 `main`。
-6. **操作控制台** —— `atree serve` 可派发、终止、合并、提交和清理任务。请仅在本机使用。
+6. **可选旁路可视化大屏** —— `atree serve`（以及零 Key 的 `atree demo`）在本地浏览器提供可选的状态大屏，用于随时查看任务树进度、交接卡片与分模型 Token 账单（仅限本机访问）。
 
 ### 熔断器唤醒探测（Circuit-Breaker Wake-Up Probe）
 
