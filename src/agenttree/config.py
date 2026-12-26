@@ -321,7 +321,40 @@ def detect_local_adapters(
 
     available.append("mock")
 
+    # Consult the machine-global live pool (0 tokens, passive file read) so
+    # actively cooling models are skipped automatically and rejoin automatically
+    # once their reset window expires (HALF_OPEN / HEALTHY) — no manual toggles!
+    cooling_models: set[str] = set()
+    try:
+        from agenttree.models import ModelKind as _ModelKind
+        from agenttree.pool import GlobalComputePool as _GlobalComputePool
+
+        check_kinds: list[_ModelKind] = []
+        for raw_m in available:
+            if raw_m == "mock":
+                continue
+            try:
+                check_kinds.append(_ModelKind(raw_m))
+            except ValueError:
+                continue
+        if check_kinds:
+            pool_status = _GlobalComputePool().get_status(check_kinds)
+            cooling_models = set(pool_status.get("cooldown", [])) | set(
+                pool_status.get("unavailable", [])
+            )
+    except Exception:
+        cooling_models = set()
+
+    ready_now = [m for m in available if m not in cooling_models]
+
     def _pick(preferred: str, fallbacks: tuple[str, ...]) -> str:
+        # First pass: prefer models that are HEALTHY or HALF_OPEN right now.
+        if preferred in ready_now:
+            return preferred
+        for fb in fallbacks:
+            if fb in ready_now:
+                return fb
+        # Fallback pass: if everything is cooling, fall back to installed list.
         if preferred in available:
             return preferred
         for fb in fallbacks:
@@ -374,6 +407,7 @@ def detect_local_adapters(
             "gemini_cmd": str(resolved_gemini) if gemini_installed else "not found",
         },
         "available_models": available,
+        "cooling_models": sorted(cooling_models),
         "disabled_by_config": disabled_by_config,
         "desktop_harnesses": desktop_harnesses,
         "custom_providers": sorted(cfg.custom_providers.keys()),

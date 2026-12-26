@@ -254,3 +254,66 @@ def test_cli_run_mock_commander_end_to_end(
     assert payload["commander_model"] == "mock"
     assert calls and calls[0][0] == ModelKind.MOCK
     assert "Say hello" in calls[0][2]
+
+
+def test_routing_automatically_skips_cooling_model_and_rejoins_on_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    from agenttree.config import detect_local_adapters
+
+    state_path = tmp_path / "pool_state.json"
+    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(state_path))
+    fake_codex = tmp_path / "codex.cmd"
+    fake_dsh = tmp_path / "DSH NEXT.exe"
+    fake_skills = tmp_path / "dsh-skills"
+    fake_skills.mkdir()
+    fake_codex.write_text("@echo off\n", encoding="utf-8")
+    fake_dsh.write_text("exe", encoding="utf-8")
+    (fake_skills / "account-low.yml").write_text("reasoningEffort: low\n", encoding="utf-8")
+
+    cfg = GlobalConfig(codex_enabled=True, heavy_task_model="codex")
+    now = time.time()
+    pool = GlobalComputePool(state_path)
+
+    # 1. Codex hits quota -> enters COOLDOWN (try again in 30 minutes).
+    pool.record_failure(
+        ModelKind.CODEX,
+        "QUOTA_COOLDOWN",
+        stdout="You've hit your usage limit. Try again in 30 minutes.",
+        now=now,
+    )
+    during_cooldown = detect_local_adapters(
+        cfg,
+        codex_cmd=fake_codex,
+        dsh_exe=fake_dsh,
+        dsh_skills_dir=fake_skills,
+        claude_cmd=tmp_path / "missing-claude",
+        qwen_cmd=tmp_path / "missing-qwen",
+        kimi_cmd=tmp_path / "missing-kimi",
+        gemini_cmd=tmp_path / "missing-gemini",
+    )
+    assert "codex" in during_cooldown["cooling_models"]
+    assert during_cooldown["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+
+    # 2. Simulate cooldown expiry (no manual --enable-codex needed!).
+    pool.record_failure(
+        ModelKind.CODEX,
+        "QUOTA_COOLDOWN",
+        stdout="Try again in 30 seconds.",
+        now=now - 120.0,
+    )
+    after_expiry = detect_local_adapters(
+        cfg,
+        codex_cmd=fake_codex,
+        dsh_exe=fake_dsh,
+        dsh_skills_dir=fake_skills,
+        claude_cmd=tmp_path / "missing-claude",
+        qwen_cmd=tmp_path / "missing-qwen",
+        kimi_cmd=tmp_path / "missing-kimi",
+        gemini_cmd=tmp_path / "missing-gemini",
+    )
+    assert "codex" not in after_expiry["cooling_models"]
+    assert after_expiry["recommended_routing"]["heavy"]["model"] == "codex"
