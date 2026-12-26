@@ -8,18 +8,18 @@ from pathlib import Path
 
 import pytest
 
-from agenttree import discovery
-from agenttree.cli import main as cli_main
-from agenttree.commander import CommanderExecOutcome, CommanderSession
-from agenttree.config import (
+from baton import discovery
+from baton.cli import main as cli_main
+from baton.commander import CommanderExecOutcome, CommanderSession
+from baton.config import (
     CustomProviderSpec,
     GlobalConfig,
     load_global_config,
     save_global_config,
 )
-from agenttree.models import EffortLevel, ModelKind
-from agenttree.pool import GlobalComputePool
-from agenttree.supervisor.adapters import AdapterConfigError, DshAdapter
+from baton.models import EffortLevel, ModelKind
+from baton.pool import GlobalComputePool
+from baton.supervisor.adapters import AdapterConfigError, DshAdapter
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -42,7 +42,7 @@ def test_dsh_adapter_auto_fallback_to_self_contained_profiles(
     home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     profile_dir = tmp_path / "profiles"
-    monkeypatch.setenv("ATREE_DSH_PROFILE_DIR", str(profile_dir))
+    monkeypatch.setenv("BATON_DSH_PROFILE_DIR", str(profile_dir))
 
     adapter = DshAdapter(
         dsh_exe=tmp_path / "DSH NEXT.exe",
@@ -98,7 +98,7 @@ def test_cli_pool_status_and_reset(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     state_path = tmp_path / "pool_state.json"
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(state_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(state_path))
     monkeypatch.setattr(
         discovery,
         "discover_local_ecosystem",
@@ -144,7 +144,7 @@ def test_cli_setup_json_backward_compatible_with_desktop_harnesses(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg_path = tmp_path / "config.yaml"
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
     auto_profiles = tmp_path / "auto_profiles"
     auto_profiles.mkdir()
     (auto_profiles / "account-low.yml").write_text(
@@ -202,7 +202,7 @@ def test_cli_setup_json_backward_compatible_with_desktop_harnesses(
     assert isinstance(payload["desktop_harnesses"], dict)
     assert "dsh_next" in payload["desktop_harnesses"]
     assert payload["mcp_registered"] is True
-    assert (skill_dir / "agent-tree-root" / "SKILL.md").is_file()
+    assert (skill_dir / "baton-root" / "SKILL.md").is_file()
 
 
 def test_cli_run_mock_commander_end_to_end(
@@ -210,13 +210,13 @@ def test_cli_run_mock_commander_end_to_end(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "init")
@@ -262,10 +262,10 @@ def test_routing_automatically_skips_cooling_model_and_rejoins_on_expiry(
 ) -> None:
     import time
 
-    from agenttree.config import detect_local_adapters
+    from baton.config import detect_local_adapters
 
     state_path = tmp_path / "pool_state.json"
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(state_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(state_path))
     fake_codex = tmp_path / "codex.cmd"
     fake_dsh = tmp_path / "DSH NEXT.exe"
     fake_skills = tmp_path / "dsh-skills"

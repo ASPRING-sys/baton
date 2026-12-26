@@ -4,8 +4,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from agenttree.models import NodeContract
-from agenttree.worktree import GitWorktreeError, GitWorktreeManager
+from baton.models import NodeContract
+from baton.worktree import GitWorktreeError, GitWorktreeManager
 import pytest
 
 RUN_ID = "run-20261225-beef01"
@@ -28,7 +28,7 @@ def _init_temp_git_repo(tmp_path: Path) -> tuple[Path, str]:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src" / "a").mkdir(parents=True)
     (repo / "src" / "b").mkdir(parents=True)
     (repo / "src" / "a" / "alpha.py").write_text("VALUE = 1\n", encoding="utf-8")
@@ -212,9 +212,9 @@ def test_dsh_audit_regressions_in_worktree_manager(tmp_path: Path) -> None:
         mgr.create_node_worktree(run_id="../../outside", node_id="n-a", base_ref=base_sha)
 
     # Plain directory sitting at buffer path must be rejected (cannot hijack main repo)
-    fake_buf = repo / ".agenttree" / "worktrees" / RUN_ID / "root" / "buffer"
+    fake_buf = repo / ".baton" / "worktrees" / RUN_ID / "root" / "buffer"
     fake_buf.mkdir(parents=True)
-    with pytest.raises(GitWorktreeError, match="not a valid AgentTree Git worktree"):
+    with pytest.raises(GitWorktreeError, match="not a valid Baton Git worktree"):
         mgr.ensure_merge_buffer(run_id=RUN_ID, parent_node_id="root", base_ref=base_sha)
     fake_buf.rmdir()
 

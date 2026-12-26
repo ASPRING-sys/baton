@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from agenttree.cli import main as cli_main
-from agenttree import __version__
-from agenttree.config import GlobalConfig, detect_local_adapters
-from agenttree.models import (
+from baton.cli import main as cli_main
+from baton import __version__
+from baton.config import GlobalConfig, detect_local_adapters
+from baton.models import (
     AgentNode,
     EffortLevel,
     ModelKind,
@@ -19,8 +19,8 @@ from agenttree.models import (
     NodeRole,
     WriteMode,
 )
-from agenttree.resilience import select_handoff_candidate
-from agenttree.supervisor.adapters import ClaudeCodeAdapter
+from baton.resilience import select_handoff_candidate
+from baton.supervisor.adapters import ClaudeCodeAdapter
 
 
 def _parse_frontmatter(md_path: Path) -> tuple[dict[str, object], str]:
@@ -38,7 +38,7 @@ def test_atree_setup_creates_config_and_installs_root_skill(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg_path = tmp_path / "config.yaml"
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
     skill_dir = tmp_path / "skills"
 
     rc = cli_main(["setup", "--json", "--skill-dir", str(skill_dir)])
@@ -55,13 +55,13 @@ def test_atree_setup_creates_config_and_installs_root_skill(
     assert Path(payload["config_path"]).resolve() == cfg_path.resolve()
     assert cfg_path.is_file()
 
-    skill_md = skill_dir / "agent-tree-root" / "SKILL.md"
+    skill_md = skill_dir / "baton-root" / "SKILL.md"
     assert skill_md.is_file()
     installed = {Path(p).resolve() for p in payload["installed_skills"]}
     assert skill_md.resolve() in installed
 
     meta, body = _parse_frontmatter(skill_md)
-    assert meta.get("name") == "agent-tree-root"
+    assert meta.get("name") == "baton-root"
     assert isinstance(meta.get("description"), str) and meta["description"].strip()
     for token in (
         "antigravity",
@@ -69,13 +69,13 @@ def test_atree_setup_creates_config_and_installs_root_skill(
         "codex",
         "dsh_pro",
         "dsh",
-        "atree doctor",
-        "atree init-run",
-        "atree spawn",
-        "atree merge",
-        "atree handoff",
-        "atree report",
-        "atree finalize",
+        "baton doctor",
+        "baton init-run",
+        "baton spawn",
+        "baton merge",
+        "baton handoff",
+        "baton report",
+        "baton finalize",
         "codex-subagent",
         "dsh-subagent",
     ):
@@ -83,7 +83,7 @@ def test_atree_setup_creates_config_and_installs_root_skill(
 
 
 def test_claude_code_adapter_prepare_and_env_isolation(tmp_path: Path) -> None:
-    fake_wt = tmp_path / ".agenttree" / "worktrees" / "run-20261225-abc123" / "n-claude" / "work"
+    fake_wt = tmp_path / ".baton" / "worktrees" / "run-20261225-abc123" / "n-claude" / "work"
     fake_wt.mkdir(parents=True)
     adapter = ClaudeCodeAdapter(claude_cmd=tmp_path / "claude")
 
@@ -218,11 +218,11 @@ def test_bare_atree_prints_quickstart_and_version_matches_pyproject(
     assert cli_main([]) == 0
     out = capsys.readouterr().out
     for token in (
-        "atree chat",
-        "atree run --commander <model>",
-        "atree pool",
-        "atree setup",
-        "atree demo",
-        "atree --help",
+        "baton chat",
+        "baton run --commander <model>",
+        "baton pool",
+        "baton setup",
+        "baton demo",
+        "baton --help",
     ):
         assert token in out

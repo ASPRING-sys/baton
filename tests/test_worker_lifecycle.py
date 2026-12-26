@@ -17,7 +17,7 @@ from tests.test_e2e_hardening import _Run, _cli, _git, isolated_environment  # n
 
 
 def _cli_argv(repo: Path, command: str, *args: str) -> list[str]:
-    return [sys.executable, "-m", "agenttree.cli", command, "--repo", str(repo), *args]
+    return [sys.executable, "-m", "baton.cli", command, "--repo", str(repo), *args]
 
 
 def _run_cli(repo: Path, command: str, *args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
@@ -70,7 +70,7 @@ def _process_alive(pid: int) -> bool:
             if state == "Z":
                 return False
     if sys.platform == "win32":
-        from agenttree.supervisor import is_pid_alive
+        from baton.supervisor import is_pid_alive
 
         return is_pid_alive(pid)
     try:
@@ -198,9 +198,9 @@ def test_cli_live_process_resume_guards_merge_and_kill_reaps_process_tree(tmp_pa
         spawn_done = True
         assert spawn.returncode != 0, (stdout, stderr)
 
-        from agenttree.store import SQLiteTreeStore
+        from baton.store import SQLiteTreeStore
 
-        store = SQLiteTreeStore(run.repo / ".agenttree" / "state.db")
+        store = SQLiteTreeStore(run.repo / ".baton" / "state.db")
         records = store.list_telemetry(run.rid)
         cancelled = [
             r for r in records if r.node_id == "n-live" and r.outcome == "CANCELLED"

@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.catalog import (
+from baton.catalog import (
     BUILTIN_PROFILES,
     list_installed_profiles,
     resolve_profile,
 )
-from agenttree.models import (
+from baton.models import (
     AgentNode,
     EffortLevel,
     ModelKind,
@@ -17,9 +17,9 @@ from agenttree.models import (
     NodeRole,
     WriteMode,
 )
-from agenttree.resilience import select_handoff_candidate
-from agenttree.supervisor import adapters
-from agenttree.supervisor.adapters import (
+from baton.resilience import select_handoff_candidate
+from baton.supervisor import adapters
+from baton.supervisor.adapters import (
     AgyCliAdapter,
     CodexAdapter,
     get_adapter,
@@ -106,11 +106,11 @@ def test_agy_adapter_model_override_and_effort(tmp_path: Path) -> None:
         _node(effort=EffortLevel.MEDIUM),
         fake_wt,
         "Think carefully",
-        base_env={"ATREE_MODEL_OVERRIDE": "claude-opus-5-5"},
+        base_env={"BATON_MODEL_OVERRIDE": "claude-opus-5-5"},
         require_binary=False,
     )
 
-    assert "ATREE_MODEL_OVERRIDE" not in inv.env
+    assert "BATON_MODEL_OVERRIDE" not in inv.env
     model_idx = inv.cmd.index("--model")
     assert inv.cmd[model_idx + 1] == "claude-opus-5-5-medium"
     effort_idx = inv.cmd.index("--effort")
@@ -120,7 +120,7 @@ def test_agy_adapter_model_override_and_effort(tmp_path: Path) -> None:
 def test_get_adapter_returns_agy_adapter(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setenv("ATREE_AGY_CMD", str(tmp_path / "agy.exe"))
+    monkeypatch.setenv("BATON_AGY_CMD", str(tmp_path / "agy.exe"))
     adapter = get_adapter(ModelKind.ANTIGRAVITY)
     assert isinstance(adapter, AgyCliAdapter)
     assert adapter.name == "antigravity"
@@ -189,10 +189,10 @@ def test_codex_adapter_inserts_model_override_after_exec(tmp_path: Path) -> None
         node,
         fake_wt,
         "Fix it",
-        base_env={"ATREE_MODEL_OVERRIDE": "gpt-6.2-sol"},
+        base_env={"BATON_MODEL_OVERRIDE": "gpt-6.2-sol"},
         require_binary=False,
     )
-    assert "ATREE_MODEL_OVERRIDE" not in inv.env
+    assert "BATON_MODEL_OVERRIDE" not in inv.env
     assert inv.cmd[:4] == [str(codex_cmd), "exec", "-m", "gpt-6.2-sol"]
 
     no_override = adapter.prepare(
@@ -215,7 +215,7 @@ def test_agy_adapter_missing_binary_raises(tmp_path: Path) -> None:
 
 
 def test_agy_stream_final_result_only():
-    from agenttree.metrics import parse_provider_token_breakdown, extract_provider_final_text
+    from baton.metrics import parse_provider_token_breakdown, extract_provider_final_text
     stream = (
         '{"event":"step_update","step_update":{"text_delta":"draft"}}\n'
         '{"event":"result","result":{"status":"SUCCESS","response":"done",'
@@ -227,7 +227,7 @@ def test_agy_stream_final_result_only():
 
 def test_nested_codex_does_not_inherit_neon_override(tmp_path):
     parent = AgyCliAdapter().prepare(
-        _node(), tmp_path, "review", base_env={"ATREE_MODEL_OVERRIDE": "gemini-4-neon"},
+        _node(), tmp_path, "review", base_env={"BATON_MODEL_OVERRIDE": "gemini-4-neon"},
         require_binary=False,
     )
     worker = _node().model_copy(update={"model": ModelKind.CODEX})
@@ -237,7 +237,7 @@ def test_nested_codex_does_not_inherit_neon_override(tmp_path):
 
 
 def test_agy_rejects_empty_or_interrupted_stream():
-    from agenttree.metrics import agy_result_error
+    from baton.metrics import agy_result_error
     assert agy_result_error('{"event":"init"}')
     assert agy_result_error('{"event":"result","result":{"status":"SUCCESS","response":""}}')
     assert agy_result_error('{"event":"result","result":{"status":"ERROR","error":"429"}}') == "429"

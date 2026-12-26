@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from agenttree.models import (
+from baton.models import (
     AgentNode,
     EffortLevel,
     EscalationErrorType,
@@ -41,8 +41,8 @@ def test_root_and_child_node_invariants() -> None:
     contract = NodeContract(
         title="Implement SQLite store",
         goal="Persist tree nodes and events cleanly.",
-        allowed_paths=["src/agenttree/store/"],
-        forbidden_paths=["src/agenttree/models.py"],
+        allowed_paths=["src/baton/store/"],
+        forbidden_paths=["src/baton/models.py"],
     )
     root = AgentNode(
         node_id="root",
@@ -114,9 +114,9 @@ def test_path_traversal_and_absolute_paths_rejected() -> None:
     clean = NodeContract(
         title="Windows slashes normalized",
         goal="Normalize",
-        allowed_paths=[r"src\agenttree\store\."],
+        allowed_paths=[r"src\baton\store\."],
     )
-    assert clean.allowed_paths == ["src/agenttree/store"]
+    assert clean.allowed_paths == ["src/baton/store"]
 
 
 def test_escalation_and_handshake_models_match_schema_required_keys() -> None:
@@ -144,7 +144,7 @@ def test_escalation_and_handshake_models_match_schema_required_keys() -> None:
         repo_root="d:/agentTree",
         base_branch="main",
         base_commit="1234567",
-        db_path="d:/agentTree/.agenttree/state.db",
+        db_path="d:/agentTree/.baton/state.db",
     )
     hs_dump = hs.model_dump(mode="json")
     for key in hs_schema["required"]:
@@ -159,7 +159,7 @@ def test_dsh_audit_regressions_in_models() -> None:
             repo_root="d:/agentTree",
             base_branch="main",
             base_commit="1234567",
-            db_path="d:/agentTree/.agenttree/state.db",
+            db_path="d:/agentTree/.baton/state.db",
         )
     with pytest.raises(ValidationError):
         SessionHandshake(
@@ -167,7 +167,7 @@ def test_dsh_audit_regressions_in_models() -> None:
             repo_root="d:/agentTree",
             base_branch="main",
             base_commit="1234567",
-            db_path="d:/agentTree/.agenttree/state.db",
+            db_path="d:/agentTree/.baton/state.db",
         )
     # root_agent rejects mock, repo_root rejects relative / unnormalized paths
     with pytest.raises(ValidationError):
@@ -177,7 +177,7 @@ def test_dsh_audit_regressions_in_models() -> None:
             base_branch="main",
             base_commit="1234567",
             root_agent=ModelKind.MOCK,
-            db_path="d:/agentTree/.agenttree/state.db",
+            db_path="d:/agentTree/.baton/state.db",
         )
     with pytest.raises(ValidationError):
         SessionHandshake(

@@ -3,10 +3,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from agenttree import cli
-from agenttree.commander import CommanderSession
-from agenttree.config import GlobalConfig
-from agenttree.models import EffortLevel, ModelKind
+from baton import cli
+from baton.commander import CommanderSession
+from baton.config import GlobalConfig
+from baton.models import EffortLevel, ModelKind
 
 
 @pytest.fixture
@@ -17,14 +17,14 @@ def prepare(tmp_path, monkeypatch):
         "available_models": ["codex", "dsh", "mock"],
         "recommended_routing": {"heavy": {"model": "dsh"}},
     }
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
     monkeypatch.setattr(cli, "load_global_config", lambda: cfg)
     monkeypatch.setattr(cli, "detect_local_adapters", lambda cfg: info)
     monkeypatch.setattr(cli.TreeRuntime, "_current_branch_and_head", lambda self: ("main", "a"*40))
-    monkeypatch.setattr("agenttree.supervisor.runner._measure_repo_tracked_bytes", lambda repo: (0, {}))
+    monkeypatch.setattr("baton.supervisor.runner._measure_repo_tracked_bytes", lambda repo: (0, {}))
     buffer = SimpleNamespace(worktree_path=tmp_path, branch_name="buffer")
     manager = SimpleNamespace(ensure_merge_buffer=lambda **kw: buffer)
-    monkeypatch.setattr("agenttree.supervisor.runner.GitWorktreeManager", lambda *a, **kw: manager)
+    monkeypatch.setattr("baton.supervisor.runner.GitWorktreeManager", lambda *a, **kw: manager)
     monkeypatch.setattr(cli.TreeRuntime, "_create_handoff_savepoint", lambda *args: (None, ""))
 
     def start(commander="auto", effort=None):

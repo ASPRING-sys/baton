@@ -6,12 +6,12 @@ import sys
 import time
 
 import pytest
-from agenttree import cli
-from agenttree.commander import CommanderSession
-from agenttree.models import ModelKind, EffortLevel, HandoffReason
-from agenttree.store import InvariantViolationError
-from agenttree.supervisor import TreeRuntime, PreparedInvocation
-from agenttree.supervisor import adapters
+from baton import cli
+from baton.commander import CommanderSession
+from baton.models import ModelKind, EffortLevel, HandoffReason
+from baton.store import InvariantViolationError
+from baton.supervisor import TreeRuntime, PreparedInvocation
+from baton.supervisor import adapters
 from tests.test_commander import _git, _init_repo
 
 

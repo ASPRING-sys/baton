@@ -6,7 +6,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from agenttree.server import create_app
+from baton.server import create_app
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -26,7 +26,7 @@ def _init_temp_repo(tmp_path: Path) -> Path:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("V = 1\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -42,11 +42,11 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
     # 1. Static HTML/CSS/JS served cleanly
     r_index = client.get("/")
     assert r_index.status_code == 200
-    assert "AgentTree" in r_index.text
+    assert "Baton" in r_index.text
     assert client.get("/static/styles.css").status_code == 200
     assert client.get("/static/app.js").status_code == 200
 
-    # 2. Create Run & bind Entry Root Agent (writes .agenttree/active_session.json)
+    # 2. Create Run & bind Entry Root Agent (writes .baton/active_session.json)
     r_create = client.post(
         "/api/runs",
         json={
@@ -57,7 +57,7 @@ def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
     )
     assert r_create.status_code == 200
     run_id = r_create.json()["handshake"]["run_id"]
-    assert (repo / ".agenttree" / "active_session.json").is_file()
+    assert (repo / ".baton" / "active_session.json").is_file()
 
     # 3. Spawn two overlapping siblings -> GUI API flags sibling_overlaps warning
     p1 = json.dumps({"mode": "commit", "file": "src/a.py", "content": "A = 1\n"})

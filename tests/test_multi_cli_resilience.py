@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.config import GlobalConfig, detect_local_adapters
-from agenttree.models import (
+from baton.config import GlobalConfig, detect_local_adapters
+from baton.models import (
     AgentNode,
     EffortLevel,
     ModelKind,
@@ -15,8 +15,8 @@ from agenttree.models import (
     NodeRole,
     WriteMode,
 )
-from agenttree.resilience import classify_provider_error, select_handoff_candidate
-from agenttree.supervisor.adapters import (
+from baton.resilience import classify_provider_error, select_handoff_candidate
+from baton.supervisor.adapters import (
     GeminiCliAdapter,
     KimiCodeAdapter,
     QwenCodeAdapter,
@@ -68,7 +68,7 @@ def test_qwen_kimi_gemini_adapters_and_git_prompt_guard(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    fake_wt = tmp_path / ".agenttree" / "worktrees" / "run-20261226-abc123" / "n-cli" / "work"
+    fake_wt = tmp_path / ".baton" / "worktrees" / "run-20261226-abc123" / "n-cli" / "work"
     fake_wt.mkdir(parents=True)
 
     write_node = AgentNode(
@@ -150,9 +150,9 @@ def test_qwen_kimi_gemini_adapters_and_git_prompt_guard(
     ]
     assert "--auto" not in kimi_ro_inv.cmd
 
-    monkeypatch.setenv("ATREE_QWEN_CMD", str(tmp_path / "qwen"))
-    monkeypatch.setenv("ATREE_KIMI_CMD", str(tmp_path / "kimi"))
-    monkeypatch.setenv("ATREE_GEMINI_CMD", str(tmp_path / "gemini"))
+    monkeypatch.setenv("BATON_QWEN_CMD", str(tmp_path / "qwen"))
+    monkeypatch.setenv("BATON_KIMI_CMD", str(tmp_path / "kimi"))
+    monkeypatch.setenv("BATON_GEMINI_CMD", str(tmp_path / "gemini"))
     assert isinstance(get_adapter(ModelKind.QWEN), QwenCodeAdapter)
     assert isinstance(get_adapter(ModelKind.KIMI), KimiCodeAdapter)
     assert isinstance(get_adapter(ModelKind.GEMINI), GeminiCliAdapter)

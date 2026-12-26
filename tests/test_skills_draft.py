@@ -20,7 +20,7 @@ def _parse_frontmatter(md_path: Path) -> tuple[dict[str, str], str]:
 
 
 def test_all_three_role_skill_drafts_exist_and_match_skilldesk_rules() -> None:
-    expected = ("agent-tree-root", "agent-tree-manager", "agent-tree-leaf")
+    expected = ("baton-root", "baton-manager", "baton-leaf")
     for skill_name in expected:
         skill_dir = SKILLS_DRAFT_DIR / skill_name
         skill_md = skill_dir / "SKILL.md"
@@ -32,16 +32,16 @@ def test_all_three_role_skill_drafts_exist_and_match_skilldesk_rules() -> None:
         assert SKILL_NAME_RE.match(skill_name)
         assert isinstance(meta.get("description"), str) and meta["description"].strip()
 
-        # Every layer must explicitly prohibit bypassing atree via raw subagent skills
+        # Every layer must explicitly prohibit bypassing baton via raw subagent skills
         assert "codex-subagent" in body
         assert "dsh-subagent" in body
 
 
 def test_role_spawn_permissions_clearly_differentiated() -> None:
-    _, manager_body = _parse_frontmatter(SKILLS_DRAFT_DIR / "agent-tree-manager" / "SKILL.md")
-    _, leaf_body = _parse_frontmatter(SKILLS_DRAFT_DIR / "agent-tree-leaf" / "SKILL.md")
+    _, manager_body = _parse_frontmatter(SKILLS_DRAFT_DIR / "baton-manager" / "SKILL.md")
+    _, leaf_body = _parse_frontmatter(SKILLS_DRAFT_DIR / "baton-leaf" / "SKILL.md")
 
-    assert "atree spawn" in manager_body
+    assert "baton spawn" in manager_body
     assert "role=MANAGER" in manager_body
-    assert "禁止调用 `atree spawn`" in leaf_body
+    assert "禁止调用 `baton spawn`" in leaf_body
     assert "越级上报 ≠ 越级管理" in leaf_body

@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agenttree.handshake import (
+from baton.handshake import (
     clear_active_session,
     ensure_git_exclude,
     load_active_session,
     write_active_session,
 )
-from agenttree.models import ModelKind, SessionHandshake
+from baton.models import ModelKind, SessionHandshake
 
 
 def test_handshake_roundtrip_and_git_exclude(tmp_path: Path) -> None:
@@ -23,7 +23,7 @@ def test_handshake_roundtrip_and_git_exclude(tmp_path: Path) -> None:
         base_branch="main",
         base_commit="abcdef1",
         root_agent=ModelKind.ANTIGRAVITY,
-        db_path=str(tmp_path / ".agenttree" / "state.db"),
+        db_path=str(tmp_path / ".baton" / "state.db"),
     )
 
     written = write_active_session(tmp_path, hs)
@@ -32,7 +32,7 @@ def test_handshake_roundtrip_and_git_exclude(tmp_path: Path) -> None:
     # Calling ensure_git_exclude twice must remain idempotent
     assert ensure_git_exclude(tmp_path)
     exclude_lines = exclude_file.read_text(encoding="utf-8").splitlines()
-    assert exclude_lines.count(".agenttree/") == 1
+    assert exclude_lines.count(".baton/") == 1
 
     loaded = load_active_session(tmp_path)
     assert loaded is not None

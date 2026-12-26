@@ -4,8 +4,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from agenttree.metrics import NodeTelemetry
-from agenttree.models import (
+from baton.metrics import NodeTelemetry
+from baton.models import (
     EffortLevel,
     HandoffReason,
     ModelKind,
@@ -14,7 +14,7 @@ from agenttree.models import (
     NodeStatus,
     WriteMode,
 )
-from agenttree.supervisor import (
+from baton.supervisor import (
     DshProAdapter,
     ExecutionResult,
     TreeRuntime,
@@ -39,7 +39,7 @@ def _init_repo(tmp_path: Path) -> Path:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src").mkdir()
     (repo / "src" / "core.py").write_text("X = 1\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -53,7 +53,7 @@ def test_dsh_pro_adapter_and_quota_error_detection(tmp_path: Path) -> None:
     assert not is_codex_quota_exhausted(0, "rate limit mentioned in docs", "")
     assert not is_codex_quota_exhausted(1, "SyntaxError: invalid syntax", "")
 
-    from agenttree.models import AgentNode
+    from baton.models import AgentNode
 
     wt = tmp_path / "wt"
     wt.mkdir()
@@ -79,7 +79,7 @@ def test_dsh_pro_adapter_and_quota_error_detection(tmp_path: Path) -> None:
     ).prepare(node, wt, "Continue WIP", base_env={}, require_binary=False)
 
     assert inv.env["ELECTRON_RUN_AS_NODE"] == "1"
-    assert inv.env["ATREE_DSH_PRO_MODEL"] == "deepseek-v4-pro"
+    assert inv.env["BATON_DSH_PRO_MODEL"] == "deepseek-v4-pro"
     assert inv.suppress_stderr is True
     assert "workspace-write" in inv.cmd
     patch_file = tmp_path / "overlays" / "dsh-pro-high.yml"

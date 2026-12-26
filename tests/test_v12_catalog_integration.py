@@ -8,16 +8,16 @@ from pathlib import Path
 
 import pytest
 
-from agenttree import discovery
-from agenttree.cli import main as cli_main
-from agenttree.commander import (
+from baton import discovery
+from baton.cli import main as cli_main
+from baton.commander import (
     CommanderExecOutcome,
     CommanderSession,
     _InMemoryFallbackPool,
 )
-from agenttree.config import GlobalConfig, save_global_config
-from agenttree.models import EffortLevel, ModelKind
-from agenttree.supervisor import TreeRuntime
+from baton.config import GlobalConfig, save_global_config
+from baton.models import EffortLevel, ModelKind
+from baton.supervisor import TreeRuntime
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -37,7 +37,7 @@ def _init_repo(tmp_path: Path) -> Path:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "README.md").write_text("hello\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "init")
@@ -117,8 +117,8 @@ def test_cli_pool_plain_text_renders_numbered_table(
 ) -> None:
     state_path = tmp_path / "pool_state.json"
     cfg_path = tmp_path / "config.yaml"
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(state_path))
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(state_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
     save_global_config(GlobalConfig(codex_enabled=True), cfg_path)
 
     fake_dsh = tmp_path / "DSH NEXT.exe"
@@ -185,11 +185,11 @@ def test_cli_run_resolves_harness_model_and_translates_tier(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
     repo = _init_repo(tmp_path)
 
-    monkeypatch.setattr("agenttree.cli.detect_local_adapters", lambda cfg: {"available_models": ["dsh"]})
+    monkeypatch.setattr("baton.cli.detect_local_adapters", lambda cfg: {"available_models": ["dsh"]})
     calls: list[tuple[ModelKind, EffortLevel | None, str]] = []
 
     def fake_invoke(

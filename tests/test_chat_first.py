@@ -7,20 +7,20 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.cli import main as cli_main
-from agenttree.config import (
+from baton.cli import main as cli_main
+from baton.config import (
     GlobalConfig,
     detect_local_adapters,
     ensure_global_config,
     load_global_config,
     save_global_config,
 )
-from agenttree.worktree import GitWorktreeManager
+from baton.worktree import GitWorktreeManager
 
 
 def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_path = tmp_path / "home_cfg" / "config.yaml"
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
 
     cfg, created_path = ensure_global_config()
     assert created_path == cfg_path.resolve()
@@ -49,7 +49,7 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     assert info_off["recommended_routing"]["leaf"]["model"] == "dsh"
     assert info_off["recommended_routing"]["heavy"]["model"] == "dsh_pro"
 
-    # Enable Codex via CLI `atree config --enable-codex`
+    # Enable Codex via CLI `baton config --enable-codex`
     rc = cli_main(["config", "--enable-codex", "--heavy-model", "codex"])
     assert rc == 0
     reloaded = load_global_config()
@@ -69,14 +69,14 @@ def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     cfg_path = tmp_path / "global" / "config.yaml"
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
     save_global_config(GlobalConfig(auto_init_git=True, max_depth=4), cfg_path)
 
     brand_new_dir = tmp_path / "fresh_project"
     brand_new_dir.mkdir()
     assert not (brand_new_dir / ".git").exists()
 
-    # 1. `atree init-run` on brand-new empty non-git dir succeeds automatically!
+    # 1. `baton init-run` on brand-new empty non-git dir succeeds automatically!
     rc_init = cli_main(
         [
             "init-run",
@@ -95,7 +95,7 @@ def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report
     assert init_out["policy"]["max_depth"] == 4
     assert (brand_new_dir / ".git").is_dir()
 
-    # 2. Spawn a Mock write_only child -> auto-commit -> 4-gate merge -> `atree report`
+    # 2. Spawn a Mock write_only child -> auto-commit -> 4-gate merge -> `baton report`
     rc_spawn = cli_main(
         [
             "spawn",
@@ -126,17 +126,17 @@ def test_init_run_auto_bootstraps_empty_non_git_folder_and_generates_chat_report
     assert rc_merge == 0
     capsys.readouterr()
 
-    # 3. `atree report` renders clean Markdown ready for chat summary
+    # 3. `baton report` renders clean Markdown ready for chat summary
     rc_rep = cli_main(["report", "--repo", str(brand_new_dir), "--run-id", run_id])
     assert rc_rep == 0
     md = capsys.readouterr().out
-    assert f"AgentTree Run Report · `{run_id}`" in md
+    assert f"Baton Run Report · `{run_id}`" in md
     assert "`n-hello`" in md
     assert "hello.py" in md
     assert "Ready — ask user for confirmation" in md
     assert "### Workflow Efficiency Trend" in md
 
-    # 4. Human confirms in chat -> `atree finalize` merges onto main
+    # 4. Human confirms in chat -> `baton finalize` merges onto main
     rc_fin = cli_main(["finalize", "--repo", str(brand_new_dir), "--run-id", run_id])
     assert rc_fin == 0
     capsys.readouterr()

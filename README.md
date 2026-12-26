@@ -1,7 +1,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 <p align="center">
-  <a href="https://github.com/ASPRING-sys/agentTree"><img src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <a href="https://github.com/ASPRING-sys/baton"><img src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
@@ -9,14 +9,14 @@
   <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
 </p>
 
-# AgentTree
+# Baton
 
-### Your AI ran out of quota halfway through the job? The next AI picks it up.
+### Your AI ran out of quota halfway through the job? Pass the baton to the next one.
 
-**AgentTree pools every AI coding tool you already pay for — DeepSeek, Codex, Claude, Gemini and more — into one team that works from a single terminal.** When one hits its usage limit, the closest available AI takes over the unfinished work on the spot, and the first one rejoins automatically when its quota resets.
+**Baton pools every AI coding tool you already pay for — DeepSeek, Codex, Claude, Gemini and more — into one team that works from a single terminal.** When one hits its usage limit, the closest available AI takes over the unfinished work on the spot, and the first one rejoins automatically when its quota resets.
 
 ```text
-D:\my-app> atree chat
+D:\my-app> baton chat
 [dsh/DeepSeek-V4-Pro:high] you> Build a Markdown-to-HTML CLI with unit tests
 
 ... running codex/GPT-6.3-Astra:high
@@ -35,11 +35,11 @@ Done. 3 modules merged, 24/24 tests passing. Review with /report, apply with /fi
 - 💥 You tried running several AI agents at once and **they overwrote each other's files**.
 - 🪟 The multi-agent tools you found need `tmux` or WSL and **don't run natively on Windows**.
 
-If you nodded at any of these, AgentTree is built for you.
+If you nodded at any of these, Baton is built for you.
 
-## What AgentTree does
+## What Baton does
 
-| Your problem | What AgentTree does |
+| Your problem | What Baton does |
 | --- | --- |
 | Quota runs out mid-task | Detects the limit, **reads the real reset time**, hands the half-done work to the closest available AI, and keeps going — in the same terminal. |
 | Paying for several AIs, using one | **Auto-detects every AI CLI** on your machine and puts them all in one pool. |
@@ -53,22 +53,22 @@ If you nodded at any of these, AgentTree is built for you.
 ## Get started in 1 minute
 
 ```bash
-pip install git+https://github.com/ASPRING-sys/agentTree.git
+pip install git+https://github.com/ASPRING-sys/baton.git
 
 cd my-project          # any folder — even an empty one (Git is set up for you)
-atree chat             # start chatting; the strongest available AI leads
+baton chat             # start chatting; the strongest available AI leads
 ```
 
 Other ways in:
 
 ```bash
-atree run "Add a /health endpoint with tests"       # one-shot: run a task and get a report
-atree run --commander neon "..."                    # pick who leads (Gemini 4 Neon here)
-atree pool                                          # see which AIs are ready (costs 0 tokens)
-atree demo                                          # zero-API-key 10s interactive tour in your browser
+baton run "Add a /health endpoint with tests"       # one-shot: run a task and get a report
+baton run --commander neon "..."                    # pick who leads (Gemini 4 Neon here)
+baton pool                                          # see which AIs are ready (costs 0 tokens)
+baton demo                                          # zero-API-key 10s interactive tour in your browser
 ```
 
-Inside `atree chat`:
+Inside `baton chat`:
 
 | Type | What happens |
 | --- | --- |
@@ -81,16 +81,16 @@ After a successful turn, Commander checks the staged diff and commits direct edi
 
 ## Connect the AIs you already have
 
-AgentTree uses the command-line tools you're already logged into — **no API keys needed for subscription accounts**. Install any of these once; AgentTree finds them automatically.
+Baton uses the command-line tools you're already logged into — **no API keys needed for subscription accounts**. Install any of these once; Baton finds them automatically.
 
 | AI | One-time setup | Notes |
 | --- | --- | --- |
 | **DeepSeek** (DSH NEXT: V4-Pro / V4.1-Flash) | Install the DSH NEXT desktop app and sign in. | Nothing else to do — auto-detected. |
 | **Google Antigravity** (`agy`: Gemini 4 Neon / Carbon / Helium / Hydrogen, Claude Opus / Sonnet 5.5) | **Windows:** `irm https://antigravity.google/cli/install.ps1 \| iex` → open a **new** terminal → `agy login`<br>**macOS / Linux:** install `agy` from [antigravity.google](https://antigravity.google) → `agy login` | ⚠️ Personal Google accounts can no longer sign in to the old `gemini` CLI — use `agy`. |
 | **OpenAI Codex** (GPT-6.3 Astra / GPT-6.2 Sol) | `npm install -g @openai/codex` → `codex login` | Uses your ChatGPT plan. |
-| **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `custom_providers` in `~/.agenttree/config.yaml`. |
+| **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `custom_providers` in `~/.baton/config.yaml`. |
 
-Run `atree pool` afterwards to confirm everything was picked up.
+Run `baton pool` afterwards to confirm everything was picked up.
 
 ---
 
@@ -102,15 +102,15 @@ Run `atree pool` afterwards to confirm everything was picked up.
 4. **Every piece must pass 4 checks** before it's combined: it only touched files it was allowed to, a savepoint was taken, it merges cleanly, and your tests pass.
 5. **You review and approve.** Only then does anything land on your main branch.
 
-If any AI runs out of quota at any point — **including the lead** — AgentTree swaps in the closest available model, keeps the unfinished work, and carries on. When the original model's quota resets, it comes back automatically.
+If any AI runs out of quota at any point — **including the lead** — Baton swaps in the closest available model, keeps the unfinished work, and carries on. When the original model's quota resets, it comes back automatically.
 
 ---
 
 ## Does it actually help? (honest numbers)
 
-**Same task, same lead model, with vs. without AgentTree** (3 modules, 18 hidden acceptance tests, one run):
+**Same task, same lead model, with vs. without Baton** (3 modules, 18 hidden acceptance tests, one run):
 
-| | Single AI | AgentTree | |
+| | Single AI | Baton | |
 | --- | ---: | ---: | ---: |
 | Tests passed | 18/18 | 18/18 | same quality |
 | Time | 94.0 s | 72.4 s | **23% faster** |
@@ -118,43 +118,43 @@ If any AI runs out of quota at any point — **including the lead** — AgentTre
 | Total tokens | 185,037 | 170,362 | 8% less |
 | Uncached start-up input | 5,136 | 14,699 | ⚠️ higher (orchestration overhead) |
 
-**Live "run out of quota mid-task" test:** we started a large job (an in-memory SQL engine) on Codex with only ~10% of a ChatGPT Plus 5-hour quota left. Codex wrote 1,905 lines and 54 tests, then hit its real usage limit. AgentTree switched to DeepSeek on the spot, kept 1,327 lines of half-finished work, and finished: **13 files, 4,089 lines, 101/101 tests passing**. The test also exposed 3 real bugs in AgentTree itself, which we fixed.
+**Live "run out of quota mid-task" test:** we started a large job (an in-memory SQL engine) on Codex with only ~10% of a ChatGPT Plus 5-hour quota left. Codex wrote 1,905 lines and 54 tests, then hit its real usage limit. Baton switched to DeepSeek on the spot, kept 1,327 lines of half-finished work, and finished: **13 files, 4,089 lines, 101/101 tests passing**. The test also exposed 3 real bugs in Baton itself, which we fixed.
 
-> These are single runs, not benchmarks. Your mileage will vary — `atree report` shows exactly what each run cost per model.
+> These are single runs, not benchmarks. Your mileage will vary — `baton report` shows exactly what each run cost per model.
 
 ---
 
 ## FAQ
 
 **Claude Code / Codex already have subagents. Why do I need this?**
-Their subagents are all the same vendor and share the same quota — when it's gone, everything stops. AgentTree mixes vendors, so the team keeps working, and adds isolation plus merge checks on top. For a small one-file change, a single agent is perfectly fine.
+Their subagents are all the same vendor and share the same quota — when it's gone, everything stops. Baton mixes vendors, so the team keeps working, and adds isolation plus merge checks on top. For a small one-file change, a single agent is perfectly fine.
 
 **Will it mess up my repository?**
-No AI writes to your main branch. Each works in a separate Git worktree, and the combined result only lands after you run `/finalize` (or `atree finalize`).
+No AI writes to your main branch. Each works in a separate Git worktree, and the combined result only lands after you run `/finalize` (or `baton finalize`).
 
 **Does coordinating several AIs cost extra tokens?**
-A little start-up overhead, yes. In exchange, expensive models do much less of the work. Check `atree report` on your own tasks.
+A little start-up overhead, yes. In exchange, expensive models do much less of the work. Check `baton report` on your own tasks.
 
 **Do I need API keys?**
-No. AgentTree drives the CLIs you're already signed into with your subscriptions. `atree demo` needs nothing at all.
+No. Baton drives the CLIs you're already signed into with your subscriptions. `baton demo` needs nothing at all.
 
 **Where does my code go?**
-AgentTree runs entirely on your machine and only calls the AI tools you already use. The optional dashboard (`atree serve`) listens on localhost only.
+Baton runs entirely on your machine and only calls the AI tools you already use. The optional dashboard (`baton serve`) listens on localhost only.
 
 **I prefer staying in my IDE chat.** <a id="native-mcp-server-integration"></a>
-AgentTree also ships an MCP server, so Antigravity, Claude Code, Codex or Cursor can drive it:
+Baton also ships an MCP server, so Antigravity, Claude Code, Codex or Cursor can drive it:
 
 ```json
-{ "mcpServers": { "agenttree": { "command": "atree", "args": ["mcp", "--repo", "."] } } }
+{ "mcpServers": { "baton": { "command": "baton", "args": ["mcp", "--repo", "."] } } }
 ```
 
-`atree setup --install-mcp` registers it for Antigravity automatically. For Claude Code: `claude mcp add agenttree -- atree mcp --repo .`
+`baton setup --install-mcp` registers it for Antigravity automatically. For Claude Code: `claude mcp add baton -- baton mcp --repo .`
 
 ---
 
 ## How it compares
 
-| | **AgentTree** | AWS CLI Agent Orchestrator | Claude Squad / Vibe Kanban | Single-vendor subagents |
+| | **Baton** | AWS CLI Agent Orchestrator | Claude Squad / Vibe Kanban | Single-vendor subagents |
 | --- | --- | --- | --- | --- |
 | Mixes AIs from different vendors | ✅ | ✅ (static roles) | Manual | ❌ |
 | Keeps going when one runs out of quota | ✅ automatic, keeps unfinished work | ❌ | ❌ | ❌ |
@@ -172,12 +172,12 @@ AgentTree also ships an MCP server, so Antigravity, Claude Code, Codex or Cursor
 
 ```mermaid
 flowchart TB
-    ME["Terminal: atree chat / atree run"] --> POOL
-    IDE["IDE chat via MCP: atree mcp"] --> POOL
-    POOL["Global AI pool (~/.agenttree/pool_state.json)<br/>HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["Isolated Git worktrees<br/>(one per AI task)"]
+    ME["Terminal: baton chat / baton run"] --> POOL
+    IDE["IDE chat via MCP: baton mcp"] --> POOL
+    POOL["Global AI pool (~/.baton/pool_state.json)<br/>HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["Isolated Git worktrees<br/>(one per AI task)"]
     WT --> MB["4-gate merge buffer<br/>scope guard -> savepoint -> 3-way merge -> verify_cmd"]
-    MB --> FIN["You approve: atree finalize -> main"]
-    POOL -.-> GUI["Optional dashboard (atree serve / demo)"]
+    MB --> FIN["You approve: baton finalize -> main"]
+    POOL -.-> GUI["Optional dashboard (baton serve / demo)"]
 ```
 
 - Runs, nodes, events and savepoints are stored in SQLite (WAL). Worktrees are isolated; only the AI pool is shared across projects.
@@ -190,15 +190,15 @@ flowchart TB
 <summary><b>Quota recovery (circuit breaker)</b></summary>
 
 - **Real reset times:** parses messages like `try again in 23 minutes`, `resets at 4:19 PM`, `Retry-After: 1800`, `将于 16:19 重置`. If no time is given, a short soft cooldown (15 min, exponential back-off) is used — never a blind 5-hour ban.
-- **Zero-token checks:** startup and `atree pool` only read stored state.
-- **Probe before downgrade:** if the replacement also runs out, AgentTree first sends a tiny probe to previously cooled, stronger models; if they've recovered, they take over again instead of falling back to a weaker model.
+- **Zero-token checks:** startup and `baton pool` only read stored state.
+- **Probe before downgrade:** if the replacement also runs out, Baton first sends a tiny probe to previously cooled, stronger models; if they've recovered, they take over again instead of falling back to a weaker model.
 
 </details>
 
 <details>
 <summary><b>One naming scheme for every model & thinking level</b></summary>
 
-Each vendor names models and thinking levels differently. AgentTree shows every model as `harness / model` and uses four universal thinking levels, translated to whatever each CLI actually supports:
+Each vendor names models and thinking levels differently. Baton shows every model as `harness / model` and uses four universal thinking levels, translated to whatever each CLI actually supports:
 
 | You say | DSH NEXT | Codex | Claude Code | Antigravity (`agy`) | Fixed-effort CLIs |
 | --- | --- | --- | --- | --- | --- |
@@ -232,7 +232,7 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 <summary><b>Reliability details</b></summary>
 
 - `--keep-wip` commits unfinished edits as a savepoint during handoff; `--clean-rollback` discards them; `--timeout` bounds the wait.
-- `atree resume` recovers crashed runs: skips live workers, preserves interrupted files, rolls back unfinished merge trials, cleans stale locks; `--root-agent` swaps the lead.
+- `baton resume` recovers crashed runs: skips live workers, preserves interrupted files, rolls back unfinished merge trials, cleans stale locks; `--root-agent` swaps the lead.
 - Transient network errors retry on the same model with jitter; quota/deprecated-model errors trigger failover.
 - Windows: Job Object process-tree termination, short worktree paths for `MAX_PATH`, safe junction cleanup, UTF-8 everywhere, `GIT_TERMINAL_PROMPT=0` so no agent hangs on a Git prompt.
 
@@ -243,17 +243,17 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 
 | Command | Purpose |
 | --- | --- |
-| `atree chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
-| `atree run "<task>"` | One-shot task with a final report |
-| `atree pool [--probe] [--reset] [--json]` | Show / probe / reset the AI pool |
-| `atree setup [--install-mcp]` | Detect CLIs, write `~/.agenttree/config.yaml`, optionally register MCP |
-| `atree demo` · `atree serve` | Zero-key demo · local dashboard |
-| `atree mcp --repo .` | MCP server for IDE chats |
-| `atree init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | Low-level orchestration primitives |
-| `atree report` · `tree` · `metrics` | Progress, token ledger, efficiency trend |
-| `atree prune` · `escalate` · `config` · `doctor` · `session` | Control, escalation, configuration, diagnostics |
+| `baton chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
+| `baton run "<task>"` | One-shot task with a final report |
+| `baton pool [--probe] [--reset] [--json]` | Show / probe / reset the AI pool |
+| `baton setup [--install-mcp]` | Detect CLIs, write `~/.baton/config.yaml`, optionally register MCP |
+| `baton demo` · `baton serve` | Zero-key demo · local dashboard |
+| `baton mcp --repo .` | MCP server for IDE chats |
+| `baton init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | Low-level orchestration primitives |
+| `baton report` · `tree` · `metrics` | Progress, token ledger, efficiency trend |
+| `baton prune` · `escalate` · `config` · `doctor` · `session` | Control, escalation, configuration, diagnostics |
 
-Run `atree --help` for every flag.
+Run `baton --help` for every flag.
 
 </details>
 
@@ -261,10 +261,10 @@ Run `atree --help` for every flag.
 
 ## Acknowledgments
 
-AgentTree builds on ideas from [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator) (MCP orchestration, multi-CLI hub), [`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad) (worktree isolation), [`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban) (human-in-the-loop review), and the open [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) CLIs. Thank you.
+Baton builds on ideas from [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator) (MCP orchestration, multi-CLI hub), [`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad) (worktree isolation), [`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban) (human-in-the-loop review), and the open [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) CLIs. Thank you.
 
 ## License
 
-**MIT** © 2026 AgentTree Contributors. See [LICENSE](LICENSE).
+**MIT** © 2026 Baton Contributors. See [LICENSE](LICENSE).
 
-⭐ If AgentTree saved you from a usage-limit wall, a star helps others find it.
+⭐ If Baton saved you from a usage-limit wall, a star helps others find it.

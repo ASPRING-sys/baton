@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
-from agenttree.resilience import (
+from baton.models import EffortLevel, ModelKind, NodeRole, WriteMode
+from baton.resilience import (
     classify_provider_error,
     is_provider_quota_exhausted,
     select_handoff_candidate,

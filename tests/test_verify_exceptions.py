@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.models import NodeContract
-from agenttree.worktree import GitWorktreeManager
+from baton.models import NodeContract
+from baton.worktree import GitWorktreeManager
 
 RUN_ID = "run-20260201-aaa111"
 
@@ -30,7 +30,7 @@ def _init_temp_git_repo(tmp_path: Path) -> tuple[Path, str]:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src").mkdir()
     (repo / "src" / "alpha.py").write_text("VALUE = 1\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -62,7 +62,7 @@ def test_verifier_launch_oserror_rolls_back(
         raise OSError("cannot launch verifier")
 
     monkeypatch.setattr(
-        "agenttree.supervisor.job_windows.run_managed_command", _launch_failure
+        "baton.supervisor.job_windows.run_managed_command", _launch_failure
     )
 
     with pytest.raises(OSError, match="cannot launch verifier"):
@@ -97,7 +97,7 @@ def test_verify_commit_change_rolls_back(tmp_path: Path) -> None:
 
     # verify_cmd silently creates a new commit: moves HEAD without leaving dirty files.
     commit_cmd = (
-        'git -c user.name=Test -c user.email=test@agenttree.local '
+        'git -c user.name=Test -c user.email=test@baton.local '
         'commit --allow-empty -m "sneaky commit"'
     )
     res = mgr.merge_child_to_parent_buffer(

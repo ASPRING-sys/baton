@@ -1,7 +1,7 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 <p align="center">
-  <a href="https://github.com/ASPRING-sys/agentTree"><img src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <a href="https://github.com/ASPRING-sys/baton"><img src="https://img.shields.io/badge/python-3.12%2B-blue?logo=python&logoColor=white" alt="Python 3.12+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
@@ -9,14 +9,14 @@
   <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
 </p>
 
-# AgentTree
+# Baton
 
-### 写代码写到一半 AI 没额度了？让下一个 AI 原地接手继续干。
+### 写代码写到一半 AI 没额度了？立刻把接力棒交给下一个 AI。
 
-**AgentTree 把你电脑上已经付过费的 AI 编程工具——DeepSeek、Codex、Claude、Gemini 等——合成一支能在一个终端里干活的队伍。** 哪一个额度用完了，能力最相近的另一个 AI 当场接手半成品继续写；等原来的额度恢复了，它还会自动归队。
+**Baton 把你电脑上已经付过费的 AI 编程工具——DeepSeek、Codex、Claude、Gemini 等——合成一支能在一个终端里干活的队伍。** 哪一个额度用完了，能力最相近的另一个 AI 当场接手半成品继续写；等原来的额度恢复了，它还会自动归队。
 
 ```text
-D:\my-app> atree chat
+D:\my-app> baton chat
 [dsh/DeepSeek-V4-Pro:high] you> 帮我写一个带单元测试的 Markdown 转 HTML 命令行工具
 
 ... running codex/GPT-6.3-Astra:high
@@ -35,11 +35,11 @@ D:\my-app> atree chat
 - 💥 想同时开几个 AI 并行写代码，结果**互相覆盖文件、把仓库改得一团糟**。
 - 🪟 搜了一圈多 Agent 工具，动不动就要 `tmux` 或 WSL，**Windows 上根本没法直接用**。
 
-只要你中了上面任何一条，AgentTree 就是为你写的。
+只要你中了上面任何一条，Baton 就是为你写的。
 
-## AgentTree 能帮你做什么
+## Baton 能帮你做什么
 
-| 你的痛点 | AgentTree 的做法 |
+| 你的痛点 | Baton 的做法 |
 | --- | --- |
 | 写到一半额度撞墙 | 自动识别限额、**解析真实恢复时间**，把半成品原地交给能力最接近的 AI 接着写——全程留在同一个终端里。 |
 | 买了多家 AI 却各自孤立 | **自动扫描本机已安装的 AI 命令行工具**，全部收入同一个算力池。 |
@@ -53,22 +53,22 @@ D:\my-app> atree chat
 ## 1 分钟上手
 
 ```bash
-pip install git+https://github.com/ASPRING-sys/agentTree.git
+pip install git+https://github.com/ASPRING-sys/baton.git
 
 cd my-project          # 任意文件夹都行——哪怕是刚建的空目录（会自动初始化 Git）
-atree chat             # 直接开聊，自动挑本机最强的可用 AI 挂帅
+baton chat             # 直接开聊，自动挑本机最强的可用 AI 挂帅
 ```
 
 其他常用入口：
 
 ```bash
-atree run "加一个带测试的 /health 接口"       # 一行直跑：下完任务直接等你收汇报
-atree run --commander neon "..."            # 手动点将（例如指定 Gemini 4 Neon 挂帅）
-atree pool                                  # 查看本机哪些 AI 处于可用状态（0 Token 消耗）
-atree demo                                  # 无需任何账号/Key，10 秒在浏览器看交互演示
+baton run "加一个带测试的 /health 接口"       # 一行直跑：下完任务直接等你收汇报
+baton run --commander neon "..."            # 手动点将（例如指定 Gemini 4 Neon 挂帅）
+baton pool                                  # 查看本机哪些 AI 处于可用状态（0 Token 消耗）
+baton demo                                  # 无需任何账号/Key，10 秒在浏览器看交互演示
 ```
 
-进入 `atree chat` 后的 4 个高频指令：
+进入 `baton chat` 后的 4 个高频指令：
 
 | 输入 | 效果 |
 | --- | --- |
@@ -81,16 +81,16 @@ Commander 直接写入的文件会在成功退出后通过 Git 差异检查，�
 
 ## 把你已有的 AI 账号连进来
 
-AgentTree 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需要再去扣 API Key**。装好并登录一次，AgentTree 会自动发现：
+Baton 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需要再去扣 API Key**。装好并登录一次，Baton 会自动发现：
 
 | AI 工具 | 一次性准备 | 说明 |
 | --- | --- | --- |
 | **DeepSeek**（DSH NEXT：V4-Pro / V4.1-Flash） | 安装 DSH NEXT 桌面软件并登录。 | **不用做任何 CLI 配置**——自动发现、开箱即用。 |
 | **Google Antigravity**（`agy`：Gemini 4 Neon / Carbon / Helium / Hydrogen，Claude Opus / Sonnet 5.5） | **Windows PowerShell：** 运行 `irm https://antigravity.google/cli/install.ps1 \| iex` → **新开终端** → `agy login`<br>**macOS / Linux：** 从 [antigravity.google](https://antigravity.google) 安装 `agy` → `agy login` | ⚠️ Google 已停止个人账号登录旧版 `gemini` CLI，个人 Gemini 账号请用 `agy`。 |
 | **OpenAI Codex**（GPT-6.3 Astra / GPT-6.2 Sol） | `npm install -g @openai/codex` → `codex login` | 直接复用你的 ChatGPT 订阅。 |
-| **Claude Code / Qwen Code / Kimi Code** | 安装对应 CLI 并登录一次（`claude`、`qwen`、`kimi`）。 | 其他任意命令行 AI 也可通过 `~/.agenttree/config.yaml` 的 `custom_providers` 接入。 |
+| **Claude Code / Qwen Code / Kimi Code** | 安装对应 CLI 并登录一次（`claude`、`qwen`、`kimi`）。 | 其他任意命令行 AI 也可通过 `~/.baton/config.yaml` 的 `custom_providers` 接入。 |
 
-装完敲一行 `atree pool`，能看到列表就说明已经全部连上了。
+装完敲一行 `baton pool`，能看到列表就说明已经全部连上了。
 
 ---
 
@@ -102,15 +102,15 @@ AgentTree 直接驱动你电脑上已登录的官方 CLI —— **订阅账号�
 4. **交活前必须过 4 道硬检查**：没改不该碰的文件 → 做好回滚保存点 → 合并无冲突 → 跑通你的测试命令。
 5. **你验收满意再点头**，成果才会正式合入主分支。
 
-全过程里无论哪个 AI 额度见底——**哪怕是总负责人自己**——AgentTree 都会原地换上最相近的可用模型、保留已写好的半成品继续干；等原模型额度恢复，再自动接回池子里。
+全过程里无论哪个 AI 额度见底——**哪怕是总负责人自己**——Baton 都会原地换上最相近的可用模型、保留已写好的半成品继续干；等原模型额度恢复，再自动接回池子里。
 
 ---
 
 ## 真的有用吗？（实测数据，不吹不黑）
 
-**同一道题、同一个主帅模型，开不开 AgentTree 对比**（3 个模块、18 项隐藏验收测试，单次实测）：
+**同一道题、同一个主帅模型，开不开 Baton 对比**（3 个模块、18 项隐藏验收测试，单次实测）：
 
-| 指标 | 单个 AI 硬写 | 用 AgentTree | 变化 |
+| 指标 | 单个 AI 硬写 | 用 Baton | 变化 |
 | --- | ---: | ---: | ---: |
 | 隐藏验收测试 | 18/18 | 18/18 | 质量持平 |
 | 总耗时 | 94.0 秒 | 72.4 秒 | **快了 23%** |
@@ -118,43 +118,43 @@ AgentTree 直接驱动你电脑上已登录的官方 CLI —— **订阅账号�
 | 总 Token 消耗 | 185,037 | 170,362 | 少了 8% |
 | 冷启动未缓存输入 | 5,136 | 14,699 | ⚠️ 偏高（多 Agent 编排开销） |
 
-**“干到一半真没额度”实弹测试：** 我们趁 ChatGPT Plus / Codex 的 5 小时额度只剩约 10% 时，直接下发了一个不可能靠这点额度写完的大任务（手写一个内存事务型 SQL 引擎）。Codex 写完 1,905 行代码和 54 个测试后当场撞上真实限额；AgentTree 原地自动切换到 DeepSeek，保留了中途 1,327 行未完成代码继续收尾，最终交付 **13 个文件、4,089 行代码、101/101 测试全绿**。这次真机测试也顺手帮我们抓出并修掉了 3 个隐藏 Bug。
+**“干到一半真没额度”实弹测试：** 我们趁 ChatGPT Plus / Codex 的 5 小时额度只剩约 10% 时，直接下发了一个不可能靠这点额度写完的大任务（手写一个内存事务型 SQL 引擎）。Codex 写完 1,905 行代码和 54 个测试后当场撞上真实限额；Baton 原地自动切换到 DeepSeek，保留了中途 1,327 行未完成代码继续收尾，最终交付 **13 个文件、4,089 行代码、101/101 测试全绿**。这次真机测试也顺手帮我们抓出并修掉了 3 个隐藏 Bug。
 
-> 以上是单次实测，不代表所有任务都能省钱——用 `atree report` 可以随时看你自己在每个模型上的真实账单。
+> 以上是单次实测，不代表所有任务都能省钱——用 `baton report` 可以随时看你自己在每个模型上的真实账单。
 
 ---
 
 ## 常见问题
 
-**Claude Code / Codex 自己就能开子代理，为什么还要用 AgentTree？**
-它们自带的子代理只能用**同一家厂商、共享同一份额度**，一撞墙全军覆没。AgentTree 能把不同厂商的模型揉进一个池子接力干活，还加上了文件隔离与测试合并门禁。当然，如果只是改一两个文件的小活，直接用单个 AI 就够了。
+**Claude Code / Codex 自己就能开子代理，为什么还要用 Baton？**
+它们自带的子代理只能用**同一家厂商、共享同一份额度**，一撞墙全军覆没。Baton 能把不同厂商的模型揉进一个池子接力干活，还加上了文件隔离与测试合并门禁。当然，如果只是改一两个文件的小活，直接用单个 AI 就够了。
 
 **会不会把我的代码仓库搞乱？**
-不会。所有 AI 都在独立 Git Worktree 里写代码，**在您亲自输入 `/finalize`（或 `atree finalize`）之前，主分支一行都不会动**。
+不会。所有 AI 都在独立 Git Worktree 里写代码，**在您亲自输入 `/finalize`（或 `baton finalize`）之前，主分支一行都不会动**。
 
 **多 AI 协作会不会反而更费 Token？**
-会有少量启动和交接开销，但换来的是把高价/稀缺模型的消耗大幅压低，同时避免因额度中断返工。每次跑完敲 `atree report` 就能直接看到真实花费。
+会有少量启动和交接开销，但换来的是把高价/稀缺模型的消耗大幅压低，同时避免因额度中断返工。每次跑完敲 `baton report` 就能直接看到真实花费。
 
 **必须配 API Key 吗？**
-不需要。直接复用你平时登录的各家订阅 CLI 即可；体验 `atree demo` 更是连账号都不用。
+不需要。直接复用你平时登录的各家订阅 CLI 即可；体验 `baton demo` 更是连账号都不用。
 
 **我的代码会被上传到别的地方吗？**
-AgentTree 完全在你本机运行，只调用你自己装好的 AI 工具。可选的网页大屏（`atree serve`）也只监听 `localhost`。
+Baton 完全在你本机运行，只调用你自己装好的 AI 工具。可选的网页大屏（`baton serve`）也只监听 `localhost`。
 
 **我更习惯留在 IDE 聊天框里用，可以吗？** <a id="native-mcp-server-integration"></a>
-可以！AgentTree 内置了 MCP Server，可以直接挂进 Antigravity、Claude Code、Codex 或 Cursor：
+可以！Baton 内置了 MCP Server，可以直接挂进 Antigravity、Claude Code、Codex 或 Cursor：
 
 ```json
-{ "mcpServers": { "agenttree": { "command": "atree", "args": ["mcp", "--repo", "."] } } }
+{ "mcpServers": { "baton": { "command": "baton", "args": ["mcp", "--repo", "."] } } }
 ```
 
-运行 `atree setup --install-mcp` 可一键为 Antigravity 写好配置；Claude Code 用户执行 `claude mcp add agenttree -- atree mcp --repo .` 即可。
+运行 `baton setup --install-mcp` 可一键为 Antigravity 写好配置；Claude Code 用户执行 `claude mcp add baton -- baton mcp --repo .` 即可。
 
 ---
 
 ## 和同类工具怎么比
 
-| 能力 | **AgentTree** | AWS CLI Agent Orchestrator | Claude Squad / Vibe Kanban | 单厂商原生子代理 |
+| 能力 | **Baton** | AWS CLI Agent Orchestrator | Claude Squad / Vibe Kanban | 单厂商原生子代理 |
 | --- | --- | --- | --- | --- |
 | 混用多家不同厂商的 AI | ✅ | ✅（静态角色） | 手动派发 | ❌ |
 | 额度用完自动换人接力（保留半成品） | ✅ 全自动 | ❌ | ❌ | ❌ |
@@ -172,12 +172,12 @@ AgentTree 完全在你本机运行，只调用你自己装好的 AI 工具。可
 
 ```mermaid
 flowchart TB
-    ME["单终端入口：atree chat / atree run"] --> POOL
-    IDE["IDE 聊天入口（MCP）：atree mcp"] --> POOL
-    POOL["全局活体算力池（~/.agenttree/pool_state.json）<br/>熔断状态机：HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["隔离 Git Worktrees<br/>（每个 AI 任务独立副本）"]
+    ME["单终端入口：baton chat / baton run"] --> POOL
+    IDE["IDE 聊天入口（MCP）：baton mcp"] --> POOL
+    POOL["全局活体算力池（~/.baton/pool_state.json）<br/>熔断状态机：HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["隔离 Git Worktrees<br/>（每个 AI 任务独立副本）"]
     WT --> MB["四道闸门递归 Merge Buffer<br/>越界检查 -> 保存点 -> 三方合并 -> verify_cmd"]
-    MB --> FIN["人工确认合入：atree finalize -> main"]
-    POOL -.-> GUI["可选本机可视化大屏（atree serve / demo）"]
+    MB --> FIN["人工确认合入：baton finalize -> main"]
+    POOL -.-> GUI["可选本机可视化大屏（baton serve / demo）"]
 ```
 
 - Run、节点、事件、保存点全部落盘在 SQLite（WAL）。Worktree 按仓库隔离，只有全局算力池跨项目共享。
@@ -190,7 +190,7 @@ flowchart TB
 <summary><b>额度恢复机制（三态熔断 + 唤醒探针）</b></summary>
 
 - **解析真实重置时间**：自动识别中英文报错里的 `try again in 23 minutes`、`resets at 4:19 PM`、`Retry-After: 1800`、`将于 16:19 重置`、`25分钟后再试` 等提示；没有给时间则进入短周期软冷却（默认 15 分钟指数退避），不再盲封 5 小时。
-- **0 Token 启动体检**：启动和 `atree pool` 只读本地状态文件，不发废话请求烧额度。
+- **0 Token 启动体检**：启动和 `baton pool` 只读本地状态文件，不发废话请求烧额度。
 - **降级前先唤醒**：如果替补模型也撞墙，会先向此前冷却的同级/更强模型发一次极轻探针；若已恢复就立刻迎回池子，避免白白降级。
 
 </details>
@@ -198,7 +198,7 @@ flowchart TB
 <details>
 <summary><b>统一模型命名与 4 档思考深度翻译</b></summary>
 
-各家模型和思考档位叫法五花八门。AgentTree 统一展示为 `软件 / 模型`，并用 4 个通用档位自动翻译成目标 CLI 真实支持的参数：
+各家模型和思考档位叫法五花八门。Baton 统一展示为 `软件 / 模型`，并用 4 个通用档位自动翻译成目标 CLI 真实支持的参数：
 
 | 你输入的档位 | DSH NEXT | Codex | Claude Code | Antigravity (`agy`) | 不支持调档的 CLI |
 | --- | --- | --- | --- | --- | --- |
@@ -232,9 +232,9 @@ flowchart TB
 <summary><b>可靠性与 Windows 专项细节</b></summary>
 
 - `--keep-wip` 在交接时自动将未完成改动存为保存点；`--clean-rollback` 丢弃未完成改动；`--timeout` 限制单次等待时长。
-- `atree resume` 用于崩溃恢复：跳过仍在运行的节点、保留中断文件、按父保存点回滚未完成合并、清理陈旧锁；`--root-agent` 可直接更换总负责人。
+- `baton resume` 用于崩溃恢复：跳过仍在运行的节点、保留中断文件、按父保存点回滚未完成合并、清理陈旧锁；`--root-agent` 可直接更换总负责人。
 - 临时网络波动会在同模型上带抖动短重试；额度耗尽或模型不可用则触发换帅/切池。
-- Windows 原生优化：Job Object 进程树清理、`ATREE_WORKTREES_ROOT` 短路径防 `MAX_PATH`、安全的 `mklink /J` 目录联接清理、全链路 UTF-8、`GIT_TERMINAL_PROMPT=0` 防交互卡死。
+- Windows 原生优化：Job Object 进程树清理、`BATON_WORKTREES_ROOT` 短路径防 `MAX_PATH`、安全的 `mklink /J` 目录联接清理、全链路 UTF-8、`GIT_TERMINAL_PROMPT=0` 防交互卡死。
 
 </details>
 
@@ -243,17 +243,17 @@ flowchart TB
 
 | 命令 | 用途 |
 | --- | --- |
-| `atree chat` | 单终端交互式会话（自动 `git init`、自动发现 AI、同窗口活体换帅） |
-| `atree run "<任务>"` | 一行直跑任务并输出最终汇报 |
-| `atree pool [--probe] [--reset] [--json]` | 查看 / 主动探测 / 重置全局算力池 |
-| `atree setup [--install-mcp]` | 扫描本机 CLI、生成 `~/.agenttree/config.yaml`、可选注册 MCP |
-| `atree demo` · `atree serve` | 零 Key 互动演示 · 本机可视化大屏 |
-| `atree mcp --repo .` | 供 IDE 聊天接入的 MCP Server |
-| `atree init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | 底层编排与事务控制原语 |
-| `atree report` · `tree` · `metrics` | 进度摘要、Token 账单、效率趋势 |
-| `atree prune` · `escalate` · `config` · `doctor` · `session` | 子树控制、升级上报、配置与自检 |
+| `baton chat` | 单终端交互式会话（自动 `git init`、自动发现 AI、同窗口活体换帅） |
+| `baton run "<任务>"` | 一行直跑任务并输出最终汇报 |
+| `baton pool [--probe] [--reset] [--json]` | 查看 / 主动探测 / 重置全局算力池 |
+| `baton setup [--install-mcp]` | 扫描本机 CLI、生成 `~/.baton/config.yaml`、可选注册 MCP |
+| `baton demo` · `baton serve` | 零 Key 互动演示 · 本机可视化大屏 |
+| `baton mcp --repo .` | 供 IDE 聊天接入的 MCP Server |
+| `baton init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | 底层编排与事务控制原语 |
+| `baton report` · `tree` · `metrics` | 进度摘要、Token 账单、效率趋势 |
+| `baton prune` · `escalate` · `config` · `doctor` · `session` | 子树控制、升级上报、配置与自检 |
 
-运行 `atree --help` 可查看每个命令的详细参数。
+运行 `baton --help` 可查看每个命令的详细参数。
 
 </details>
 
@@ -261,10 +261,10 @@ flowchart TB
 
 ## 致谢
 
-AgentTree 汲取了 [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator)（MCP 编排与多 CLI 枢纽）、[`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad)（Worktree 隔离）、[`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban)（人工验收流）以及 [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) 的优秀思路，特此致谢。
+Baton 汲取了 [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator)（MCP 编排与多 CLI 枢纽）、[`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad)（Worktree 隔离）、[`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban)（人工验收流）以及 [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) 的优秀思路，特此致谢。
 
 ## 许可证
 
-**MIT** © 2026 AgentTree Contributors。详见 [LICENSE](LICENSE)。
+**MIT** © 2026 Baton Contributors。详见 [LICENSE](LICENSE)。
 
-⭐ 如果 AgentTree 曾帮你在额度撞墙时救过场，欢迎点个 Star 让更多人看到。
+⭐ 如果 Baton 曾帮你在额度撞墙时救过场，欢迎点个 Star 让更多人看到。

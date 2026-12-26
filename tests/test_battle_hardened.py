@@ -7,10 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from agenttree.handshake import load_active_session
-from agenttree.models import AgentNode, HandoffReason, ModelKind, NodeContract, NodeRole, NodeStatus
-from agenttree.supervisor import TreeRuntime
-from agenttree.worktree import GitWorktreeError, GitWorktreeManager
+from baton.handshake import load_active_session
+from baton.models import AgentNode, HandoffReason, ModelKind, NodeContract, NodeRole, NodeStatus
+from baton.supervisor import TreeRuntime
+from baton.worktree import GitWorktreeError, GitWorktreeManager
 
 RUN_ID = "run-20261226-aabbcc"
 
@@ -23,12 +23,12 @@ def _git(repo: Path, *args: str) -> str:
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.delenv("ATREE_WORKTREES_ROOT", raising=False)
+    monkeypatch.delenv("BATON_WORKTREES_ROOT", raising=False)
     root = tmp_path / "repo"
     root.mkdir()
     _git(root, "init", "-b", "main")
     _git(root, "config", "user.name", "Test Bot")
-    _git(root, "config", "user.email", "test@agenttree.local")
+    _git(root, "config", "user.email", "test@baton.local")
     _git(root, "config", "commit.gpgsign", "false")
     (root / ".gitignore").write_text(".env\n.env.local\nnode_modules/\n.venv/\nvenv/\n*.tmp\n")
     (root / "tracked.txt").write_text("original\n")
@@ -186,7 +186,7 @@ def test_resume_run_recovers_crashed_nodes_cleans_lock_and_switches_root(
 
 def test_short_path_worktrees_root_override(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     short = repo.parent / "w"
-    monkeypatch.setenv("ATREE_WORKTREES_ROOT", str(short))
+    monkeypatch.setenv("BATON_WORKTREES_ROOT", str(short))
     manager = GitWorktreeManager(repo)
     wt = manager.create_node_worktree(run_id=RUN_ID, node_id="n-short", base_ref="HEAD")
     assert wt.worktree_path == short / RUN_ID / "n-short" / "work"
@@ -199,8 +199,8 @@ def test_short_path_worktrees_root_override(repo: Path, monkeypatch: pytest.Monk
         manager.work_dir(RUN_ID, "../escape")
     explicit = repo.parent / "explicit"
     assert GitWorktreeManager(repo, worktrees_root=explicit).worktrees_root == explicit
-    monkeypatch.setenv("ATREE_WORKTREES_ROOT", "")
-    assert GitWorktreeManager(repo).worktrees_root == repo / ".agenttree" / "worktrees"
+    monkeypatch.setenv("BATON_WORKTREES_ROOT", "")
+    assert GitWorktreeManager(repo).worktrees_root == repo / ".baton" / "worktrees"
 
 
 def test_stale_index_lock_cleanup(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -223,7 +223,7 @@ def test_spawn_during_verification_does_not_deadlock_or_inherit_unverified_head(
 ) -> None:
     import json
     import threading
-    from agenttree.supervisor import ManagedCommandOutput
+    from baton.supervisor import ManagedCommandOutput
 
     rt = TreeRuntime(repo)
     rt.init_run(run_id=RUN_ID, goal="overlap")
@@ -248,7 +248,7 @@ def test_spawn_during_verification_does_not_deadlock_or_inherit_unverified_head(
         except BaseException as exc:
             errors.append(exc)
 
-    monkeypatch.setattr("agenttree.supervisor.job_windows.run_managed_command", verify)
+    monkeypatch.setattr("baton.supervisor.job_windows.run_managed_command", verify)
     spawn("n-first", "verify")
     merge = threading.Thread(
         target=run, args=(lambda: rt.merge_child(run_id=RUN_ID, child_node_id="n-first"),), daemon=True,
@@ -283,8 +283,8 @@ def test_spawn_during_verification_does_not_deadlock_or_inherit_unverified_head(
 
 
 def test_runtime_network_retry_and_persistent_cooldown(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from agenttree.supervisor import ExecutionResult
-    from agenttree.config import GlobalConfig
+    from baton.supervisor import ExecutionResult
+    from baton.config import GlobalConfig
 
     rt = TreeRuntime(repo)
     rt.init_run(run_id=RUN_ID, goal="resilience")
@@ -293,9 +293,9 @@ def test_runtime_network_retry_and_persistent_cooldown(repo: Path, monkeypatch: 
     with rt.store._write_tx() as conn:
         conn.execute("UPDATE nodes SET retry_count=0 WHERE node_id='n-a'")
     rt.store.transition_node(RUN_ID, "n-a", NodeStatus.FAILED)
-    monkeypatch.setattr("agenttree.config.load_global_config", lambda: GlobalConfig())
-    monkeypatch.setattr("agenttree.config.detect_local_adapters", lambda cfg: {"available_models": ["dsh_pro"]})
-    monkeypatch.setattr("agenttree.supervisor.runner.time.sleep", lambda _: None)
+    monkeypatch.setattr("baton.config.load_global_config", lambda: GlobalConfig())
+    monkeypatch.setattr("baton.config.detect_local_adapters", lambda cfg: {"available_models": ["dsh_pro"]})
+    monkeypatch.setattr("baton.supervisor.runner.time.sleep", lambda _: None)
     network = ExecutionResult("n-a", 1, "", "connection reset by peer")
     retry = rt.handle_provider_quota_fallback(run_id=RUN_ID, node_id="n-a", exec_res=network)
     assert retry[0].model == ModelKind.CODEX
@@ -311,5 +311,5 @@ def test_runtime_network_retry_and_persistent_cooldown(repo: Path, monkeypatch: 
     assert other.get_cooled_down_models(RUN_ID) == {ModelKind.CODEX}
     import time
     later = time.time() + 5 * 3600 + 1
-    monkeypatch.setattr("agenttree.supervisor.runner.time.time", lambda: later)
+    monkeypatch.setattr("baton.supervisor.runner.time.time", lambda: later)
     assert not other.get_cooled_down_models(RUN_ID)

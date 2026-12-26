@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from agenttree.commander import (
+from baton.commander import (
     MAX_JOURNAL_TURNS,
     CommanderExecOutcome,
     CommanderJournal,
@@ -17,9 +17,9 @@ from agenttree.commander import (
     load_journal,
     save_journal,
 )
-from agenttree.handshake import load_active_session
-from agenttree.models import EffortLevel, HandoffReason, ModelKind, NodeStatus
-from agenttree.supervisor import TreeRuntime
+from baton.handshake import load_active_session
+from baton.models import EffortLevel, HandoffReason, ModelKind, NodeStatus
+from baton.supervisor import TreeRuntime
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -39,7 +39,7 @@ def _init_repo(tmp_path: Path) -> Path:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src").mkdir()
     (repo / "src" / "core.py").write_text("X = 1\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -260,7 +260,7 @@ def test_slash_commands_and_journal_resume_across_restart(tmp_path: Path) -> Non
     assert rid in report_out
     assert "dsh_pro" in report_out
 
-    journal_path = repo / ".agenttree" / f"commander_journal_{rid}.json"
+    journal_path = repo / ".baton" / f"commander_journal_{rid}.json"
     assert journal_path.is_file()
     saved = load_journal(repo, rid)
     assert len(saved.turns) == 1
@@ -363,7 +363,7 @@ def test_journal_roundtrip_trims_to_24_turns_and_default_pool_fallback(tmp_path:
     assert journal.turns[-1].turn_index == 30
 
     path = save_journal(tmp_path, journal)
-    assert path == tmp_path.resolve() / ".agenttree" / f"commander_journal_{run_id}.json"
+    assert path == tmp_path.resolve() / ".baton" / f"commander_journal_{run_id}.json"
     loaded = load_journal(tmp_path, run_id)
     assert loaded.run_id == run_id
     assert len(loaded.turns) == 24
@@ -404,7 +404,7 @@ def test_commander_strips_dsh_ndjson_thinking_and_status_lines(tmp_path: Path) -
 
 
 def test_swap_rejects_uninstalled_model_and_pool_shows_global_cooldown(tmp_path: Path) -> None:
-    from agenttree.pool import GlobalComputePool
+    from baton.pool import GlobalComputePool
 
     repo = _init_repo(tmp_path)
     rt = TreeRuntime(repo)

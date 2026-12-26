@@ -1,4 +1,4 @@
-"""Tests for the zero-dependency MCP JSON-RPC 2.0 stdio server (`atree mcp`)."""
+"""Tests for the zero-dependency MCP JSON-RPC 2.0 stdio server (`baton mcp`)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
-from agenttree import __version__
-from agenttree.config import GlobalConfig, save_global_config
-from agenttree.mcp_server import AgentTreeMCPServer
+from baton import __version__
+from baton.config import GlobalConfig, save_global_config
+from baton.mcp_server import BatonMCPServer
 
 
 def _parse_responses(raw: str) -> list[dict[str, Any]]:
@@ -28,14 +28,14 @@ def _tool_payload(resp: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_initialize_notifications_and_tools_list(tmp_path: Path) -> None:
-    server = AgentTreeMCPServer(tmp_path)
+    server = BatonMCPServer(tmp_path)
 
     init = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
     assert init is not None
     assert init["id"] == 1
     assert init["result"]["protocolVersion"] == "2024-11-05"
     assert init["result"]["capabilities"] == {"tools": {}}
-    assert init["result"]["serverInfo"] == {"name": "agenttree", "version": __version__}
+    assert init["result"]["serverInfo"] == {"name": "baton", "version": __version__}
 
     notif = server.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"})
     assert notif is None
@@ -85,7 +85,7 @@ def test_initialize_notifications_and_tools_list(tmp_path: Path) -> None:
 
 def test_mcp_end_to_end_stdio_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg_path = tmp_path / "global" / "config.yaml"
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(cfg_path))
     save_global_config(GlobalConfig(auto_init_git=True, max_depth=4), cfg_path)
 
     repo = tmp_path / "fresh_project"
@@ -158,7 +158,7 @@ def test_mcp_end_to_end_stdio_workflow(tmp_path: Path, monkeypatch: pytest.Monke
     ]
     stdin = io.StringIO("\n".join(json.dumps(m) for m in messages) + "\n")
     stdout = io.StringIO()
-    server = AgentTreeMCPServer(repo)
+    server = BatonMCPServer(repo)
     rc = server.serve_stdio(stdin=stdin, stdout=stdout)
     assert rc == 0
 
@@ -167,7 +167,7 @@ def test_mcp_end_to_end_stdio_workflow(tmp_path: Path, monkeypatch: pytest.Monke
     assert [r["id"] for r in responses] == [1, 2, 3, 4, 5, 6, 7, 8]
     by_id = {r["id"]: r for r in responses}
 
-    assert by_id[1]["result"]["serverInfo"]["name"] == "agenttree"
+    assert by_id[1]["result"]["serverInfo"]["name"] == "baton"
     assert {t["name"] for t in by_id[2]["result"]["tools"]} >= {
         "atree_doctor",
         "atree_init_run",
@@ -178,7 +178,7 @@ def test_mcp_end_to_end_stdio_workflow(tmp_path: Path, monkeypatch: pytest.Monke
     }
 
     doctor = _tool_payload(by_id[3])
-    assert doctor["agenttree_version"] == __version__
+    assert doctor["baton_version"] == __version__
     assert doctor["is_git_repo"] is False
     assert doctor["active_session"] is None
 

@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.cli import main as cli_main
-from agenttree.models import (
+from baton.cli import main as cli_main
+from baton.models import (
     AgentNode,
     ControlAction,
     EffortLevel,
@@ -19,14 +19,14 @@ from agenttree.models import (
     NodeStatus,
     WriteMode,
 )
-from agenttree.supervisor import (
+from baton.supervisor import (
     AdapterConfigError,
     CodexAdapter,
     DshAdapter,
     TreeRuntime,
     is_pid_alive,
 )
-from agenttree.supervisor.adapters import CODEX_STRIP_ENV_VARS
+from baton.supervisor.adapters import CODEX_STRIP_ENV_VARS
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -46,7 +46,7 @@ def _init_temp_repo(tmp_path: Path) -> tuple[Path, str]:
     repo.mkdir()
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.name", "Test Bot")
-    _git(repo, "config", "user.email", "test@agenttree.local")
+    _git(repo, "config", "user.email", "test@baton.local")
     (repo / "src" / "a").mkdir(parents=True)
     (repo / "src" / "b").mkdir(parents=True)
     (repo / "src" / "a" / "alpha.py").write_text("X = 1\n", encoding="utf-8")
@@ -86,7 +86,7 @@ def test_codex_and_dsh_adapter_contracts(tmp_path: Path) -> None:
     )
     for forbidden_key in CODEX_STRIP_ENV_VARS:
         assert forbidden_key not in codex_inv.env
-    assert codex_inv.env["ATREE_NODE_ID"] == "n-codex1"
+    assert codex_inv.env["BATON_NODE_ID"] == "n-codex1"
     assert "--ephemeral" in codex_inv.cmd
     assert "model_reasoning_effort=high" in codex_inv.cmd
     assert "workspace-write" in codex_inv.cmd
@@ -301,8 +301,8 @@ def test_zero_token_cli_end_to_end_tree_merge_escalate_and_metrics(
 def test_dsh_audit_regressions_packet_c_quota_readonly_telemetry_and_cleanup(
     tmp_path: Path,
 ) -> None:
-    from agenttree.models import RunPolicy
-    from agenttree.store import InvariantViolationError
+    from baton.models import RunPolicy
+    from baton.store import InvariantViolationError
 
     repo, _ = _init_temp_repo(tmp_path)
     rt = TreeRuntime(repo)

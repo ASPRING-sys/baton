@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.supervisor.locks import FileMutex
+from baton.supervisor.locks import FileMutex
 
 
 def test_nested_and_independent_instances(tmp_path: Path) -> None:

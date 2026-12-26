@@ -8,22 +8,22 @@ from pathlib import Path
 
 import pytest
 
-from agenttree import discovery
-from agenttree.discovery import (
+from baton import discovery
+from baton.discovery import (
     DiscoveredApp,
     discover_local_ecosystem,
     ensure_self_contained_dsh_profiles,
     register_antigravity_mcp,
     scan_windows_uninstall_registry,
 )
-from agenttree.models import EffortLevel, ModelKind, NodeRole
-from agenttree.pool import (
+from baton.models import EffortLevel, ModelKind, NodeRole
+from baton.pool import (
     GlobalComputePool,
     PoolModelEntry,
     WakeupSelectionResult,
     parse_quota_reset_seconds,
 )
-from agenttree.resilience import FallbackDecision
+from baton.resilience import FallbackDecision
 
 
 def _local_ts(hour: int, minute: int) -> float:
@@ -90,7 +90,7 @@ def test_ensure_self_contained_profiles_env_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env_dir = tmp_path / "env-profiles"
-    monkeypatch.setenv("ATREE_DSH_PROFILE_DIR", str(env_dir))
+    monkeypatch.setenv("BATON_DSH_PROFILE_DIR", str(env_dir))
     returned = ensure_self_contained_dsh_profiles()
     assert returned == env_dir
     assert (env_dir / "account-max.yml").is_file()
@@ -114,7 +114,7 @@ def _isolate_discovery(
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-    monkeypatch.setenv("ATREE_DSH_PROFILE_DIR", str(tmp_path / "profiles"))
+    monkeypatch.setenv("BATON_DSH_PROFILE_DIR", str(tmp_path / "profiles"))
     return home
 
 
@@ -222,8 +222,8 @@ def test_register_antigravity_mcp_non_destructive_and_atomic(
         "command": "other-tool",
         "args": ["serve"],
     }
-    assert data["mcpServers"]["agenttree"] == {
-        "command": "atree",
+    assert data["mcpServers"]["baton"] == {
+        "command": "baton",
         "args": ["mcp"],
     }
 
@@ -232,13 +232,13 @@ def test_register_antigravity_mcp_non_destructive_and_atomic(
 
     changed_custom, _ = register_antigravity_mcp(
         config_path,
-        command="atree-custom",
+        command="baton-custom",
         args=["mcp", "--stdio"],
     )
     assert changed_custom is True
     data_custom = json.loads(config_path.read_text(encoding="utf-8"))
-    assert data_custom["mcpServers"]["agenttree"] == {
-        "command": "atree-custom",
+    assert data_custom["mcpServers"]["baton"] == {
+        "command": "baton-custom",
         "args": ["mcp", "--stdio"],
     }
     assert data_custom["mcpServers"]["other"]["command"] == "other-tool"
@@ -371,7 +371,7 @@ def test_pool_env_state_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     env_path = tmp_path / "env_pool_state.json"
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(env_path))
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(env_path))
     pool = GlobalComputePool()
     assert pool.state_path == env_path
     pool.record_failure(ModelKind.CODEX, "429", now=1.0)

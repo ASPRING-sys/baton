@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.metrics import extract_provider_final_text, parse_provider_token_usage
-from agenttree.models import (
+from baton.metrics import extract_provider_final_text, parse_provider_token_usage
+from baton.models import (
     AgentNode,
     EffortLevel,
     EscalationErrorType,
@@ -20,9 +20,9 @@ from agenttree.models import (
     SeverityLevel,
     WriteMode,
 )
-from agenttree.store import InvariantViolationError
-from agenttree.supervisor.adapters import DshAdapter, DshProAdapter
-from agenttree.supervisor.runner import TreeRuntime, _compose_effective_prompt
+from baton.store import InvariantViolationError
+from baton.supervisor.adapters import DshAdapter, DshProAdapter
+from baton.supervisor.runner import TreeRuntime, _compose_effective_prompt
 
 
 def _init_repo(tmp_path: Path) -> Path:
@@ -30,13 +30,13 @@ def _init_repo(tmp_path: Path) -> Path:
     repo.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
     subprocess.run(
-        ["git", "config", "user.email", "test@agenttree.local"],
+        ["git", "config", "user.email", "test@baton.local"],
         cwd=repo,
         check=True,
         capture_output=True,
     )
     subprocess.run(
-        ["git", "config", "user.name", "AgentTree Test"],
+        ["git", "config", "user.name", "Baton Test"],
         cwd=repo,
         check=True,
         capture_output=True,
@@ -138,7 +138,7 @@ def test_dsh_adapters_use_stdin_json_and_external_overlay(tmp_path: Path) -> Non
     assert dsh_inv.suppress_stderr is True
 
     worktree_path = (
-        tmp_path / ".agenttree" / "worktrees" / "run-20261225-aa1122" / "n-pro" / "work"
+        tmp_path / ".baton" / "worktrees" / "run-20261225-aa1122" / "n-pro" / "work"
     )
     worktree_path.mkdir(parents=True)
     pro_node = AgentNode(
@@ -169,7 +169,7 @@ def test_dsh_adapters_use_stdin_json_and_external_overlay(tmp_path: Path) -> Non
 
     assert "--patch" in pro_inv.cmd
     patch_path = Path(pro_inv.cmd[pro_inv.cmd.index("--patch") + 1])
-    overlay_root = (tmp_path / ".agenttree" / "overlays").resolve()
+    overlay_root = (tmp_path / ".baton" / "overlays").resolve()
     assert patch_path.is_file()
     assert overlay_root in patch_path.resolve().parents
     patch_text = patch_path.read_text(encoding="utf-8")
@@ -244,7 +244,7 @@ def test_role_contract_injection_skips_mock_and_wraps_real_model() -> None:
         ),
     )
     effective = _compose_effective_prompt(real_node, "Do the work.")
-    assert effective.startswith("[AGENTTREE NODE CONTRACT]\n")
+    assert effective.startswith("[BATON NODE CONTRACT]\n")
     assert effective.endswith("[TASK]\nDo the work.")
     assert "n-real" in effective
     assert "role: leaf" in effective
@@ -257,7 +257,7 @@ def test_role_contract_injection_skips_mock_and_wraps_real_model() -> None:
     assert "do NOT delegate" in effective
     assert "auto-commits clean work on exit 0" in effective
 
-    already_wrapped = "[AGENTTREE NODE CONTRACT]\nexisting"
+    already_wrapped = "[BATON NODE CONTRACT]\nexisting"
     assert _compose_effective_prompt(real_node, already_wrapped) == already_wrapped
 
     manager_node = real_node.model_copy(
@@ -367,7 +367,7 @@ def test_cross_process_merge_preserves_measured_tokens(tmp_path: Path) -> None:
             },
         )
 
-    # Brand-new runtime simulates Process 2 running `atree merge` with empty in-memory stats.
+    # Brand-new runtime simulates Process 2 running `baton merge` with empty in-memory stats.
     rt2 = TreeRuntime(repo)
     res = rt2.merge_child(run_id=hs.run_id, child_node_id="n-xproc")
     assert res.status == "MERGED"

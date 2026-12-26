@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from agenttree.metrics import NodeTelemetry
-from agenttree.models import (
+from baton.metrics import NodeTelemetry
+from baton.models import (
     AgentNode,
     ControlAction,
     EffortLevel,
@@ -20,7 +20,7 @@ from agenttree.models import (
     RunPolicy,
     SeverityLevel,
 )
-from agenttree.store import InvariantViolationError, SQLiteTreeStore
+from baton.store import InvariantViolationError, SQLiteTreeStore
 
 RUN_ID = "run-20261225-abc123"
 
@@ -35,7 +35,7 @@ def _init_store_with_root(tmp_path: Path) -> SQLiteTreeStore:
         role=NodeRole.ROOT,
         model=ModelKind.ANTIGRAVITY,
         status=NodeStatus.RUNNING,
-        contract=NodeContract(title="Root", goal="Build AgentTree"),
+        contract=NodeContract(title="Root", goal="Build Baton"),
     )
     store.create_run(
         run_id=RUN_ID,
@@ -64,7 +64,7 @@ def test_transitions_illegal_guard_and_retry_accounting(tmp_path: Path) -> None:
         contract=NodeContract(
             title="Store",
             goal="Implement SQLite store",
-            allowed_paths=["src/agenttree/store/"],
+            allowed_paths=["src/baton/store/"],
             max_retries=1,
         ),
     )

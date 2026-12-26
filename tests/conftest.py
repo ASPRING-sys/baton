@@ -1,4 +1,4 @@
-"""Global pytest safeguards for AgentTree tests."""
+"""Global pytest safeguards for Baton tests."""
 
 from __future__ import annotations
 
@@ -12,6 +12,6 @@ def _isolate_global_pool_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Prevent unit/integration tests from mutating the user's real ~/.agenttree/pool_state.json."""
-    monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(tmp_path / "test_pool_state.json"))
-    monkeypatch.setenv("ATREE_DISABLE_LIVE_PROBE", "1")
+    """Prevent unit/integration tests from mutating the user's real ~/.baton/pool_state.json."""
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "test_pool_state.json"))
+    monkeypatch.setenv("BATON_DISABLE_LIVE_PROBE", "1")

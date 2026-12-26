@@ -4,7 +4,7 @@ from datetime import datetime
 
 import pytest
 
-from agenttree.catalog import (
+from baton.catalog import (
     BUILTIN_PROFILES,
     CANONICAL_THINKING_TIERS,
     ComputeProfile,
@@ -15,7 +15,7 @@ from agenttree.catalog import (
     to_thinking_tier,
     translate_effort,
 )
-from agenttree.models import EffortLevel, ModelKind
+from baton.models import EffortLevel, ModelKind
 
 
 def _profile(profile_id: str) -> ComputeProfile:

@@ -20,17 +20,17 @@ def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         # Leave inherited indexed Git configuration intact across the test suite.
         if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_CONFIG_COUNT")):
             continue
-        if key.startswith(("ATREE_", "GIT_")):
+        if key.startswith(("BATON_", "GIT_")):
             monkeypatch.delenv(key)
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("ATREE_WORKTREES_ROOT", str(tmp_path / "wt"))
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("BATON_WORKTREES_ROOT", str(tmp_path / "wt"))
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
     for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "AgentTree Tests")
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Baton Tests")
         monkeypatch.setenv(f"GIT_{role}_EMAIL", "tests@example.invalid")
 
 
@@ -44,7 +44,7 @@ def _git(directory: Path, *args: str) -> str:
 def _cli(repo: Path, command: str, *args: str, code: int = 0) -> str:
     env = os.environ.copy()
     proc = subprocess.run(
-        [sys.executable, "-m", "agenttree.cli", command, "--repo", str(repo), *args],
+        [sys.executable, "-m", "baton.cli", command, "--repo", str(repo), *args],
         cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert proc.returncode == code, (proc.args, proc.stdout, proc.stderr)
@@ -190,7 +190,7 @@ def test_e2e_cli_resume_recovers_crashed_node_stale_lock_and_switches_root(tmp_p
 
 
 def test_e2e_cli_handoff_clean_rollback_vs_keep_wip_and_demo_api(tmp_path: Path) -> None:
-    from agenttree.server import create_app
+    from baton.server import create_app
 
     run = _Run(tmp_path)
     work = run.spawn("n-wip", "draft.txt", "initial\n")
@@ -238,9 +238,9 @@ def test_process_death_during_verify_blocks_finalize_and_recovers_parent(tmp_pat
     # Exit after real Git merge but before recording a verification result.
     crash = subprocess.run(
         [sys.executable, "-c", (
-            "import os; import agenttree.supervisor.job_windows as j; "
+            "import os; import baton.supervisor.job_windows as j; "
             "j.run_managed_command = lambda *a, **kw: os._exit(75); "
-            "from agenttree.cli import main; main(['merge','--child','n-pending'])"
+            "from baton.cli import main; main(['merge','--child','n-pending'])"
         )], cwd=run.repo, timeout=30,
     )
     assert crash.returncode == 75

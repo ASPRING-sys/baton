@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "agenttree"
+name = "baton-ai"
 version = "0.13.0"
 description = "Vendor-Agnostic Multi-Agent Quota Router & Git Worktree Transaction Engine"
 readme = "README.md"
@@ -47,18 +47,18 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ASPRING-sys/agentTree"
-Repository = "https://github.com/ASPRING-sys/agentTree"
-Issues = "https://github.com/ASPRING-sys/agentTree/issues"
+Homepage = "https://github.com/ASPRING-sys/baton"
+Repository = "https://github.com/ASPRING-sys/baton"
+Issues = "https://github.com/ASPRING-sys/baton/issues"
 
 [project.scripts]
-atree = "agenttree.cli:main"
+baton = "baton.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"agenttree.server" = ["static/*.css", "static/*.html", "static/*.js"]
+"baton.server" = ["static/*.css", "static/*.html", "static/*.js"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

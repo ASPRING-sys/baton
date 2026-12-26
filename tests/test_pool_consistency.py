@@ -4,9 +4,9 @@ from subprocess import CompletedProcess
 
 import pytest
 
-from agenttree import pool
-from agenttree.models import ModelKind
-from agenttree.pool import GlobalComputePool
+from baton import pool
+from baton.models import ModelKind
+from baton.pool import GlobalComputePool
 
 
 def _fail_many(path: Path) -> None:

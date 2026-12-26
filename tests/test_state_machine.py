@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from agenttree.models import (
+from baton.models import (
     AgentNode,
     ControlAction,
     EffortLevel,
@@ -16,7 +16,7 @@ from agenttree.models import (
     RunPolicy,
     SeverityLevel,
 )
-from agenttree.state_machine import (
+from baton.state_machine import (
     can_transition,
     check_changed_files_in_scope,
     compute_prune_plan,
@@ -51,8 +51,8 @@ def _make_sample_tree() -> dict[str, AgentNode]:
         contract=NodeContract(
             title="Core Engine",
             goal="Build store and worktree",
-            allowed_paths=["src/agenttree/"],
-            forbidden_paths=["src/agenttree/models.py"],
+            allowed_paths=["src/baton/"],
+            forbidden_paths=["src/baton/models.py"],
         ),
     )
     node_b = AgentNode(
@@ -83,7 +83,7 @@ def _make_sample_tree() -> dict[str, AgentNode]:
         contract=NodeContract(
             title="Security Auditor",
             goal="Check invariants",
-            allowed_paths=["src/agenttree/store/"],
+            allowed_paths=["src/baton/store/"],
         ),
     )
     node_a2 = AgentNode(
@@ -98,7 +98,7 @@ def _make_sample_tree() -> dict[str, AgentNode]:
         contract=NodeContract(
             title="Store Unit Tests",
             goal="Write tests",
-            allowed_paths=["src/agenttree/store/"],
+            allowed_paths=["src/baton/store/"],
         ),
     )
     return {n.node_id: n for n in (root, node_a, node_b, node_a1, node_a2)}
@@ -130,7 +130,7 @@ def test_spawn_guards_enforce_leaf_depth_terminating_and_scope() -> None:
     child_ok = NodeContract(
         title="Valid child",
         goal="Work in store",
-        allowed_paths=["src/agenttree/store/sqlite.py"],
+        allowed_paths=["src/baton/store/sqlite.py"],
     )
     ok, reason = validate_spawn(tree["n-a"], child_ok, policy)
     assert ok, reason
@@ -157,7 +157,7 @@ def test_spawn_guards_enforce_leaf_depth_terminating_and_scope() -> None:
     forbidden_hit = NodeContract(
         title="Touch frozen models",
         goal="Modify models",
-        allowed_paths=["src/agenttree/models.py"],
+        allowed_paths=["src/baton/models.py"],
     )
     ok, _ = validate_spawn(tree["n-a"], forbidden_hit, policy)
     assert not ok
@@ -290,14 +290,14 @@ def test_prune_plan_cancel_and_replan() -> None:
 def test_scope_guard_detects_violations() -> None:
     violations = check_changed_files_in_scope(
         changed_files=[
-            "src/agenttree/store/sqlite.py",
-            "src/agenttree/models.py",
+            "src/baton/store/sqlite.py",
+            "src/baton/models.py",
             "README.md",
         ],
-        allowed_paths=["src/agenttree/store/"],
-        forbidden_paths=["src/agenttree/models.py"],
+        allowed_paths=["src/baton/store/"],
+        forbidden_paths=["src/baton/models.py"],
     )
-    assert violations == ["src/agenttree/models.py", "README.md"]
+    assert violations == ["src/baton/models.py", "README.md"]
 
 
 def test_dsh_audit_regressions_globstar_spaces_overlap_and_lca() -> None:
