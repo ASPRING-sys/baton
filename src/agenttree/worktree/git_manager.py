@@ -479,9 +479,14 @@ class GitWorktreeManager:
         buf_dir = self.buffer_dir(run_id, parent_node_id)
         self._assert_worktree_identity(buf_dir, expected_buf_branch)
 
-        # Ensure child_base_commit is an ancestor of child_branch so Scope Guard cannot be bypassed
+        # Pin the merged source to the exact commit the Scope Guard checks, so a
+        # concurrent child_branch advance cannot slip past the scope gate.
+        child_sha = self._rev_parse(child_branch)
+
+        # Ensure child_base_commit is an ancestor of the pinned child commit so Scope
+        # Guard cannot be bypassed
         anc_check = self._run_git(
-            ["merge-base", "--is-ancestor", child_base_commit, child_branch],
+            ["merge-base", "--is-ancestor", child_base_commit, child_sha],
             check=False,
         )
         if anc_check.returncode != 0:
@@ -497,7 +502,7 @@ class GitWorktreeManager:
             )
 
         # Gate 1: Scope Guard (strictly before touching Merge Buffer)
-        changed_paths = self._collect_changed_paths(child_base_commit, child_branch)
+        changed_paths = self._collect_changed_paths(child_base_commit, child_sha)
         violations = check_changed_files_in_scope(
             changed_paths,
             contract.allowed_paths,
@@ -513,91 +518,146 @@ class GitWorktreeManager:
         # Gate 2: Record savepoint commit on Merge Buffer
         savepoint = self._rev_parse("HEAD", cwd=buf_dir)
 
-        # Gate 3: Merge trial (`--no-ff` guarantees a distinct merge commit per child)
-        merge_msg = f"atree({run_id}): merge {child_node_id} into {parent_node_id}/buffer"
-        merge_proc = self._run_git(
-            ["merge", "--no-ff", "--no-edit", "-m", merge_msg, child_branch],
-            cwd=buf_dir,
-            check=False,
-        )
-        if merge_proc.returncode != 0:
-            unmerged = self._run_git(
-                ["diff", "--name-only", "--diff-filter=U"],
+        # Gates 3 & 4: merge trial + verification. Any unexpected exception after the
+        # merge starts (verifier launch failure, timeout, Git check/cleanup error)
+        # restores the parent's savepoint before the error propagates.
+        try:
+            # Gate 3: Merge trial (`--no-ff` guarantees a distinct merge commit per child)
+            merge_msg = f"atree({run_id}): merge {child_node_id} into {parent_node_id}/buffer"
+            merge_proc = self._run_git(
+                ["merge", "--no-ff", "--no-edit", "-m", merge_msg, child_sha],
                 cwd=buf_dir,
                 check=False,
-            ).stdout.splitlines()
-            conflict_files = tuple(sorted(f.strip() for f in unmerged if f.strip()))
-            self._run_git(["merge", "--abort"], cwd=buf_dir, check=False)
-            self._run_git(["reset", "--hard", savepoint], cwd=buf_dir, check=True)
-            self._run_git(["clean", "-fdx"], cwd=buf_dir, check=True)
-            if not conflict_files:
-                raise GitWorktreeError(
-                    f"git merge failed without unmerged conflict files: "
-                    f"{(merge_proc.stderr or merge_proc.stdout).strip()}"
+            )
+            if merge_proc.returncode != 0:
+                unmerged = self._run_git(
+                    ["diff", "--name-only", "--diff-filter=U"],
+                    cwd=buf_dir,
+                    check=False,
+                ).stdout.splitlines()
+                conflict_files = tuple(sorted(f.strip() for f in unmerged if f.strip()))
+                self.rollback_buffer_to_savepoint(
+                    run_id=run_id,
+                    parent_node_id=parent_node_id,
+                    savepoint_commit=savepoint,
                 )
+                if not conflict_files:
+                    raise GitWorktreeError(
+                        f"git merge failed without unmerged conflict files: "
+                        f"{(merge_proc.stderr or merge_proc.stdout).strip()}"
+                    )
+                return MergeResult(
+                    status="MERGE_CONFLICT",
+                    savepoint_commit=savepoint,
+                    conflict_files=conflict_files,
+                    verify_output_tail=(merge_proc.stderr or merge_proc.stdout)[-2000:],
+                )
+
+            merge_commit = self._rev_parse("HEAD", cwd=buf_dir)
+
+            # Gate 4: Automated verification command inside Merge Buffer (Job Object managed!)
+            if contract.verify_cmd:
+                from agenttree.supervisor.job_windows import run_managed_command
+
+                out = run_managed_command(
+                    contract.verify_cmd,
+                    cwd=buf_dir,
+                    timeout_s=float(self.verify_timeout_s),
+                    shell=True,
+                )
+                if out.timed_out:
+                    combined_tail = f"Verification timed out after {self.verify_timeout_s}s"
+                else:
+                    combined_tail = (out.stdout + "\n" + out.stderr).strip()[-2000:]
+                exit_code = out.exit_code
+
+                if exit_code != 0:
+                    self.rollback_buffer_to_savepoint(
+                        run_id=run_id,
+                        parent_node_id=parent_node_id,
+                        savepoint_commit=savepoint,
+                    )
+                    return MergeResult(
+                        status="VERIFY_FAILED",
+                        savepoint_commit=savepoint,
+                        verify_exit_code=exit_code,
+                        verify_output_tail=combined_tail,
+                    )
+
+                # Verification must not move the buffer branch or advance its commit.
+                branch_changed = (
+                    self._run_git(
+                        ["rev-parse", "--abbrev-ref", "HEAD"], cwd=buf_dir
+                    ).stdout.strip()
+                    != expected_buf_branch
+                )
+                head_changed = self._rev_parse("HEAD", cwd=buf_dir) != merge_commit
+                if branch_changed or head_changed:
+                    self.rollback_buffer_to_savepoint(
+                        run_id=run_id,
+                        parent_node_id=parent_node_id,
+                        savepoint_commit=savepoint,
+                    )
+                    return MergeResult(
+                        status="VERIFY_FAILED",
+                        savepoint_commit=savepoint,
+                        verify_exit_code=1,
+                        verify_output_tail=(
+                            f"verify_cmd changed branch or commit: "
+                            f"branch_changed={branch_changed}, head_changed={head_changed}"
+                        ),
+                    )
+
+                # Ensure verification did not mutate tracked files; clean untracked/ignored build artifacts
+                tracked_dirty = (
+                    self._run_git(["diff", "--name-only"], cwd=buf_dir).stdout.strip()
+                    or self._run_git(["diff", "--cached", "--name-only"], cwd=buf_dir).stdout.strip()
+                )
+                if tracked_dirty:
+                    self.rollback_buffer_to_savepoint(
+                        run_id=run_id,
+                        parent_node_id=parent_node_id,
+                        savepoint_commit=savepoint,
+                    )
+                    return MergeResult(
+                        status="VERIFY_FAILED",
+                        savepoint_commit=savepoint,
+                        verify_exit_code=1,
+                        verify_output_tail=f"verify_cmd modified tracked files: {tracked_dirty}",
+                    )
+                self._run_git(["clean", "-fdx"], cwd=buf_dir, check=True)
+
             return MergeResult(
-                status="MERGE_CONFLICT",
+                status="MERGED",
+                merge_commit=merge_commit,
                 savepoint_commit=savepoint,
-                conflict_files=conflict_files,
-                verify_output_tail=(merge_proc.stderr or merge_proc.stdout)[-2000:],
+                verify_exit_code=0 if contract.verify_cmd else None,
             )
-
-        merge_commit = self._rev_parse("HEAD", cwd=buf_dir)
-
-        # Gate 4: Automated verification command inside Merge Buffer (Job Object managed!)
-        if contract.verify_cmd:
-            from agenttree.supervisor.job_windows import run_managed_command
-
-            out = run_managed_command(
-                contract.verify_cmd,
-                cwd=buf_dir,
-                timeout_s=float(self.verify_timeout_s),
-                shell=True,
+        except Exception:
+            self._restore_merge_buffer_savepoint(
+                run_id=run_id,
+                parent_node_id=parent_node_id,
+                savepoint_commit=savepoint,
             )
-            if out.timed_out:
-                combined_tail = f"Verification timed out after {self.verify_timeout_s}s"
-            else:
-                combined_tail = (out.stdout + "\n" + out.stderr).strip()[-2000:]
-            exit_code = out.exit_code
+            raise
 
-            if exit_code != 0:
-                self.rollback_buffer_to_savepoint(
-                    run_id=run_id,
-                    parent_node_id=parent_node_id,
-                    savepoint_commit=savepoint,
-                )
-                return MergeResult(
-                    status="VERIFY_FAILED",
-                    savepoint_commit=savepoint,
-                    verify_exit_code=exit_code,
-                    verify_output_tail=combined_tail,
-                )
-
-            # Ensure verification did not mutate tracked files; clean untracked/ignored build artifacts
-            tracked_dirty = (
-                self._run_git(["diff", "--name-only"], cwd=buf_dir).stdout.strip()
-                or self._run_git(["diff", "--cached", "--name-only"], cwd=buf_dir).stdout.strip()
+    def _restore_merge_buffer_savepoint(
+        self,
+        *,
+        run_id: str,
+        parent_node_id: str,
+        savepoint_commit: str,
+    ) -> None:
+        """Best-effort savepoint restore when propagating an unexpected merge failure."""
+        try:
+            self.rollback_buffer_to_savepoint(
+                run_id=run_id,
+                parent_node_id=parent_node_id,
+                savepoint_commit=savepoint_commit,
             )
-            if tracked_dirty:
-                self.rollback_buffer_to_savepoint(
-                    run_id=run_id,
-                    parent_node_id=parent_node_id,
-                    savepoint_commit=savepoint,
-                )
-                return MergeResult(
-                    status="VERIFY_FAILED",
-                    savepoint_commit=savepoint,
-                    verify_exit_code=1,
-                    verify_output_tail=f"verify_cmd modified tracked files: {tracked_dirty}",
-                )
-            self._run_git(["clean", "-fdx"], cwd=buf_dir, check=True)
-
-        return MergeResult(
-            status="MERGED",
-            merge_commit=merge_commit,
-            savepoint_commit=savepoint,
-            verify_exit_code=0 if contract.verify_cmd else None,
-        )
+        except Exception:
+            # Never mask the original failure; rollback is best-effort here.
+            pass
 
     def rollback_buffer_to_savepoint(
         self,
@@ -608,6 +668,13 @@ class GitWorktreeManager:
     ) -> None:
         expected_buf_branch = self.buffer_branch_name(run_id, parent_node_id)
         buf_dir = self.buffer_dir(run_id, parent_node_id)
+        self._assert_contained_path(buf_dir)
+        # Abort any in-progress merge and force-restore the buffer branch so a
+        # verify_cmd that checked out another branch cannot escape the reset.
+        self._run_git(["merge", "--abort"], cwd=buf_dir, check=False)
+        self._run_git(["checkout", "-f", expected_buf_branch], cwd=buf_dir, check=False)
+        # Re-verify identity (toplevel + branch) before reset/clean so we never touch
+        # the main repository or a foreign branch.
         self._assert_worktree_identity(buf_dir, expected_buf_branch)
         self._run_git(["reset", "--hard", savepoint_commit], cwd=buf_dir)
         self._run_git(["clean", "-fdx"], cwd=buf_dir)
