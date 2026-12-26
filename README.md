@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple" alt="MCP: JSON-RPC 2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.11.0-orange" alt="Version: 0.11.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.12.0-orange" alt="Version: 0.12.0"></a>
 </p>
 
 # AgentTree
@@ -28,7 +28,7 @@ you> Build a transactional MiniQL engine with planner, window functions, and 40+
 
 ---
 
-## Quickstart — v0.11 Single-Terminal Meta-Harness
+## Quickstart — v0.12 Single-Terminal Meta-Harness
 
 Run it inside **any** project folder — a brand-new empty directory needs **no manual `git init` and no `atree setup`**:
 
@@ -102,6 +102,41 @@ Instead of banning a model for a blind five hours when it hits a quota wall, Age
 - **Real reset times** — parses provider messages such as `try again in X min`, `Retry-After` headers, and `resets at HH:MM` to schedule the exact cooldown end.
 - **Zero-token passive check** — startup and `atree pool` inspect stored health state without spending a single token.
 - **Probe before downgrade** — when a replacement model hits quota, AgentTree probes previously cooled, stronger models (`HALF_OPEN`) **before** falling back to a weaker tier, so recovered flagship models seamlessly rejoin the pool.
+
+### Unified `Harness / Model` Catalog & 4-Tier Thinking Semantics
+
+AgentTree v0.12 separates **what you think in** (4 canonical thinking tiers) from **what each CLI natively accepts** — so you never have to memorize per-CLI effort flags again.
+
+| Canonical Tier | DSH NEXT (3-level `low/high/max`) | Codex CLI (4-level `low/medium/high/xhigh`) | Claude Code (4-level `low/medium/high/max`) | Fixed-Effort CLIs (Gemini / Qwen / Kimi) |
+| --- | --- | --- | --- | --- |
+| `fast` | `low` | `low` | `low` | fixed (no effort flag) |
+| `balanced` | `low` | `medium` | `medium` | fixed (no effort flag) |
+| `deep` | `high` | `high` | `high` | fixed (no effort flag) |
+| `extreme` | `max` | `xhigh` | `max` | fixed (no effort flag) |
+
+`atree pool` renders the unified catalog with numbered 1-based rows — zero tokens spent:
+
+```text
+$ atree pool
++---+-------------------------+------+----------------------+---------+
+| # | Harness / Model         | Tier | Native Efforts       | Status  |
++---+-------------------------+------+----------------------+---------+
+| 1 | dsh / DeepSeek-V4-Pro   | 1    | low / high / max     | HEALTHY |
+| 2 | dsh / DeepSeek-V4.1-Flash | 2  | low / high / max     | HEALTHY |
+| 3 | codex / GPT-6.3-Astra   | 1    | low / medium / high / xhigh | HEALTHY |
+| 4 | claude / Claude-Opus    | 1    | low / medium / high / max   | HEALTHY |
+| 5 | gemini / Gemini-CLI     | 1    | fixed (no effort flag)     | HEALTHY |
+```
+
+Pick any row by number, or pass a canonical tier — zero memorization:
+
+```text
+/swap 2                                    # switch to row #2 of /pool
+/swap 1 deep                               # switch to row #1, thinking tier "deep"
+atree run --commander dsh/deepseek-v4.1-flash --effort fast "..."
+```
+
+Legacy aliases such as `dsh`, `dsh_pro`, and `codex` remain **100% supported** alongside profile ids like `dsh/deepseek-v4.1-flash` and canonical tiers like `fast` / `balanced` / `deep` / `extreme`.
 
 ---
 

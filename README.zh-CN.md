@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple" alt="MCP: JSON-RPC 2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.11.0-orange" alt="Version: 0.11.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.12.0-orange" alt="Version: 0.12.0"></a>
 </p>
 
 # AgentTree
@@ -28,7 +28,7 @@ you> 给我实现带查询计划、窗口函数和 40+ 单元测试的内存 SQL
 
 ---
 
-## 快速开始 — v0.11 单终端 Meta-Harness
+## 快速开始 — v0.12 单终端 Meta-Harness
 
 在**任意**项目目录中运行——全新的空目录**无需手动 `git init`，也无需先跑 `atree setup`**：
 
@@ -102,6 +102,41 @@ flowchart TB
 - **真实重置时间** —— 解析供应商返回的 `try again in X min`、`Retry-After` 响应头、`resets at HH:MM` 等提示，精确安排冷却结束时刻。
 - **零 Token 被动检查** —— 启动时与 `atree pool` 直接读取已存健康状态，不消耗任何 Token。
 - **降级前先探测** —— 当备用模型也撞额度时，AgentTree 会**先**探测此前冷却的更强模型（`HALF_OPEN`），再考虑降级到更弱档位，让恢复的旗舰模型无缝回归算力池。
+
+### 统一 `Harness / Model` 目录与四档 Thinking 语义
+
+AgentTree v0.12 把**你思考时使用的档位**（4 个规范 Thinking 档位）与**每个 CLI 原生接受的参数**解耦——从此无需记忆各家不同的 effort 参数。
+
+| 规范档位 | DSH NEXT（3 档 `low/high/max`） | Codex CLI（4 档 `low/medium/high/xhigh`） | Claude Code（4 档 `low/medium/high/max`） | 固定 Effort CLI（Gemini / Qwen / Kimi） |
+| --- | --- | --- | --- | --- |
+| `fast` | `low` | `low` | `low` | 固定（无 effort 参数） |
+| `balanced` | `low` | `medium` | `medium` | 固定（无 effort 参数） |
+| `deep` | `high` | `high` | `high` | 固定（无 effort 参数） |
+| `extreme` | `max` | `xhigh` | `max` | 固定（无 effort 参数） |
+
+`atree pool` 以带编号的 1-based 行渲染统一目录——零 Token 消耗：
+
+```text
+$ atree pool
++---+-------------------------+------+----------------------+---------+
+| # | Harness / Model         | Tier | Native Efforts       | Status  |
++---+-------------------------+------+----------------------+---------+
+| 1 | dsh / DeepSeek-V4-Pro   | 1    | low / high / max     | HEALTHY |
+| 2 | dsh / DeepSeek-V4.1-Flash | 2  | low / high / max     | HEALTHY |
+| 3 | codex / GPT-6.3-Astra   | 1    | low / medium / high / xhigh | HEALTHY |
+| 4 | claude / Claude-Opus    | 1    | low / medium / high / max   | HEALTHY |
+| 5 | gemini / Gemini-CLI     | 1    | fixed (no effort flag)     | HEALTHY |
+```
+
+按编号选择任意一行，或直接传入规范档位——零记忆成本：
+
+```text
+/swap 2                                    # 切换到 /pool 的第 2 行
+/swap 1 deep                               # 切换到第 1 行，使用 "deep" 档位
+atree run --commander dsh/deepseek-v4.1-flash --effort fast "..."
+```
+
+旧别名如 `dsh`、`dsh_pro`、`codex` 仍**100% 兼容**，与 `dsh/deepseek-v4.1-flash` 等 Profile ID 以及 `fast` / `balanced` / `deep` / `extreme` 规范档位并存。
 
 ---
 
