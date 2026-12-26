@@ -32,6 +32,15 @@ In this run, 3 parallel leaves completed in **13.86s**, and the Root model spent
 
 > **Honest trade-off:** AgentTree has a cold-start and orchestration overhead. It pays off best for 3+ parallel modules or when protecting scarce high-tier quotas — keep tiny single-file edits single-agent.
 
+## Why AgentTree? (Comparison)
+
+| Capability | AgentTree | AWS CLI Agent Orchestrator (CAO) | Single-Vendor Swarms (Claude / Codex) |
+| --- | --- | --- | --- |
+| **OS Support** | **Windows Native (Job Object, zero `tmux`) + macOS + Linux** | Unix-only (`tmux 3.3+`, requires WSL on Windows) | Cross-platform |
+| **Routing & Quota** | **Dynamic Capability-Tier Pool + 5h Limit Cooldown + Auto Handoff** | Static role-based Markdown profiles | Single vendor only |
+| **Dirty State & Crash Recovery** | **Good/Bad dirty handoff + `atree resume` + stale lock cleanup + `.env`/`.venv`/`node_modules` Worktree hydration** | Manual session recovery | In-session only |
+| **Multi-CLI Pool** | **Claude Code, Codex, Gemini CLI, DeepSeek (DSH Flash / V4-Pro), Qwen Code, Kimi Code** | 14 CLIs (static roles) | 1 vendor |
+
 ## Core Capabilities
 
 - **Chat-First, Zero-Config Workflow** — stay in your existing agent chat. `atree setup` detects local CLIs and installs the global `agent-tree-root` skill; the runtime handles the rest.
@@ -40,6 +49,7 @@ In this run, 3 parallel leaves completed in **13.86s**, and the Root model spent
 - **Cross-Platform Process-Tree Kill** — Windows Job Objects and POSIX process groups guarantee no orphaned agents survive `PAUSE`, `CANCEL`, or `KILL`.
 - **Real Measured Token & Cache-Hit Ledger** — per-model, per-node, and per-run accounting with cache-hit ratios and workflow efficiency trends, not estimates.
 - **Optional Pure-Visualizer Web GUI** — `atree serve` opens a real-time dashboard for worktrees, handoffs, tokens, and quota; it is strictly a viewer and never blocks the chat loop.
+- **Supported CLIs** — Claude Code, Codex, Gemini CLI, DeepSeek (DSH Flash / V4-Pro), Qwen Code, and Kimi Code.
 
 ## CLI Reference
 
@@ -53,6 +63,7 @@ In this run, 3 parallel leaves completed in **13.86s**, and the Root model spent
 | `atree spawn` | Spawn a manager or leaf child in an isolated Git worktree |
 | `atree merge` | Merge a verified child worktree into its parent Merge Buffer |
 | `atree handoff` | Hand off a node (worktree + buffer + context) to another model |
+| `atree resume` | Resume an interrupted run from its persisted state, cleaning stale locks (optional `--root-agent <model>` for Root quota handoff) |
 | `atree prune` | Send `PAUSE`, `CANCEL`, `REPLAN`, or `KILL` to a subtree |
 | `atree report` | Render a Markdown summary: tree, tokens, diff, and finalize status |
 | `atree finalize --cleanup` | Human-confirmed merge of the verified root buffer into the base branch, then clean up |
