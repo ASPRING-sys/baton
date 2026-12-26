@@ -430,7 +430,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 def cmd_resume(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     result = rt.resume_run(
-        args.run_id,
+        _resolve_run_id(args.repo, args.run_id),
         new_root_agent=ModelKind(args.root_agent) if args.root_agent else None,
         clean_locks=not args.no_clean_locks,
     )
@@ -489,7 +489,7 @@ def cmd_report(args: argparse.Namespace) -> int:
                 resolved_eids.add(eid)
         else:
             recorded_escs.append(payload.get("escalation", {}))
-    pending_escs = [e for e in recorded_escs if e.get("event_id") not in resolved_eids]
+    pending_escs = [e for e in recorded_escs if e.get("severity") != "L0" and e.get("event_id") not in resolved_eids]
 
     # Collect diff stat of root/buffer ahead of base_branch
     base_branch = str(meta["base_branch"])
@@ -523,13 +523,17 @@ def cmd_report(args: argparse.Namespace) -> int:
         n.node_id
         for n in nodes.values()
         if n.node_id != "root"
-        and n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED, NodeStatus.FAILED)
+        and (n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED) or rt.has_worker(run_id, n.node_id))
     ]
     ready_to_finalize = (
         commits_ahead > 0
         and not active_children
         and not pending_escs
-        and (root_node is None or root_node.status != NodeStatus.COMPLETED)
+        and root_node is not None
+        and root_node.status == NodeStatus.RUNNING
+        and not root_node.terminating
+        and not rt.has_worker(run_id, "root")
+        and not rt.store.pending_merges(run_id)
     )
 
     if args.json:
@@ -544,6 +548,7 @@ def cmd_report(args: argparse.Namespace) -> int:
                     "active_children": active_children,
                     "pending_escalations": pending_escs,
                     "diff_stat": diff_stat,
+                    "root_usage_recorded": "root" in metrics.by_node,
                     "metrics": metrics.model_dump(mode="json"),
                     "version_trend": trend,
                 },
@@ -556,6 +561,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     lines: list[str] = [
         f"## AgentTree Run Report · `{run_id}` ({meta['workflow_version']})",
         f"- **Base Branch**: `{base_branch}` | **Commits Ahead in `root/buffer`**: `{commits_ahead}`",
+        "- Root usage is absent. Totals cover recorded workers only." if "root" not in metrics.by_node else "- Root usage recorded.",
         f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
     ]
     if metrics.cache_hit_ratio is not None:
@@ -638,6 +644,10 @@ def cmd_report(args: argparse.Namespace) -> int:
         )
     else:
         reasons: list[str] = []
+        if root_node is None or root_node.status != NodeStatus.RUNNING:
+            reasons.append("root is not running")
+        if rt.store.pending_merges(run_id):
+            reasons.append("unfinished merge trials")
         if active_children:
             reasons.append(f"active children: {active_children}")
         if pending_escs:

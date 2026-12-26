@@ -16,6 +16,10 @@ from fastapi.testclient import TestClient
 def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Both the CLI subprocesses and the in-process demo inherit this environment.
     for key in list(os.environ):
+        # Windows cannot restore an empty GIT_CONFIG_VALUE_n via os.environ.
+        # Leave inherited indexed Git configuration intact across the test suite.
+        if key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_CONFIG_COUNT")):
+            continue
         if key.startswith(("ATREE_", "GIT_")):
             monkeypatch.delenv(key)
     monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
@@ -163,6 +167,8 @@ def test_e2e_cli_resume_recovers_crashed_node_stale_lock_and_switches_root(tmp_p
     run.spawn("n-done", "done.txt", "finished\n")
     run.merge("n-done")
     work = run.spawn("n-crashed", "pending.txt", "pending\n")
+    # Simulate a later interrupted execution after the first successful attempt.
+    run.command("handoff", "--node", "n-crashed", "--to-model", "mock", "--keep-wip")
     dirty = work / "unfinished.txt"
     dirty.write_text("interrupted", encoding="utf-8")
     assert _git(work, "status", "--porcelain")
@@ -174,7 +180,8 @@ def test_e2e_cli_resume_recovers_crashed_node_stale_lock_and_switches_root(tmp_p
     assert "n-done" in result["preserved_completed"]
     assert "n-crashed" in result["recovered_nodes"]
     assert result["root_agent"] == "dsh_pro"
-    assert not dirty.exists() and not _git(work, "status", "--porcelain")
+    assert dirty.read_text(encoding="utf-8") == "interrupted"
+    assert _git(work, "show", "HEAD:pending.txt") == "pending"
     assert _git(run.buffer, "show", "HEAD:done.txt") == "finished"
     nodes = {n["node_id"]: n for n in run.command("tree", "--json")["nodes"]}
     assert nodes["root"]["model"] == "dsh_pro"
@@ -220,3 +227,45 @@ def test_e2e_cli_handoff_clean_rollback_vs_keep_wip_and_demo_api(tmp_path: Path)
         assert cleanup.status_code == 200, cleanup.text
         assert set(cleanup.json()["cleaned_nodes"]) == set(nodes)
     assert _git(run.repo, "worktree", "list", "--porcelain") == before
+
+
+def test_process_death_during_verify_blocks_finalize_and_recovers_parent(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    run.spawn("n-good", "ok.txt", "accepted")
+    before = run.merge("n-good")["merge_commit"]
+    work = run.spawn("n-pending", "pending.txt", "incomplete", verify="exit 0")
+    source = _git(work, "rev-parse", "HEAD")
+    # Exit after real Git merge but before recording a verification result.
+    crash = subprocess.run(
+        [sys.executable, "-c", (
+            "import os; import agenttree.supervisor.job_windows as j; "
+            "j.run_managed_command = lambda *a, **kw: os._exit(75); "
+            "from agenttree.cli import main; main(['merge','--child','n-pending'])"
+        )], cwd=run.repo, timeout=30,
+    )
+    assert crash.returncode == 75
+    assert (run.buffer / "pending.txt").exists()
+    assert not run.command("report", "--json")["ready_to_finalize"]
+    _cli(run.repo, "finalize", code=1)
+    assert not (run.repo / "pending.txt").exists()
+    assert run.command("resume")["recovered_nodes"] == ["n-pending"]
+    assert run.command("resume")["recovered_nodes"] == []
+    assert _git(run.buffer, "rev-parse", "HEAD") == before
+    assert not (run.buffer / "pending.txt").exists()
+    assert _git(work, "rev-parse", "HEAD") == source
+    _cli(run.repo, "finalize", code=1)  # FAILED requires an explicit decision
+    run.command("prune", "--node", "n-pending", "--action", "CANCEL")
+    run.command("finalize")
+    assert (run.repo / "ok.txt").exists() and not (run.repo / "pending.txt").exists()
+
+
+@pytest.mark.parametrize("action", ["PAUSE", "CANCEL"])
+def test_finalize_rejects_inactive_root_before_modifying_base(tmp_path: Path, action: str) -> None:
+    run = _Run(tmp_path)
+    before = _git(run.repo, "rev-parse", "HEAD")
+    run.spawn("n-done", "file.txt", "accepted")
+    run.merge("n-done")
+    run.command("prune", "--node", "root", "--action", action)
+    assert not run.command("report", "--json")["ready_to_finalize"]
+    _cli(run.repo, "finalize", code=1)
+    assert _git(run.repo, "rev-parse", "HEAD") == before

@@ -10,7 +10,7 @@ import pytest
 from agenttree.models import NodeContract
 from agenttree.worktree import GitWorktreeManager
 
-RUN_ID = "run-20261226-9ed2a2"
+RUN_ID = "run-20260201-aaa111"
 
 
 def _git(repo: Path, *args: str) -> str:

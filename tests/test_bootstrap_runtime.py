@@ -203,7 +203,7 @@ def test_auto_commit_on_clean_exit_and_merge(tmp_path: Path) -> None:
         prompt=prompt,
     )
     assert exec_res.exit_code == 0
-    assert node.status == NodeStatus.RUNNING
+    assert node.status == NodeStatus.READY_TO_MERGE
 
     events = rt.store.list_events(hs.run_id)
     assert any(ev["event_type"] == "WORKTREE_AUTO_COMMITTED" for ev in events)
@@ -349,7 +349,7 @@ def test_cross_process_merge_preserves_measured_tokens(tmp_path: Path) -> None:
         prompt=prompt,
     )
     assert exec_res.exit_code == 0
-    assert node.status == NodeStatus.RUNNING
+    assert node.status == NodeStatus.READY_TO_MERGE
 
     # Simulate a real DSH `--json` CLI spawn in Process 1 that persisted measured tokens.
     with rt1.store._write_tx() as conn:

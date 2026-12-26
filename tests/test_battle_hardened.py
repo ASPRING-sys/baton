@@ -142,6 +142,7 @@ def test_resume_run_recovers_crashed_nodes_cleans_lock_and_switches_root(
     (crashed / "dirty.txt").touch()
     (crashed / "tracked.txt").write_text("bad")
     merging = _running_child(rt, "n-merging")
+    rt.store.transition_node(RUN_ID, "n-merging", NodeStatus.READY_TO_MERGE)
     rt.store.transition_node(RUN_ID, "n-merging", NodeStatus.MERGING)
     (merging / "partial.tmp").touch()
     live = _running_child(rt, "n-live")
@@ -156,14 +157,15 @@ def test_resume_run_recovers_crashed_nodes_cleans_lock_and_switches_root(
     result = rt.resume_run(RUN_ID, new_root_agent=ModelKind.DSH_PRO)
     assert result == {
         "run_id": RUN_ID,
-        "removed_locks": [str(lock)],
+        "removed_locks": [],
         "recovered_nodes": ["n-crashed", "n-merging"],
         "preserved_completed": ["n-done"],
         "root_agent": ModelKind.DSH_PRO.value,
     }
-    assert not lock.exists() and not (crashed / "dirty.txt").exists()
-    assert _git(crashed, "status", "--porcelain") == ""
-    assert not (merging / "partial.tmp").exists()
+    # A concurrent owner means lock cleanup is deferred until the whole run is idle.
+    assert lock.exists() and (crashed / "dirty.txt").exists()
+    assert (crashed / "tracked.txt").read_text() == "bad"
+    assert (merging / "partial.tmp").exists()
     nodes = rt.store.list_nodes(RUN_ID)
     assert nodes["n-done"].status == NodeStatus.COMPLETED
     assert (done / "preserve.txt").read_text() == "finished"
@@ -173,8 +175,11 @@ def test_resume_run_recovers_crashed_nodes_cleans_lock_and_switches_root(
     assert nodes["root"].model == ModelKind.DSH_PRO
     assert load_active_session(repo) == hs.model_copy(update={"root_agent": ModelKind.DSH_PRO})
     events = rt.store.list_events(RUN_ID)
-    assert [e["node_id"] for e in events if e["event_type"] == "CRASH_RECOVERY_RESET"] == result["recovered_nodes"]
+    assert [e["node_id"] for e in events if e["payload"].get("reason") == "crash_recovery_preserved"] == result["recovered_nodes"]
     assert rt.resume_run(RUN_ID, new_root_agent=ModelKind.DSH_PRO)["recovered_nodes"] == []
+    rt._live_trees.clear()
+    assert rt.resume_run(RUN_ID)["removed_locks"] == [str(lock)]
+    assert not lock.exists()
     handoffs = rt.store.list_handoffs(RUN_ID, "root")
     assert len(handoffs) == 1 and handoffs[0].reason == HandoffReason.QUOTA_EXHAUSTED
 
@@ -211,3 +216,100 @@ def test_stale_index_lock_cleanup(repo: Path, monkeypatch: pytest.MonkeyPatch) -
     assert manager.clean_stale_index_locks() == [str(lock)]
     assert not lock.exists()
     assert manager.clean_stale_index_locks() == []
+
+
+def test_spawn_during_verification_does_not_deadlock_or_inherit_unverified_head(
+    repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import threading
+    from agenttree.supervisor import ManagedCommandOutput
+
+    rt = TreeRuntime(repo)
+    rt.init_run(run_id=RUN_ID, goal="overlap")
+    entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    errors = []
+
+    def spawn(nid, verify=None):
+        rt.spawn_and_run(
+            run_id=RUN_ID, parent_id="root", node_id=nid, role=NodeRole.LEAF, model=ModelKind.MOCK,
+            contract=NodeContract(title=nid, goal="edit", verify_cmd=verify),
+            prompt=json.dumps({"mode": "write_only", "file": nid + ".txt"}),
+        )
+
+    def verify(*args, **kwargs):
+        entered.set()
+        assert release.wait(10)
+        return ManagedCommandOutput(1, "", "deliberate rejection", False)
+
+    def run(task):
+        try:
+            task()
+        except BaseException as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr("agenttree.supervisor.job_windows.run_managed_command", verify)
+    spawn("n-first", "verify")
+    merge = threading.Thread(
+        target=run, args=(lambda: rt.merge_child(run_id=RUN_ID, child_node_id="n-first"),), daemon=True,
+    )
+    merge.start()
+    assert entered.wait(10)
+    lock = rt._get_buffer_lock(RUN_ID, "root")
+    acquire = lock.acquire
+
+    def mark_waiting(*args, **kwargs):
+        waiting.set()
+        return acquire(*args, **kwargs)
+
+    monkeypatch.setattr(lock, "acquire", mark_waiting)
+    other = TreeRuntime(repo)
+    assert other.resume_run(RUN_ID)["recovered_nodes"] == []
+    sibling = threading.Thread(target=run, args=(lambda: spawn("n-next"),), daemon=True)
+    sibling.start()
+    try:
+        assert waiting.wait(5)
+    finally:
+        release.set()
+    for thread in (merge, sibling):
+        thread.join(timeout=15)
+        assert not thread.is_alive(), "Deadlock while waiting on parent buffer"
+    assert not errors
+    assert rt.store.get_node(RUN_ID, "n-first").status == NodeStatus.FAILED
+    second = rt.store.get_node(RUN_ID, "n-next")
+    assert second.status == NodeStatus.READY_TO_MERGE
+    assert not (Path(second.worktree_path) / "n-first.txt").exists()
+    assert not rt.store.pending_merges(RUN_ID)
+
+
+def test_runtime_network_retry_and_persistent_cooldown(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agenttree.supervisor import ExecutionResult
+    from agenttree.config import GlobalConfig
+
+    rt = TreeRuntime(repo)
+    rt.init_run(run_id=RUN_ID, goal="resilience")
+    _running_child(rt, "n-a")
+    rt.handoff_node(run_id=RUN_ID, node_id="n-a", to_model=ModelKind.CODEX)
+    with rt.store._write_tx() as conn:
+        conn.execute("UPDATE nodes SET retry_count=0 WHERE node_id='n-a'")
+    rt.store.transition_node(RUN_ID, "n-a", NodeStatus.FAILED)
+    monkeypatch.setattr("agenttree.config.load_global_config", lambda: GlobalConfig())
+    monkeypatch.setattr("agenttree.config.detect_local_adapters", lambda cfg: {"available_models": ["dsh_pro"]})
+    monkeypatch.setattr("agenttree.supervisor.runner.time.sleep", lambda _: None)
+    network = ExecutionResult("n-a", 1, "", "connection reset by peer")
+    retry = rt.handle_provider_quota_fallback(run_id=RUN_ID, node_id="n-a", exec_res=network)
+    assert retry[0].model == ModelKind.CODEX
+    assert retry[1].reason == HandoffReason.TRANSIENT_NETWORK
+    assert not rt.get_cooled_down_models(RUN_ID)
+    rt.store.transition_node(RUN_ID, "n-a", NodeStatus.FAILED)
+    assert rt.handle_provider_quota_fallback(run_id=RUN_ID, node_id="n-a", exec_res=network) is None
+
+    quota = ExecutionResult("n-a", 1, "", "HTTP 429 Too many requests")
+    fallback = rt.handle_provider_quota_fallback(run_id=RUN_ID, node_id="n-a", exec_res=quota)
+    assert fallback[0].model == ModelKind.DSH_PRO
+    other = TreeRuntime(repo)
+    assert other.get_cooled_down_models(RUN_ID) == {ModelKind.CODEX}
+    import time
+    later = time.time() + 5 * 3600 + 1
+    monkeypatch.setattr("agenttree.supervisor.runner.time.time", lambda: later)
+    assert not other.get_cooled_down_models(RUN_ID)

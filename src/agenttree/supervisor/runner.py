@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import random
+import sqlite3
 import secrets
 import subprocess
 import threading
@@ -42,8 +45,11 @@ from agenttree.models import (
     RunPolicy,
     SessionHandshake,
     WriteMode,
+    validate_node_id_str,
+    validate_run_id_str,
 )
 from agenttree.state_machine import (
+    SPAWNABLE_STATUSES,
     TERMINAL_STATUSES,
     check_changed_files_in_scope,
     compute_prune_plan,
@@ -53,6 +59,7 @@ from agenttree.store import InvariantViolationError, SQLiteTreeStore
 from agenttree.supervisor import ExecutionResult
 from agenttree.supervisor.adapters import get_adapter, is_codex_quota_exhausted
 from agenttree.supervisor.job_windows import ManagedProcessTree
+from agenttree.supervisor.locks import FileMutex
 from agenttree.worktree import GitWorktreeManager, MergeResult
 
 
@@ -185,35 +192,82 @@ class TreeRuntime:
             tuple[str, str], tuple[int, int, int, int | None, int | None, int | None]
         ] = {}
         self._telemetry_recorded: set[tuple[str, str, int]] = set()
-        self._run_locks: dict[str, threading.RLock] = {}
-        self._buffer_locks: dict[tuple[str, str], threading.Lock] = {}
+        self._locks: dict[Path, FileMutex] = {}
         self._bg_threads: dict[tuple[str, str], threading.Thread] = {}
-        self._cooled_down_models: dict[str, set[ModelKind]] = {}
 
     def get_cooled_down_models(self, run_id: str) -> set[ModelKind]:
-        with self._lock:
-            return set(self._cooled_down_models.get(run_id, set()))
+        with self.store._read_conn() as conn:
+            rows = conn.execute(
+                "SELECT model FROM model_cooldowns WHERE run_id=? AND expires_at>?",
+                (run_id, time.time()),
+            )
+            return {ModelKind(row[0]) for row in rows}
 
     def mark_model_cooled_down(self, run_id: str, model: ModelKind) -> None:
-        with self._lock:
-            self._cooled_down_models.setdefault(run_id, set()).add(model)
+        with self.store._write_tx() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO model_cooldowns VALUES (?, ?, ?)",
+                (run_id, model.value, time.time() + 5 * 3600),
+            )
 
-    def _get_run_lock(self, run_id: str) -> threading.RLock:
+    def _mutex(self, run_id: str, name: str) -> FileMutex:
+        path = self.db_path.parent / "locks" / validate_run_id_str(run_id) / name
         with self._lock:
-            lock = self._run_locks.get(run_id)
-            if lock is None:
-                lock = threading.RLock()
-                self._run_locks[run_id] = lock
-            return lock
+            if path not in self._locks:
+                self._locks[path] = FileMutex(path)
+            return self._locks[path]
 
-    def _get_buffer_lock(self, run_id: str, parent_node_id: str) -> threading.Lock:
-        key = (run_id, parent_node_id)
+    def _get_run_lock(self, run_id: str) -> FileMutex:
+        return self._mutex(run_id, "run.lock")
+
+    def _get_buffer_lock(self, run_id: str, parent_node_id: str) -> FileMutex:
+        return self._mutex(run_id, f"{validate_node_id_str(parent_node_id)}.buffer")
+
+    def _worker_lock(self, run_id: str, node_id: str) -> FileMutex:
+        return self._mutex(run_id, f"{validate_node_id_str(node_id)}.worker")
+
+    def has_worker(self, run_id: str, node_id: str) -> bool:
         with self._lock:
-            lock = self._buffer_locks.get(key)
-            if lock is None:
-                lock = threading.Lock()
-                self._buffer_locks[key] = lock
-            return lock
+            if (run_id, node_id) in self._live_trees:
+                return True
+        return self._worker_lock(run_id, node_id).locked()
+
+    def _forget_worker(self, run_id: str, node_id: str, tree: ManagedProcessTree) -> None:
+        with self._lock:
+            if self._live_trees.get((run_id, node_id)) is not tree:
+                return
+            del self._live_trees[(run_id, node_id)]
+        self._worker_lock(run_id, node_id).release()
+
+    def _track_worker(self, run_id: str, node_id: str, tree: ManagedProcessTree, prompt: str) -> None:
+        """Only the owner signals its Job Object/process group. Other CLIs publish cancellation in SQLite."""
+        lease = self._worker_lock(run_id, node_id)
+        if lease.locked() or not lease.acquire(False):
+            tree.terminate_tree()
+            tree.close()
+            raise InvariantViolationError(f"Worker already active for {node_id}")
+        key = (run_id, node_id)
+        with self._lock:
+            self._live_trees[key] = tree
+            self._prompt_bytes[key] = len(prompt.encode("utf-8"))
+
+        def monitor() -> None:
+            while True:
+                time.sleep(0.15)
+                with self._lock:
+                    if self._live_trees.get(key) is not tree:
+                        return
+                try:
+                    node = self.store.get_node(run_id, node_id)
+                except sqlite3.OperationalError:
+                    continue
+                if node is None or node.status == NodeStatus.CANCELLED:
+                    tree.terminate_tree(close_pipes=False)
+                    tree.close()
+                    self._forget_worker(run_id, node_id, tree)
+                    return
+
+        threading.Thread(target=monitor, name=f"atree-control-{node_id}", daemon=True).start()
 
     def _record_telemetry_once(self, telemetry: NodeTelemetry) -> None:
         dedup_key = (telemetry.run_id, telemetry.node_id, telemetry.attempt)
@@ -349,7 +403,8 @@ class TreeRuntime:
     def _auto_commit_worktree_if_dirty(self, node: AgentNode) -> str | None:
         """Auto-commit uncommitted changes inside a writable child Worktree on clean exit 0."""
         if not node.worktree_path or not Path(node.worktree_path).is_dir():
-            return None
+            raise InvariantViolationError("Missing worker checkout")
+        self.worktrees._assert_worktree_identity(Path(node.worktree_path), node.work_branch or node.buffer_branch)
         wt_path = self.worktrees._assert_contained_path(Path(node.worktree_path))
         status_proc = subprocess.run(
             ["git", "status", "--porcelain"],
@@ -360,6 +415,7 @@ class TreeRuntime:
             timeout=15,
             check=False,
         )
+        status_proc.check_returncode()
         dirty_lines = [line for line in status_proc.stdout.splitlines() if line.strip()]
         if not dirty_lines:
             return None
@@ -370,7 +426,7 @@ class TreeRuntime:
             capture_output=True,
             timeout=15,
             check=False,
-        )
+        ).check_returncode()
         msg = f"atree(auto-commit): {node.node_id} {node.contract.title}"
         commit_proc = subprocess.run(
             ["git", "commit", "-m", msg],
@@ -401,8 +457,7 @@ class TreeRuntime:
                 timeout=20,
                 check=False,
             )
-        if commit_proc.returncode != 0:
-            return None
+        commit_proc.check_returncode()
 
         head_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -413,7 +468,8 @@ class TreeRuntime:
             timeout=15,
             check=False,
         )
-        commit_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+        head_proc.check_returncode()
+        commit_sha = head_proc.stdout.strip()
         if commit_sha:
             with self.store._write_tx() as conn:
                 self.store._append_event(
@@ -449,13 +505,15 @@ class TreeRuntime:
                         exec_res=exec_res,
                         resume_with_adapter=True,
                         background_resume=True,
+                        retry_prompt=prompt,
                         timeout_s=timeout_s,
                     )
             except Exception:
-                pass
+                logging.exception("AgentTree background collector failed for %s", node_id)
             finally:
                 with self._lock:
-                    self._bg_threads.pop((run_id, node_id), None)
+                    if self._bg_threads.get((run_id, node_id)) is threading.current_thread():
+                        self._bg_threads.pop((run_id, node_id), None)
 
         t = threading.Thread(
             target=_worker,
@@ -486,7 +544,10 @@ class TreeRuntime:
         run_lock = self._get_run_lock(run_id)
         buf_lock = self._get_buffer_lock(run_id, parent_id)
 
-        with run_lock:
+        # Buffer before run everywhere. Never hold the run lock while waiting on verification.
+        with buf_lock, run_lock:
+            if parent_id in self.store.pending_merges(run_id):
+                raise InvariantViolationError("Unfinished merge trial. Run resume first.")
             parent = self.store.get_node(run_id, parent_id)
             if parent is None:
                 raise RuntimeError(f"Parent node {parent_id!r} not found in run {run_id!r}")
@@ -515,28 +576,27 @@ class TreeRuntime:
             effective_prompt = _compose_effective_prompt(child, prompt, repo_root=self.repo_root)
 
             try:
-                with buf_lock:
-                    parent = self.store.get_node(run_id, parent_id)
-                    assert parent is not None
-                    base_ref = self._resolve_parent_base_ref(run_id, parent_id)
-                    if not parent.buffer_branch:
-                        p_buf = self.worktrees.ensure_merge_buffer(
-                            run_id=run_id,
-                            parent_node_id=parent_id,
-                            base_ref=base_ref,
-                        )
-                        self.store.update_node_worktree(
-                            run_id,
-                            parent_id,
-                            buffer_branch=p_buf.branch_name,
-                        )
-                        base_ref = p_buf.branch_name
-
-                    wt_info = self.worktrees.create_node_worktree(
+                parent = self.store.get_node(run_id, parent_id)
+                assert parent is not None
+                base_ref = self._resolve_parent_base_ref(run_id, parent_id)
+                if not parent.buffer_branch:
+                    p_buf = self.worktrees.ensure_merge_buffer(
                         run_id=run_id,
-                        node_id=node_id,
+                        parent_node_id=parent_id,
                         base_ref=base_ref,
                     )
+                    self.store.update_node_worktree(
+                        run_id,
+                        parent_id,
+                        buffer_branch=p_buf.branch_name,
+                    )
+                    base_ref = p_buf.branch_name
+
+                wt_info = self.worktrees.create_node_worktree(
+                    run_id=run_id,
+                    node_id=node_id,
+                    base_ref=base_ref,
+                )
 
                 self.store.update_node_worktree(
                     run_id,
@@ -573,12 +633,15 @@ class TreeRuntime:
                     )
                 raise
 
-            running_child = self.store.transition_node(
-                run_id, node_id, NodeStatus.RUNNING, reason="spawned"
-            )
-            with self._lock:
-                self._live_trees[(run_id, node_id)] = tree
-                self._prompt_bytes[(run_id, node_id)] = len(effective_prompt.encode("utf-8"))
+            try:
+                running_child = self.store.transition_node(
+                    run_id, node_id, NodeStatus.RUNNING, reason="spawned"
+                )
+                self._track_worker(run_id, node_id, tree, effective_prompt)
+            except Exception:
+                tree.terminate_tree()
+                tree.close()
+                raise
 
         if background_collect:
             self._start_background_collector(
@@ -603,17 +666,34 @@ class TreeRuntime:
             tree = self._live_trees.get((run_id, node_id))
             recorded_prompt_bytes = self._prompt_bytes.get((run_id, node_id), 0)
         if tree is None:
+            cancelled_node = self.store.get_node(run_id, node_id)
+            if cancelled_node and cancelled_node.status == NodeStatus.CANCELLED:
+                return ExecutionResult(node_id, 137, "", "", cancelled=True)
             raise RuntimeError(f"No live process tracked for ({run_id!r}, {node_id!r})")
 
         p_bytes = len(prompt.encode("utf-8")) if prompt is not None else recorded_prompt_bytes
         start = time.monotonic()
         try:
             exit_code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
-        finally:
-            with self._lock:
-                self._live_trees.pop((run_id, node_id), None)
+        except BaseException:
+            if tree.is_running():
+                tree.terminate_tree()
+            self._forget_worker(run_id, node_id, tree)
+            raise
 
         duration_ms = int((time.monotonic() - start) * 1000)
+        with self._get_run_lock(run_id):
+            try:
+                return self._finish_execution(
+                    run_id, node_id, tree, p_bytes, duration_ms, exit_code, stdout, stderr, timed_out
+                )
+            finally:
+                self._forget_worker(run_id, node_id, tree)
+
+    def _finish_execution(
+        self, run_id: str, node_id: str, tree: ManagedProcessTree, p_bytes: int,
+        duration_ms: int, exit_code: int, stdout: str, stderr: str, timed_out: bool,
+    ) -> ExecutionResult:
         measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
         clean_stdout = extract_provider_final_text(stdout)
         out_bytes = len(clean_stdout.encode("utf-8"))
@@ -688,7 +768,11 @@ class TreeRuntime:
                 )
             elif node.contract.write_mode == WriteMode.WORKTREE_WRITE and node.status == NodeStatus.RUNNING:
                 # Auto-commit any clean uncommitted edits inside the child's isolated Worktree
-                self._auto_commit_worktree_if_dirty(node)
+                try:
+                    self._auto_commit_worktree_if_dirty(node)
+                except Exception:
+                    self.store.transition_node(run_id, node_id, NodeStatus.FAILED, reason="commit_failed")
+                    raise
                 with self.store._write_tx() as conn:
                     self.store._append_event(
                         conn,
@@ -704,6 +788,10 @@ class TreeRuntime:
                             "measured_cache_read_tokens": measured_cache_read,
                         },
                     )
+
+                self.store.transition_node(
+                    run_id, node_id, NodeStatus.READY_TO_MERGE, reason="execution_finished"
+                )
 
         return ExecutionResult(
             node_id=node_id,
@@ -751,6 +839,7 @@ class TreeRuntime:
                 run_id=run_id,
                 node_id=node_id,
                 exec_res=exec_res,
+                retry_prompt=prompt,
                 resume_with_adapter=True,
                 timeout_s=timeout_s,
             )
@@ -823,13 +912,30 @@ class TreeRuntime:
             base_commit = child.base_commit
             with run_lock:
                 fresh = self.store.get_node(run_id, child_node_id)
-                if fresh is None or fresh.terminating or fresh.status == NodeStatus.CANCELLED:
-                    raise InvariantViolationError(
-                        f"Refusing to merge cancelled/terminating node {child_node_id!r}"
-                    )
-                self.store.transition_node(
-                    run_id, child_node_id, NodeStatus.MERGING, reason="merge_trial"
-                )
+                if fresh is None or fresh.terminating or fresh.status != NodeStatus.READY_TO_MERGE:
+                    raise InvariantViolationError(f"{child_node_id} is not READY_TO_MERGE")
+                if self.has_worker(run_id, child_node_id):
+                    raise InvariantViolationError("Cannot merge a live worker")
+                child = fresh
+                nodes = self.store.list_nodes(run_id)
+                if nodes[parent_id].status not in SPAWNABLE_STATUSES:
+                    raise InvariantViolationError("Parent is not accepting merges")
+                if any(n.parent_id == child_node_id and n.status not in TERMINAL_STATUSES for n in nodes.values()):
+                    raise InvariantViolationError("Finish or cancel all children before merging their manager")
+                pending = self.store.pending_merges(run_id)
+                if parent_id in pending or child_node_id in pending:
+                    raise InvariantViolationError("Recover incomplete merge with resume first")
+                manager = self.worktrees
+                wt = Path(child.worktree_path or "")
+                manager._assert_worktree_identity(wt, child.work_branch)
+                if manager._run_git(["status", "--porcelain"], cwd=wt).stdout:
+                    raise InvariantViolationError("Uncommitted changes in child worktree")
+                buf = manager.buffer_dir(run_id, parent_id)
+                manager._assert_worktree_identity(buf, manager.buffer_branch_name(run_id, parent_id))
+                if manager._run_git(["status", "--porcelain"], cwd=buf).stdout:
+                    raise InvariantViolationError("Parent merge buffer is dirty")
+                savepoint = manager._rev_parse("HEAD", cwd=buf)
+                self.store.begin_merge(run_id, parent_id, child_node_id, savepoint)
 
             try:
                 source_branch = child.work_branch
@@ -885,6 +991,7 @@ class TreeRuntime:
                                 check=False,
                             )
                             if fold_proc.returncode != 0:
+                                manager._run_git(["merge", "--abort"], cwd=manager.buffer_dir(run_id, child_node_id), check=False)
                                 raise RuntimeError(
                                     "Failed to fold manager work branch into manager buffer: "
                                     f"{(fold_proc.stderr or fold_proc.stdout).strip()}"
@@ -899,12 +1006,8 @@ class TreeRuntime:
                     contract=child.contract,
                 )
             except Exception as exc:
-                # Never leave node stuck in MERGING on unexpected Git/verify error
-                cur = self.store.get_node(run_id, child_node_id)
-                if cur is not None and cur.status == NodeStatus.MERGING:
-                    self.store.transition_node(
-                        run_id, child_node_id, NodeStatus.FAILED, reason=f"merge_error: {exc}"
-                    )
+                with run_lock:
+                    self._abort_trial(run_id, parent_id, child_node_id, savepoint, str(exc))
                 raise
 
             _, per_file = _measure_repo_tracked_bytes(self.repo_root)
@@ -913,19 +1016,11 @@ class TreeRuntime:
             with run_lock:
                 # Re-check whether prune cancelled this node while verify_cmd was running!
                 post_node = self.store.get_node(run_id, child_node_id)
-                if (
-                    res.status == "MERGED"
-                    and (post_node is None or post_node.terminating or post_node.status == NodeStatus.CANCELLED)
+                if res.status == "MERGED" and (
+                    post_node is None or post_node.terminating or post_node.status != NodeStatus.MERGING
                 ):
-                    if res.savepoint_commit:
-                        self.worktrees.rollback_buffer_to_savepoint(
-                            run_id=run_id,
-                            parent_node_id=parent_id,
-                            savepoint_commit=res.savepoint_commit,
-                        )
-                    raise InvariantViolationError(
-                        f"Node {child_node_id!r} was cancelled during merge; rolled back to savepoint"
-                    )
+                    self._abort_trial(run_id, parent_id, child_node_id, savepoint, "interrupted")
+                    raise InvariantViolationError(f"Node {child_node_id} interrupted during merge")
 
                 self.store.record_merge(
                     run_id=run_id,
@@ -934,6 +1029,7 @@ class TreeRuntime:
                     status=res.status,
                     merge_commit=res.merge_commit,
                     savepoint_commit=res.savepoint_commit,
+                    finish_trial=True,
                     details={
                         "violating_files": list(res.violating_files),
                         "conflict_files": list(res.conflict_files),
@@ -943,9 +1039,6 @@ class TreeRuntime:
                 )
 
                 if res.status == "MERGED":
-                    self.store.transition_node(
-                        run_id, child_node_id, NodeStatus.COMPLETED, reason="merged"
-                    )
                     files_changed = 0
                     lines_changed = 0
                     if child.worktree_path and Path(child.worktree_path).is_dir():
@@ -974,10 +1067,6 @@ class TreeRuntime:
                         )
                     )
                 else:
-                    if post_node is not None and post_node.status == NodeStatus.MERGING:
-                        self.store.transition_node(
-                            run_id, child_node_id, NodeStatus.FAILED, reason=res.status
-                        )
                     self._record_telemetry_once(
                         NodeTelemetry(
                             run_id=run_id,
@@ -998,6 +1087,19 @@ class TreeRuntime:
                         )
                     )
             return res
+
+    def _abort_trial(
+        self, run_id: str, parent_id: str, child_id: str, savepoint: str, reason: str
+    ) -> None:
+        # Do not clear the journal until Git has actually returned to its pre-trial state.
+        self.worktrees.rollback_buffer_to_savepoint(
+            run_id=run_id, parent_node_id=parent_id, savepoint_commit=savepoint
+        )
+        self.store.record_merge(
+            run_id=run_id, parent_node_id=parent_id, child_node_id=child_id,
+            savepoint_commit=savepoint, status="VERIFY_FAILED", finish_trial=True,
+            details={"error": reason[:2000]},
+        )
 
     def prune_subtree(
         self,
@@ -1024,13 +1126,21 @@ class TreeRuntime:
                 _, per_file = _measure_repo_tracked_bytes(self.repo_root)
                 for nid in plan.affected_bottom_up:
                     with self._lock:
-                        proc_tree = self._live_trees.pop((run_id, nid), None)
+                        proc_tree = self._live_trees.get((run_id, nid))
                         p_bytes = self._prompt_bytes.get((run_id, nid), 0)
                     if proc_tree is not None:
                         proc_tree.terminate_tree(
-                            exit_code=137 if action == ControlAction.KILL else 143
+                            exit_code=137 if action == ControlAction.KILL else 143,
+                            close_pipes=False,
                         )
                         proc_tree.close()
+                        self._forget_worker(run_id, nid, proc_tree)
+                    else:
+                        deadline = time.monotonic() + 5
+                        while self.has_worker(run_id, nid):
+                            if time.monotonic() >= deadline:
+                                raise InvariantViolationError(f"Cancellation not acknowledged by owner of {nid}")
+                            time.sleep(0.05)
                     node = nodes.get(nid)
                     if node is not None and node.role != NodeRole.ROOT:
                         self._record_telemetry_once(
@@ -1050,7 +1160,8 @@ class TreeRuntime:
             return affected
 
     def escalate(self, event: EscalationEvent) -> EscalationEvent:
-        return self.store.record_escalation(event)
+        with self._get_run_lock(event.run_id):
+            return self.store.record_escalation(event)
 
     def _create_handoff_savepoint(
         self,
@@ -1062,6 +1173,9 @@ class TreeRuntime:
         """Commit any WIP changes in node's worktree as a handoff savepoint and summarize diff."""
         if not node.worktree_path or not Path(node.worktree_path).is_dir():
             return None, ""
+        self.worktrees._assert_worktree_identity(
+            Path(node.worktree_path), node.work_branch or node.buffer_branch
+        )
         wt_path = self.worktrees._assert_contained_path(Path(node.worktree_path))
         status_proc = subprocess.run(
             ["git", "status", "--porcelain"],
@@ -1072,6 +1186,7 @@ class TreeRuntime:
             timeout=15,
             check=False,
         )
+        status_proc.check_returncode()
         if status_proc.stdout.strip():
             subprocess.run(
                 ["git", "add", "-A"],
@@ -1079,7 +1194,7 @@ class TreeRuntime:
                 capture_output=True,
                 timeout=15,
                 check=False,
-            )
+            ).check_returncode()
             msg = (
                 f"atree(handoff): savepoint {node.node_id} "
                 f"{from_model.value} -> {to_model.value} ({reason.value})"
@@ -1090,7 +1205,7 @@ class TreeRuntime:
                 capture_output=True,
                 timeout=15,
                 check=False,
-            )
+            ).check_returncode()
         head_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(wt_path),
@@ -1100,7 +1215,8 @@ class TreeRuntime:
             timeout=15,
             check=False,
         )
-        savepoint = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+        head_proc.check_returncode()
+        savepoint = head_proc.stdout.strip()
 
         diff_stat = ""
         if node.base_commit:
@@ -1153,6 +1269,7 @@ class TreeRuntime:
         reason: HandoffReason = HandoffReason.MANUAL_HANDOFF,
         note: str = "",
         clean_rollback: bool | None = None,
+        retry_prompt: str | None = None,
         resume_with_adapter: bool = False,
         background_resume: bool = False,
         timeout_s: float = 180.0,
@@ -1166,15 +1283,17 @@ class TreeRuntime:
             if node.terminating or node.status in TERMINAL_STATUSES:
                 raise InvariantViolationError(f"Cannot hand off terminal or terminating node {node_id!r}")
 
-            if to_model != node.model:
+            if to_model != node.model or (resume_with_adapter and node.status == NodeStatus.FAILED):
                 self._enforce_parallel_quota(run_id, to_model)
 
-            # Stop any currently running predecessor OS process tree cleanly first
-            with self._lock:
-                live_tree = self._live_trees.pop((run_id, node_id), None)
-            if live_tree is not None:
-                live_tree.terminate_tree(exit_code=143)
-                live_tree.close()
+            if reason == HandoffReason.TRANSIENT_NETWORK and (
+                node.status != NodeStatus.FAILED or node.retry_count >= node.contract.max_retries
+            ):
+                raise InvariantViolationError("Stale retry or retry budget exhausted")
+            if self.has_worker(run_id, node_id) or node.status == NodeStatus.MERGING:
+                raise InvariantViolationError("Wait for worker/merge completion before handoff")
+            if node_id in self.store.pending_merges(run_id):
+                raise InvariantViolationError("Recover pending child merge before handoff")
 
             do_clean_rollback = (
                 reason == HandoffReason.ERROR_FALLBACK if clean_rollback is None else clean_rollback
@@ -1240,25 +1359,30 @@ class TreeRuntime:
             )
             updated_node = self.store.record_handoff(record)
 
-        exec_res: ExecutionResult | None = None
-        if resume_with_adapter and updated_node.worktree_path and Path(updated_node.worktree_path).is_dir():
-            adapter = get_adapter(to_model)
-            wt_path = Path(updated_node.worktree_path)
-            resume_prompt = _compose_effective_prompt(
-                updated_node, context_summary, repo_root=self.repo_root
-            )
-            prepared = adapter.prepare(updated_node, wt_path, resume_prompt)
-            tree = ManagedProcessTree(
-                prepared.cmd,
-                cwd=wt_path,
-                env=prepared.env,
-                stdin_text=prepared.stdin_text,
-                suppress_stderr=prepared.suppress_stderr,
-                shell=False,
-            )
-            with self._lock:
-                self._live_trees[(run_id, node_id)] = tree
-                self._prompt_bytes[(run_id, node_id)] = len(resume_prompt.encode("utf-8"))
+            exec_res: ExecutionResult | None = None
+            resume_prompt = None
+            if resume_with_adapter and updated_node.worktree_path and Path(updated_node.worktree_path).is_dir():
+                try:
+                    adapter = get_adapter(to_model)
+                    wt_path = Path(updated_node.worktree_path)
+                    resume_prompt = _compose_effective_prompt(
+                        updated_node, retry_prompt or context_summary, repo_root=self.repo_root
+                    )
+                    prepared = adapter.prepare(updated_node, wt_path, resume_prompt)
+                    tree = ManagedProcessTree(
+                        prepared.cmd,
+                        cwd=wt_path,
+                        env=prepared.env,
+                        stdin_text=prepared.stdin_text,
+                        suppress_stderr=prepared.suppress_stderr,
+                        shell=False,
+                    )
+                    self._track_worker(run_id, node_id, tree, resume_prompt)
+                except Exception:
+                    if updated_node.status in (NodeStatus.RUNNING, NodeStatus.WAITING_CHILDREN):
+                        self.store.transition_node(run_id, node_id, NodeStatus.FAILED, reason="handoff_launch_failed")
+                    raise
+        if resume_prompt is not None:
             if background_resume:
                 self._start_background_collector(
                     run_id=run_id,
@@ -1292,15 +1416,15 @@ class TreeRuntime:
             nodes = self.store.list_nodes(run_id)
             root = nodes.get("root")
             completed = {nid for nid, n in nodes.items() if n.status == NodeStatus.COMPLETED}
-            with self._lock:
-                live = {nid for rid, nid in self._live_trees if rid == run_id}
-
+            live = {nid for nid in nodes if self.has_worker(run_id, nid)}
+            pending = self.store.pending_merges(run_id)
+            # Never wait on a buffer while holding the run lock (spawn/merge take buffer first).
+            busy = {pid for pid in pending if self._get_buffer_lock(run_id, pid).locked()}
+            protected = live | busy | {pending[pid][0] for pid in busy}
             removed = []
-            if clean_locks:
+            if clean_locks and not protected:
                 directories = []
                 for nid, node in nodes.items():
-                    if nid in live:
-                        continue
                     if node.worktree_path:
                         directories.append(Path(node.worktree_path))
                     if node.buffer_branch:
@@ -1308,35 +1432,36 @@ class TreeRuntime:
                 removed = self.worktrees.clean_stale_index_locks(directories)
 
             recovered = []
-            for nid, node in sorted(nodes.items()):
-                if nid == "root" or nid in live:
+            for pid, (cid, savepoint) in pending.items():
+                if pid in busy:
                     continue
-                if node.status not in (NodeStatus.RUNNING, NodeStatus.MERGING):
+                self._abort_trial(run_id, pid, cid, savepoint, "crash recovery")
+                recovered.append(cid)
+
+            for nid, node in sorted(nodes.items()):
+                if nid == "root" or nid in protected or nid in recovered:
+                    continue
+                if node.status not in (NodeStatus.RUNNING, NodeStatus.MERGING, NodeStatus.PENDING):
                     continue
                 if completed.intersection(get_ancestors(nodes, nid)):
                     continue
-                # merge_child releases the run lock during verification but holds the buffer lock.
-                if (
-                    node.status == NodeStatus.MERGING
-                    and node.parent_id
-                    and self._get_buffer_lock(run_id, node.parent_id).locked()
-                ):
-                    continue
-                self._reset_node_worktree(node)
-                target = NodeStatus.PAUSED if node.status == NodeStatus.RUNNING else NodeStatus.FAILED
-                self.store.transition_node(run_id, nid, target, reason="crash_recovery_reset")
-                with self.store._write_tx() as conn:
-                    self.store._append_event(
-                        conn,
-                        run_id=run_id,
-                        node_id=nid,
-                        event_type="CRASH_RECOVERY_RESET",
-                        payload={
-                            "from": node.status.value,
-                            "to": target.value,
-                            "base_commit": node.base_commit,
-                        },
-                    )
+                # Never reset the worker checkout. Its HEAD may be a handoff savepoint or
+                # a finished pre-upgrade attempt; even untracked edits are recoverable.
+                if node.status == NodeStatus.MERGING:
+                    target = NodeStatus.FAILED
+                elif node.status == NodeStatus.PENDING:
+                    target = NodeStatus.CANCELLED
+                else:
+                    target = NodeStatus.PAUSED
+                    with self.store._read_conn() as conn:
+                        last = conn.execute(
+                            """SELECT event_type FROM events WHERE run_id=? AND node_id=?
+                               AND event_type IN ('NODE_EXEC_COMPLETED', 'NODE_HANDOFF', 'NODE_TRANSITION')
+                               ORDER BY seq DESC LIMIT 1""", (run_id, nid),
+                        ).fetchone()
+                    if last and last[0] == "NODE_EXEC_COMPLETED":
+                        target = NodeStatus.READY_TO_MERGE
+                self.store.transition_node(run_id, nid, target, reason="crash_recovery_preserved")
                 recovered.append(nid)
 
             if root is not None and new_root_agent is not None and root.model != new_root_agent:
@@ -1411,33 +1536,46 @@ class TreeRuntime:
         run_id: str,
         node_id: str,
         exec_res: ExecutionResult,
+        retry_prompt: str | None = None,
         resume_with_adapter: bool = False,
         background_resume: bool = False,
         timeout_s: float = 180.0,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
-        """Universal multi-model quota/rate-limit fallback with cooldown tracking."""
+        """Classify failures, briefly retry transport errors, or route around unavailable models."""
         from agenttree.config import detect_local_adapters, load_global_config
         from agenttree.resilience import (
-            is_provider_quota_exhausted,
+            classify_provider_error,
             select_handoff_candidate,
         )
 
         meta = self.store.get_run_meta(run_id)
         node = self.store.get_node(run_id, node_id)
-        if node is None:
+        if (not meta or not node or node.status != NodeStatus.FAILED or node.model == ModelKind.MOCK
+                or exec_res.cancelled or exec_res.timed_out):
             return None
-        _ = meta
-        if not is_provider_quota_exhausted(
-            node.model,
-            exec_res.exit_code,
-            exec_res.stdout_tail,
-            exec_res.stderr_tail,
-        ):
+        kind = classify_provider_error(
+            node.model, exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail,
+        )
+        if kind == "TRANSIENT_NETWORK":
+            if node.retry_count >= node.contract.max_retries:
+                return None
+            time.sleep(random.uniform(0.15, 0.45) * 2 ** node.retry_count)
+            return self.handoff_node(
+                run_id=run_id, node_id=node_id, to_model=node.model, to_effort=node.effort,
+                reason=HandoffReason.TRANSIENT_NETWORK,
+                note="Retry after temporary transport failure", clean_rollback=False,
+                retry_prompt=retry_prompt,
+                resume_with_adapter=resume_with_adapter, background_resume=background_resume,
+                timeout_s=timeout_s,
+            )
+        if kind not in ("QUOTA_COOLDOWN", "MODEL_DEPRECATED"):
             return None
         self.mark_model_cooled_down(run_id, node.model)
         cfg = load_global_config()
         available_strs = detect_local_adapters(cfg)["available_models"]
         avail_models = [ModelKind(m) for m in available_strs if m != "mock"]
+        if node.model == ModelKind.CODEX and not meta["policy"].auto_handoff_codex_to_dsh_pro:
+            avail_models = [model for model in avail_models if model != ModelKind.DSH_PRO]
         decision = select_handoff_candidate(
             failed_model=node.model,
             failed_effort=node.effort,
@@ -1466,6 +1604,8 @@ class TreeRuntime:
             if decision.strategy == "UPGRADE_FALLBACK"
             else HandoffReason.QUOTA_EXHAUSTED
         )
+        if kind == "MODEL_DEPRECATED":
+            reason = HandoffReason.MODEL_DEPRECATED
         return self.handoff_node(
             run_id=run_id,
             node_id=node_id,
@@ -1486,11 +1626,13 @@ class TreeRuntime:
             if meta is None:
                 raise RuntimeError(f"Run {run_id!r} not found")
             nodes = self.store.list_nodes(run_id)
+            if self.store.pending_merges(run_id):
+                raise InvariantViolationError("Recover pending merge trials before finalizing")
             active_children = [
                 n.node_id
                 for n in nodes.values()
                 if n.node_id != "root"
-                and n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED, NodeStatus.FAILED)
+                and (n.status not in TERMINAL_STATUSES or self.has_worker(run_id, n.node_id))
             ]
             if active_children:
                 raise InvariantViolationError(
@@ -1518,6 +1660,8 @@ class TreeRuntime:
                     if isinstance(eid, str):
                         resolved_eids.add(eid)
                 else:
+                    if p.get("escalation", {}).get("severity") == "L0":
+                        continue
                     eid = p.get("escalation", {}).get("event_id")
                     if isinstance(eid, str):
                         recorded_eids.add(eid)
@@ -1527,6 +1671,9 @@ class TreeRuntime:
                     f"Cannot finalize run while unresolved escalation(s) remain: {sorted(unresolved)}"
                 )
 
+            root = nodes.get("root")
+            if not root or root.status != NodeStatus.RUNNING or root.terminating or self.has_worker(run_id, "root"):
+                raise InvariantViolationError("Root must be RUNNING and idle before finalizing")
             result = self.worktrees.finalize_root_buffer_to_base(
                 run_id=run_id,
                 base_branch=str(meta["base_branch"]),
@@ -1564,8 +1711,7 @@ class TreeRuntime:
         nodes = self.store.list_nodes(run_id)
         items: list[dict[str, Any]] = []
         for node in nodes.values():
-            with self._lock:
-                live = (run_id, node.node_id) in self._live_trees
+            live = self.has_worker(run_id, node.node_id)
             items.append(
                 {
                     "node_id": node.node_id,
@@ -1624,6 +1770,8 @@ class TreeRuntime:
             if not nodes:
                 raise RuntimeError(f"Run {run_id!r} not found")
 
+            if self.store.pending_merges(run_id):
+                raise InvariantViolationError("Finish or recover merge trials before cleanup")
             if force_cancel_active and "root" in nodes and nodes["root"].status not in (
                 NodeStatus.COMPLETED,
                 NodeStatus.CANCELLED,
@@ -1635,6 +1783,8 @@ class TreeRuntime:
                     reason="run_cleanup",
                 )
 
+            if any(self.has_worker(run_id, nid) for nid in nodes):
+                raise InvariantViolationError("Workers still own this run")
             cleaned: list[str] = []
             # Remove deepest descendants first, root last
             ordered = sorted(nodes.values(), key=lambda n: n.depth, reverse=True)

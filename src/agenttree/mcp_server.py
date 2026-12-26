@@ -558,7 +558,7 @@ class AgentTreeMCPServer:
                     resolved_eids.add(eid)
             else:
                 recorded_escs.append(payload.get("escalation", {}))
-        pending_escs = [e for e in recorded_escs if e.get("event_id") not in resolved_eids]
+        pending_escs = [e for e in recorded_escs if e.get("severity") != "L0" and e.get("event_id") not in resolved_eids]
 
         base_branch = str(meta["base_branch"])
         root_node = nodes.get("root")
@@ -591,13 +591,17 @@ class AgentTreeMCPServer:
             n.node_id
             for n in nodes.values()
             if n.node_id != "root"
-            and n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED, NodeStatus.FAILED)
+            and (n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED) or rt.has_worker(run_id, n.node_id))
         ]
         ready_to_finalize = (
             commits_ahead > 0
             and not active_children
             and not pending_escs
-            and (root_node is None or root_node.status != NodeStatus.COMPLETED)
+            and root_node is not None
+            and root_node.status == NodeStatus.RUNNING
+            and not root_node.terminating
+            and not rt.has_worker(run_id, "root")
+            and not rt.store.pending_merges(run_id)
         )
         return {
             "run_id": run_id,
@@ -608,6 +612,7 @@ class AgentTreeMCPServer:
             "active_children": active_children,
             "pending_escalations": pending_escs,
             "diff_stat": diff_stat,
+            "root_usage_recorded": "root" in metrics.by_node,
             "metrics": metrics.model_dump(mode="json"),
             "version_trend": trend,
         }

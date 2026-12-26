@@ -62,21 +62,23 @@ flowchart TB
     CP --> WT["Isolated Git Worktrees<br/>(Hydrated .env / .venv / node_modules)"]
     WT --> MB["4-Gate Recursive Merge Buffer<br/>(Scope Guard -> Savepoint -> 3-Way Merge -> verify_cmd)"]
     MB --> FIN["Human-Confirmed atree finalize -> main"]
-    CP -.-> GUI["Pure-Visualizer Web GUI<br/>(atree serve)"]
+    CP -.-> GUI["Control dashboard<br/>(atree serve)"]
 ```
 
 1. **Entry Agent** — your existing chat (Claude Code / Codex / Gemini / Antigravity / DSH) or any MCP client issues a high-level goal.
-2. **Control Plane** — a local SQLite-WAL store holds every node, handoff, and event; the Capability-Tier Router picks the right model per node and the Cooldown Table tracks the 5-hour quota wall per vendor.
-3. **Isolated Git Worktrees** — every node gets its own worktree with `.env` / `.venv` / `node_modules` hydrated, so parallel agents never collide.
+2. **Control plane** — SQLite records runs, nodes, events and merge savepoints. Automatic fallback skips models on a five-hour cooldown within the current run.
+3. **Git worktrees** — workers have separate checkouts. Environment files may be copied and dependency directories may be shared. Only use trusted repositories and verification commands.
 4. **4-Gate Recursive Merge Buffer** — child changes flow upward through Scope Guard → Savepoint → 3-Way Merge → `verify_cmd` before they ever touch the parent.
 5. **Human-Confirmed finalize** — the verified root buffer lands on `main` only after *you* say yes (`atree finalize --cleanup`).
-6. *(optional side-car)* **Pure-Visualizer Web GUI** (`atree serve`) — a read-only real-time dashboard that never blocks the chat loop.
+6. **Control dashboard** — `atree serve` can spawn, stop, merge, finalize and clean up tasks. Keep it on localhost.
 
 ---
 
-## Measured A/B Benchmark (Reproducible & Honest)
+## Historical A/B result
 
-Real measured results on the **3-module LogPulse benchmark** — 18 hidden acceptance tests, identical `DeepSeek-V4-Pro:low` Root model in both arms:
+The LogPulse workload, hidden tests and raw traces are absent from this checkout. The figures below describe one experiment. To compare new runs, collect the chat host’s Root usage separately and check the report’s measurement coverage.
+
+Both arms used the same `DeepSeek-V4-Pro:low` Root model on three LogPulse modules with 18 hidden acceptance tests.
 
 | Metric | Solo Agent | AgentTree | Delta |
 | --- | ---: | ---: | ---: |
@@ -87,9 +89,7 @@ Real measured results on the **3-module LogPulse benchmark** — 18 hidden accep
 | Weighted Quota Cost | 277.56 | 114.55 | **-58.7%** |
 | Uncached Cold-Start Input | 5,136 | 14,699 | ⚠️ +9,563 |
 
-In this run, 3 parallel leaves finished in **13.86s**; the Root model spent the bulk of its budget planning, reviewing, and merging instead of re-writing boilerplate. The `-71.4%` high-tier saving is the headline: the scarce flagship quota touched only **52,870 tokens** instead of the full **185,037**.
-
-> **⚠️ Honest trade-off — read this before you adopt.** AgentTree has real cold-start and orchestration overhead: uncached cold-start input is higher (5,136 → 14,699 tokens) because the control plane re-hydrates context per worktree. **Keep tiny 1-file edits single-agent.** AgentTree pays off when you have **3+ parallel modules**, or when you must protect scarce high-tier quota — exactly the cases this benchmark was designed to stress.
+In this experiment, the three parallel leaves finished in 13.86 seconds. High-tier usage fell by 71.4%, while uncached input rose from 5,136 to 14,699 tokens. The results apply to this workload. Measure the orchestration overhead on your own tasks before drawing conclusions about savings.
 
 ---
 
@@ -103,18 +103,16 @@ In this run, 3 parallel leaves finished in **13.86s**; the Root model spent the 
 | **MCP + CLI Support** | **Native MCP server + 6 headless CLI adapters** | MCP orchestration primitives | CLI/chat only | Vendor SDK/CLI only |
 | **Token Ledger** | **Measured per-model/per-node token & cache-hit ledger** | None / estimates | None | Vendor dashboard only |
 
-AgentTree is the only option in this table that treats *every* CLI on your machine as a fungible unit of compute, then protects the expensive ones behind a cooldown table and an automatic handoff path — while giving you a measured, not estimated, cost ledger.
-
 ---
 
 ## Core Capabilities
 
 - **Chat-First, Zero-Config Workflow** — stay in your existing agent chat. `atree setup` detects local CLIs and installs the global `agent-tree-root` skill; the runtime handles the rest.
 - **3-Level Recursive Merge Buffer with 4 Deterministic Gates** — scope validation, savepoint, 3-way merge, and `verify_cmd` execution are enforced by the runtime, not by prompt hope.
-- **Universal Capability-Tier Quota Fallback** — `PEER_SWAP → DOWNGRADE/UPGRADE → ESCALATE` seamlessly reroutes work when a model hits quota, timeout, or capability limits, preserving the worktree and context via `atree handoff`.
-- **Cross-Platform Process-Tree Kill** — Windows Job Objects and POSIX process groups guarantee no orphaned agents survive `PAUSE`, `CANCEL`, or `KILL`.
-- **Real Measured Token & Cache-Hit Ledger** — per-model, per-node, and per-run accounting with cache-hit ratios and workflow-efficiency trends, not estimates.
-- **Optional Pure-Visualizer Web GUI** — `atree serve` opens a real-time dashboard for worktrees, handoffs, tokens, and quota; strictly a viewer, never blocks the chat loop.
+- **Quota fallback** — when a provider reports exhausted quota, the runtime can select another enabled model and preserve the checkout for handoff.
+- **Process control** — `PAUSE` suspends scheduling. For `CANCEL` and `KILL`, the owning runtime terminates the Windows Job Object or POSIX process group.
+- **Usage accounting** — provider usage is preferred. Missing values are estimated. Check `root_usage_recorded` in the JSON report before interpreting totals.
+- **Merge readiness** — writable nodes enter `READY_TO_MERGE` on successful exit. Finish or explicitly cancel all failed children before finalizing. Restart older runtimes before adopting this lifecycle.
 - **Six Supported CLIs** — DeepSeek DSH NEXT (V4.1-Flash & V4-Pro), OpenAI Codex CLI, Claude Code CLI, Gemini CLI, Qwen Code, and Kimi Code CLI.
 
 ---
@@ -137,10 +135,10 @@ AgentTree is the only option in this table that treats *every* CLI on your machi
 
 ## Battle-Hardening & Reliability Highlights
 
-- **Good Dirty State vs. Bad Dirty State** — a node that dies on *quota/timeout* keeps its WIP as a Savepoint so the next model resumes mid-flight; a node that leaves *broken code* is rolled back with `--clean-rollback` to its base commit, with distilled pitfall notes preserved for the successor.
-- **`atree resume [--root-agent <model>]`** — recovers an interrupted run from persisted state: cleans stale `.git/index.lock` files, resets crashed nodes to their last savepoint, and fails the Root over to a fresh model when its own quota is exhausted.
-- **3-Way Provider Error Classification** — the router distinguishes `404 MODEL_DEPRECATED` (re-route around a retired model) from `429/402 QUOTA_COOLDOWN` (enter the 5-hour cooldown table and hand off) from `TRANSIENT_NETWORK` (retry with jitter) — so a flaky Wi-Fi connection never masquerades as a burned quota.
-- **Windows Ergonomics** — Job Object zero-orphan process-tree kill, `ATREE_WORKTREES_ROOT` short-path `MAX_PATH` protection, safe `mklink /J` junction cleanup, UTF-8 everywhere, and `GIT_TERMINAL_PROMPT=0` so no child agent ever hangs on an interactive Git prompt.
+- **Handoff** — wait for the worker to exit. `--keep-wip` commits pending edits to the worker branch. `--clean-rollback` discards changes since the base commit.
+- **`atree resume`** skips live workers and ready commits, preserves interrupted worker files and rolls back unfinished merge trials using the parent savepoint. Use `--root-agent` for Root failover.
+- **Provider errors** — recognized quota and unavailable-model errors trigger fallback. Temporary network errors can retry on the same model with jitter within the retry budget. Process timeouts require review.
+- **Windows Ergonomics** — Job Object process-tree termination, `ATREE_WORKTREES_ROOT` short-path `MAX_PATH` protection, safe `mklink /J` junction cleanup, UTF-8 everywhere, and `GIT_TERMINAL_PROMPT=0` so no child agent ever hangs on an interactive Git prompt.
 
 ---
 
@@ -165,7 +163,7 @@ AgentTree is the only option in this table that treats *every* CLI on your machi
 | `atree report [--json]` | Render Markdown summary: tree, tokens, diff stat, finalize status |
 | `atree metrics [--trend]` | Zero-quota efficiency metrics or cross-version trend |
 | `atree finalize [--cleanup]` | Human-confirmed merge of the verified root buffer into `main`, then clean up |
-| `atree serve [--port 18731]` | Start the FastAPI/WebSocket daemon + Pure-Visualizer Web GUI |
+| `atree serve [--port 18731]` | Start the local FastAPI/WebSocket control dashboard |
 
 ---
 

@@ -30,7 +30,7 @@ TERMINAL_STATUSES: frozenset[NodeStatus] = frozenset(
 )
 
 SPAWNABLE_STATUSES: frozenset[NodeStatus] = frozenset(
-    {NodeStatus.RUNNING, NodeStatus.WAITING_CHILDREN}
+    {NodeStatus.RUNNING, NodeStatus.WAITING_CHILDREN, NodeStatus.READY_TO_MERGE}
 )
 
 ALLOWED_TRANSITIONS: dict[NodeStatus, frozenset[NodeStatus]] = {
@@ -42,7 +42,7 @@ ALLOWED_TRANSITIONS: dict[NodeStatus, frozenset[NodeStatus]] = {
             NodeStatus.WAITING_CHILDREN,
             NodeStatus.PAUSED,
             NodeStatus.ESCALATED,
-            NodeStatus.MERGING,
+            NodeStatus.READY_TO_MERGE,
             NodeStatus.COMPLETED,
             NodeStatus.FAILED,
             NodeStatus.CANCELLED,
@@ -53,7 +53,7 @@ ALLOWED_TRANSITIONS: dict[NodeStatus, frozenset[NodeStatus]] = {
             NodeStatus.RUNNING,
             NodeStatus.PAUSED,
             NodeStatus.ESCALATED,
-            NodeStatus.MERGING,
+            NodeStatus.READY_TO_MERGE,
             NodeStatus.FAILED,
             NodeStatus.CANCELLED,
         }
@@ -68,6 +68,12 @@ ALLOWED_TRANSITIONS: dict[NodeStatus, frozenset[NodeStatus]] = {
             NodeStatus.PAUSED,
             NodeStatus.FAILED,
             NodeStatus.CANCELLED,
+        }
+    ),
+    NodeStatus.READY_TO_MERGE: frozenset(
+        {
+            NodeStatus.MERGING, NodeStatus.WAITING_CHILDREN, NodeStatus.PAUSED, NodeStatus.RUNNING,
+            NodeStatus.FAILED, NodeStatus.ESCALATED, NodeStatus.CANCELLED,
         }
     ),
     NodeStatus.MERGING: frozenset(

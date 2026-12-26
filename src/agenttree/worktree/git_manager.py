@@ -356,7 +356,8 @@ class GitWorktreeManager:
         try:
             output = subprocess.run(cmd, capture_output=True, check=True, timeout=5).stdout
         except (OSError, subprocess.SubprocessError):
-            return False
+            # An unavailable process list is not evidence that an index lock is stale.
+            return True
         return any(
             os.path.basename(line.split(b",", 1)[0].strip().strip(b'"')).lower()
             in (b"git", b"git.exe")
@@ -571,7 +572,7 @@ class GitWorktreeManager:
                     combined_tail = (out.stdout + "\n" + out.stderr).strip()[-2000:]
                 exit_code = out.exit_code
 
-                if exit_code != 0:
+                if exit_code != 0 or out.timed_out:
                     self.rollback_buffer_to_savepoint(
                         run_id=run_id,
                         parent_node_id=parent_node_id,
@@ -668,14 +669,9 @@ class GitWorktreeManager:
     ) -> None:
         expected_buf_branch = self.buffer_branch_name(run_id, parent_node_id)
         buf_dir = self.buffer_dir(run_id, parent_node_id)
-        self._assert_contained_path(buf_dir)
-        # Abort any in-progress merge and force-restore the buffer branch so a
-        # verify_cmd that checked out another branch cannot escape the reset.
-        self._run_git(["merge", "--abort"], cwd=buf_dir, check=False)
-        self._run_git(["checkout", "-f", expected_buf_branch], cwd=buf_dir, check=False)
-        # Re-verify identity (toplevel + branch) before reset/clean so we never touch
-        # the main repository or a foreign branch.
+        # Never clean a checkout if verification switched to an unexpected branch.
         self._assert_worktree_identity(buf_dir, expected_buf_branch)
+        self._run_git(["merge", "--abort"], cwd=buf_dir, check=False)
         self._run_git(["reset", "--hard", savepoint_commit], cwd=buf_dir)
         self._run_git(["clean", "-fdx"], cwd=buf_dir)
 

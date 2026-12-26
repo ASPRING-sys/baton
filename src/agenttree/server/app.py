@@ -233,7 +233,7 @@ def _list_pending_escalations(runtime: TreeRuntime, run_id: str) -> list[dict[st
     for ev in recorded:
         esc = ev["payload"].get("escalation", {})
         eid = esc.get("event_id")
-        if eid and eid not in resolved_ids:
+        if eid and esc.get("severity") != "L0" and eid not in resolved_ids:
             pending.append(
                 {
                     "seq": ev["seq"],
@@ -307,8 +307,7 @@ def _build_rich_tree_payload(runtime: TreeRuntime, run_id: str) -> dict[str, Any
             except Exception:
                 wt_stats = None
 
-        with runtime._lock:
-            live = (run_id, node.node_id) in runtime._live_trees
+        live = runtime.has_worker(run_id, node.node_id)
 
         node_tok = metrics.by_node.get(node.node_id)
         rich_nodes.append(

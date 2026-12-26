@@ -62,21 +62,23 @@ flowchart TB
     CP --> WT["隔离的 Git Worktrees<br/>(已水合 .env / .venv / node_modules)"]
     WT --> MB["四道闸门递归 Merge Buffer<br/>(越界守卫 -> 保存点 -> 三方合并 -> verify_cmd)"]
     MB --> FIN["人工确认 atree finalize -> main"]
-    CP -.-> GUI["纯可视化 Web GUI<br/>(atree serve)"]
+    CP -.-> GUI["控制台<br/>(atree serve)"]
 ```
 
 1. **入口 Agent** —— 你现有的聊天（Claude Code / Codex / Gemini / Antigravity / DSH）或任意 MCP 客户端下达高层目标。
-2. **控制平面** —— 本地 SQLite-WAL 存储记录每个节点、Handoff 与事件；能力层级路由器为每个节点挑选合适的模型，冷却表追踪各厂商的 5 小时额度墙。
-3. **隔离的 Git Worktrees** —— 每个节点拥有独立 Worktree，并水合好 `.env` / `.venv` / `node_modules`，并行 Agent 永不冲突。
+2. **控制平面** —— SQLite 记录运行、节点、事件和合并保存点。自动交接会在当前 Run 内跳过处于 5 小时冷却期的模型。
+3. **Git 工作树** —— 每个节点独立检出。运行时可能复制本地环境文件并共享依赖目录，请只使用可信的仓库和验收命令。
 4. **四道闸门递归 Merge Buffer** —— 子节点改动须依次通过 越界守卫 → 保存点 → 三方合并 → `verify_cmd`，才会流向父节点。
 5. **人工确认 finalize** —— 已验收的 root buffer 只有在*你*确认后（`atree finalize --cleanup`）才会合入 `main`。
-6. *（可选旁路）* **纯可视化 Web GUI**（`atree serve`）—— 只读的实时控制台，绝不阻塞聊天工作流。
+6. **操作控制台** —— `atree serve` 可派发、终止、合并、提交和清理任务。请仅在本机使用。
 
 ---
 
-## 实测 A/B 基准（可复现、诚实）
+## 历史 A/B 实验结果
 
-在 **3 模块 LogPulse 基准测试**（18 个隐藏验收测试）上的真实实测结果，两条测试臂的 Root 模型均为 `DeepSeek-V4-Pro:low`：
+当前仓库未附 LogPulse 工作负载、隐藏测试或原始记录。下表数字来自单次实验。比较新运行时，请另行收集聊天宿主的 Root 用量，并检查报告中的实测覆盖率。
+
+两组实验都使用 `DeepSeek-V4-Pro:low` 作为 Root，任务覆盖 LogPulse 的三个模块和 18 项隐藏验收测试。
 
 | 指标 | 单 Agent | AgentTree | 变化 |
 | --- | ---: | ---: | ---: |
@@ -87,9 +89,7 @@ flowchart TB
 | 加权额度成本 | 277.56 | 114.55 | **-58.7%** |
 | 未缓存冷启动输入 | 5,136 | 14,699 | ⚠️ +9,563 |
 
-本次运行中，3 个并行叶子节点在 **13.86s** 内完成；Root 模型把主要预算花在规划、审查与合并上，而非重复编写样板代码。`-71.4%` 的高阶额度节省是核心亮点：稀缺的旗舰额度只消耗了 **52,870 Token**，而不是全部的 **185,037**。
-
-> **⚠️ 诚实的权衡说明 —— 采用前请务必阅读。** AgentTree 确实存在冷启动与编排开销：未缓存冷启动输入更高（5,136 → 14,699 Token），因为控制平面需要为每个 Worktree 重新水合上下文。**单个文件的小改动请保持单 Agent。** AgentTree 在 **3+ 并行模块**、或需要保护稀缺高阶额度时收益最明显——这正是本基准设计时要压测的场景。
+本次实验中，三个并行叶子节点耗时 13.86 秒。高阶模型用量下降了 71.4%，未缓存输入从 5,136 增至 14,699 Token。以上结果仅适用于本次任务，其他任务的编排开销和收益需要单独测量。
 
 ---
 
@@ -103,18 +103,16 @@ flowchart TB
 | **MCP + CLI 支持** | **原生 MCP Server + 6 个无头 CLI 适配器** | MCP 编排原语 | 仅 CLI/聊天 | 仅厂商 SDK/CLI |
 | **Token 账本** | **按模型/节点的实测 Token 与缓存命中账本** | 无 / 估算 | 无 | 仅厂商控制台 |
 
-在本表中，AgentTree 是唯一一个把你机器上*每一个* CLI 都当作可替代算力单元，再把昂贵的那几个挡在冷却表和自动 Handoff 路径之后——同时给你一份「实测而非估算」的成本账本的方案。
-
 ---
 
 ## 核心能力
 
 - **Chat-First 零配置工作流** —— 留在你熟悉的 Agent 对话中。`atree setup` 自动探测本地 CLI 并安装全局 `agent-tree-root` skill，其余交给 Runtime。
 - **3 层递归 Merge Buffer + 4 道确定性闸门** —— 越界校验、保存点、三方合并与 `verify_cmd` 执行全部由 Runtime 硬性保障，而非依赖 Prompt 软约束。
-- **通用能力层级额度兜底** —— `PEER_SWAP → DOWNGRADE/UPGRADE → ESCALATE` 在模型额度耗尽、超时或能力不足时无缝改道，并通过 `atree handoff` 原地保留 Worktree 与上下文。
-- **跨平台进程树强杀** —— Windows Job Object 与 POSIX 进程组双保险，`PAUSE` / `CANCEL` / `KILL` 后绝不残留孤儿 Agent。
-- **真实实测 Token 与缓存命中账本** —— 按模型、节点、运行维度记录实测 Token、缓存命中率与工作流效率趋势，而非估算。
-- **可选纯可视化 Web GUI** —— `atree serve` 提供实时 Worktree、Handoff、Token 与额度面板；纯粹是观察器，绝不阻塞对话工作流。
+- **额度兜底** —— 供应商报告额度耗尽时，运行时可以从已启用的模型中选择接班者并保留工作区。
+- **进程控制** —— `PAUSE` 暂停调度。`CANCEL` 和 `KILL` 由持有进程的运行时终止 Windows Job Object 或 POSIX 进程组。
+- **用量统计** —— 优先使用供应商返回的用量，缺失时估算。解读总量前请检查 JSON 报告的 `root_usage_recorded` 字段。
+- **合并条件** —— 可写节点成功退出后进入 `READY_TO_MERGE`。最终合入前，所有失败节点都需要重试成功或明确取消。升级前请先停止旧版运行时。
 - **六个受支持的 CLI** —— DeepSeek DSH NEXT（V4.1-Flash & V4-Pro）、OpenAI Codex CLI、Claude Code CLI、Gemini CLI、Qwen Code、Kimi Code CLI。
 
 ---
@@ -137,10 +135,10 @@ flowchart TB
 
 ## 久经沙场 & 可靠性亮点
 
-- **Good 脏状态 vs. Bad 脏状态** —— 因*额度/超时*而中断的节点会以保存点形式保留 WIP，供下一模型原地续跑；留下*坏代码*的节点则通过 `--clean-rollback` 回滚到基准提交，并把提炼出的「踩坑笔记」留给继任者。
-- **`atree resume [--root-agent <model>]`** —— 从持久化状态恢复被中断的运行：清理陈旧的 `.git/index.lock`、把崩溃节点重置到最近保存点、并在 Root 自身额度耗尽时切换到一个全新模型。
-- **三方供应商错误分类** —— 路由器能区分 `404 MODEL_DEPRECATED`（绕开已退役模型改道）与 `429/402 QUOTA_COOLDOWN`（进入 5 小时冷却表并交接）与 `TRANSIENT_NETWORK`（带抖动重试）—— 让一次不稳定的 Wi-Fi 绝不会被误判成额度耗尽。
-- **Windows 人体工学** —— Job Object 零孤儿进程树强杀、`ATREE_WORKTREES_ROOT` 短路径 `MAX_PATH` 保护、安全的 `mklink /J` 目录联接清理、全链路 UTF-8，以及 `GIT_TERMINAL_PROMPT=0`，确保任何子 Agent 都不会卡在交互式 Git 提示上。
+- **交接** —— 请等待执行进程退出。`--keep-wip` 将未完成的修改提交到节点分支，`--clean-rollback` 会丢弃从基准提交开始的改动。
+- **`atree resume`** 跳过活跃进程和待合并节点，保留中断节点的现场，并按父缓冲区保存点回滚未验收的合并。可用 `--root-agent` 更换 Root。
+- **供应商错误** —— 识别到额度耗尽或模型下架后触发兜底。临时网络故障可在重试预算内延迟后用同一模型重试。进程超时需要人工检查。
+- **Windows 人体工学** —— Job Object 进程树终止、`ATREE_WORKTREES_ROOT` 短路径 `MAX_PATH` 保护、安全的 `mklink /J` 目录联接清理、全链路 UTF-8，以及 `GIT_TERMINAL_PROMPT=0`，确保任何子 Agent 都不会卡在交互式 Git 提示上。
 
 ---
 
@@ -165,7 +163,7 @@ flowchart TB
 | `atree report [--json]` | 输出 Markdown 摘要：树状态、Token 账单、Diff 与 finalize 状态 |
 | `atree metrics [--trend]` | 零额度效率指标或跨版本趋势 |
 | `atree finalize [--cleanup]` | 人工确认后将已验收的 root buffer 合入 `main` 并清理 |
-| `atree serve [--port 18731]` | 启动 FastAPI/WebSocket 服务与纯可视化 Web GUI |
+| `atree serve [--port 18731]` | 启动本机 FastAPI/WebSocket 操作控制台 |
 
 ---
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
 
 _QUOTA_EXHAUSTED_PATTERN = re.compile(
-    r"rate[\s_-]?limit|too many requests|429|402|usage limit|quota exceeded|"
+    r"rate[\s_-]?limit|too many requests|\b(?:429|402)\b|usage limit|quota exceeded|"
     r"insufficient_quota|insufficient_balance|balance.*(?:exhausted|insufficient|zero)|"
     r"5-hour|weekly limit|out of quota|limit reached|余额不足|"
     r"额度(?:已)?(?:耗尽|用完|不足)|请求过于频繁",
@@ -44,7 +44,7 @@ ProviderErrorKind = Literal[
 ]
 
 _MODEL_DEPRECATED_PATTERN = re.compile(
-    r"\b404\b|model_not_found|model.*deprecated|model.*does not exist|"
+    r"\b404\b.*\bmodel\b|model_not_found|model.*deprecated|model.*does not exist|"
     r"not supported.*model|模型已下架",
     re.IGNORECASE,
 )

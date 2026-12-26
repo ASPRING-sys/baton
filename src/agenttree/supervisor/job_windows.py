@@ -271,7 +271,7 @@ class ManagedProcessTree:
         finally:
             self.close()
 
-    def terminate_tree(self, *, exit_code: int = 137) -> None:
+    def terminate_tree(self, *, exit_code: int = 137, close_pipes: bool = True) -> None:
         """Atomically terminate the process and EVERY descendant process (thread-safe)."""
         with self._state_lock:
             job_handle = self._job_handle if (IS_WINDOWS and not self._closed) else None
@@ -307,7 +307,8 @@ class ManagedProcessTree:
                 self.proc.kill()
             except OSError:
                 pass
-        self._close_pipes()
+        if close_pipes:
+            self._close_pipes()
 
     def close(self) -> None:
         with self._state_lock:

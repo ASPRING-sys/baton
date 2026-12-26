@@ -29,6 +29,7 @@
 - `WAITING_CHILDREN`：已派生子节点，等待子节点结果或 Merge Buffer 事件。
 - `PAUSED`：已被 `PAUSE` 挂起（保留 Worktree 与现场，禁止新派生）。
 - `ESCALATED`：已向上抛出未决异常（L1–L4），等待父节点或 Root 决策。
+- `READY_TO_MERGE`：可写节点已成功退出并提交工作成果，等待合并。
 - `MERGING`：正在将成果合入父节点 Merge Buffer 并运行自动验收。
 - `COMPLETED`：自身产物已通过验证并成功合并入父节点 Merge Buffer（Root 节点完成即进入 `COMPLETED`）。
 - `FAILED`：执行失败或验收未通过，等待父节点决定重试、`REPLAN` 或剪枝。
@@ -39,17 +40,18 @@
 | 当前状态 | 允许迁移到的目标状态 |
 | --- | --- |
 | `PENDING` | `RUNNING`, `PAUSED`, `CANCELLED` |
-| `RUNNING` | `WAITING_CHILDREN`, `PAUSED`, `ESCALATED`, `MERGING`, `COMPLETED`, `FAILED`, `CANCELLED` |
-| `WAITING_CHILDREN` | `RUNNING`, `PAUSED`, `ESCALATED`, `MERGING`, `FAILED`, `CANCELLED` |
+| `RUNNING` | `WAITING_CHILDREN`, `PAUSED`, `ESCALATED`, `READY_TO_MERGE`, `COMPLETED`, `FAILED`, `CANCELLED` |
+| `WAITING_CHILDREN` | `RUNNING`, `PAUSED`, `ESCALATED`, `READY_TO_MERGE`, `FAILED`, `CANCELLED` |
 | `PAUSED` | `RUNNING`, `WAITING_CHILDREN`, `CANCELLED` |
 | `ESCALATED` | `RUNNING`, `WAITING_CHILDREN`, `PAUSED`, `FAILED`, `CANCELLED` |
+| `READY_TO_MERGE` | `MERGING`, `RUNNING`, `WAITING_CHILDREN`, `PAUSED`, `ESCALATED`, `FAILED`, `CANCELLED` |
 | `MERGING` | `COMPLETED`, `FAILED`, `ESCALATED`, `CANCELLED` |
 | `FAILED` | `RUNNING`（仅当 `retry_count < max_retries` 或经 `REPLAN`）, `ESCALATED`, `CANCELLED` |
 | `COMPLETED` | *(终态，禁止迁移)* |
 | `CANCELLED` | *(终态，禁止迁移)* |
 
 ### 派生护栏（Spawn Invariants）
-1. 只有处于 `RUNNING` 或 `WAITING_CHILDREN` 的节点可以派生子节点；处于 `PAUSED`、`ESCALATED`、`CANCELLED`、`COMPLETED`、`FAILED`、或已标记 `terminating=true` 的节点**严格禁止派生**。
+1. 只有处于 `RUNNING`、`WAITING_CHILDREN` 或 `READY_TO_MERGE` 的非叶节点可以派生子节点；处于 `PAUSED`、`ESCALATED`、`CANCELLED`、`COMPLETED`、`FAILED`、或已标记 `terminating=true` 的节点**严格禁止派生**。
 2. `leaf` 角色节点或 `node.depth >= run.max_depth` 时，**严格禁止派生**。
 3. 子节点的 `allowed_paths` 必须是父节点 `allowed_paths` 的子集（当父节点存在路径限制时），不允许子节点越权扩大写范围。
 
@@ -86,6 +88,10 @@
 ---
 
 ## 5. 递归 Merge Buffer 与越界检查
+
+只有 `READY_TO_MERGE` 节点可以发起合并。派发与合并都先获取父缓冲区文件锁，再获取 Run 文件锁。验收期间释放 Run 锁，保留缓冲区锁。开始前将父缓冲区 HEAD 和 `MERGING` 状态一起写入 SQLite。结束时在同一事务内记账、更新节点状态、删除待处理记录。
+
+`resume` 只回滚已释放缓冲区锁的未完成合并，保留中断节点的工作文件和提交。回滚失败时保留记录并禁止最终合入。仅当 Root 处于 `RUNNING`、无活跃进程、所有子节点均为 `COMPLETED` 或 `CANCELLED`、无待处理合并或未解决的 L1–L4 事件时才允许 `finalize`。L0 仅记录事件。
 
 每个子节点向父节点提交（`atree submit` / `atree merge`）必须依次通过四道确定性关卡：
 

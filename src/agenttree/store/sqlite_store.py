@@ -108,6 +108,22 @@ CREATE TABLE IF NOT EXISTS events (
 
 CREATE INDEX IF NOT EXISTS idx_events_run_seq ON events(run_id, seq);
 
+CREATE TABLE IF NOT EXISTS pending_merges (
+    run_id TEXT NOT NULL,
+    parent_node_id TEXT NOT NULL,
+    child_node_id TEXT NOT NULL,
+    savepoint_commit TEXT NOT NULL,
+    PRIMARY KEY (run_id, parent_node_id),
+    FOREIGN KEY (run_id, child_node_id) REFERENCES nodes(run_id, node_id)
+);
+
+CREATE TABLE IF NOT EXISTS model_cooldowns (
+    run_id TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (run_id, model)
+);
+
 CREATE TABLE IF NOT EXISTS merges (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     run_id TEXT NOT NULL,
@@ -712,6 +728,27 @@ class SQLiteTreeStore:
             )
             return plan.affected_bottom_up
 
+    def pending_merges(self, run_id: str) -> dict[str, tuple[str, str]]:
+        """Map parent to (child, pre-merge HEAD), including interrupted trials."""
+        with self._read_conn() as conn:
+            rows = conn.execute("SELECT * FROM pending_merges WHERE run_id = ?", (run_id,))
+            return {row["parent_node_id"]: (row["child_node_id"], row["savepoint_commit"]) for row in rows}
+
+    def begin_merge(self, run_id: str, parent: str, child: str, savepoint: str) -> None:
+        with self._write_tx() as conn:
+            changed = conn.execute(
+                """UPDATE nodes SET status='MERGING', updated_at=?
+                   WHERE run_id=? AND node_id=? AND parent_id=? AND status='READY_TO_MERGE'
+                   AND terminating=0""", (_utc_iso(), run_id, child, parent),
+            )
+            if not changed.rowcount:
+                raise InvariantViolationError(f"{child} is not ready to merge")
+            conn.execute("INSERT INTO pending_merges VALUES (?, ?, ?, ?)", (run_id, parent, child, savepoint))
+            self._append_event(
+                conn, run_id=run_id, node_id=child, event_type="NODE_TRANSITION",
+                payload={"from": "READY_TO_MERGE", "to": "MERGING", "savepoint_commit": savepoint},
+            )
+
     def record_merge(
         self,
         *,
@@ -722,6 +759,7 @@ class SQLiteTreeStore:
         merge_commit: str | None = None,
         savepoint_commit: str | None = None,
         details: dict[str, Any] | None = None,
+        finish_trial: bool = False,
     ) -> int:
         if status not in VALID_MERGE_STATUSES:
             raise InvariantViolationError(
@@ -744,6 +782,27 @@ class SQLiteTreeStore:
                 )
 
             now = _utc_iso()
+            if finish_trial:
+                cleared = conn.execute(
+                    """DELETE FROM pending_merges WHERE run_id=? AND parent_node_id=?
+                       AND child_node_id=? AND savepoint_commit=?""",
+                    (run_id, parent_node_id, child_node_id, savepoint_commit),
+                )
+                if not cleared.rowcount:
+                    raise InvariantViolationError("Missing or mismatched merge journal")
+                current = nodes[child_node_id].status
+                if current == NodeStatus.MERGING:
+                    target = NodeStatus.COMPLETED if status == "MERGED" else NodeStatus.FAILED
+                    conn.execute(
+                        "UPDATE nodes SET status=?, updated_at=? WHERE run_id=? AND node_id=?",
+                        (target.value, now, run_id, child_node_id),
+                    )
+                    self._append_event(
+                        conn, run_id=run_id, node_id=child_node_id, event_type="NODE_TRANSITION",
+                        payload={"from": current.value, "to": target.value, "reason": status},
+                    )
+                elif status == "MERGED":
+                    raise InvariantViolationError(f"Cannot accept merge from {current.value}")
             cur = conn.execute(
                 """
                 INSERT INTO merges (
@@ -789,6 +848,15 @@ class SQLiteTreeStore:
                 raise NodeNotFoundError(
                     f"Telemetry node {telemetry.node_id!r} not found in run {telemetry.run_id!r}"
                 )
+            # Serialize terminal accounting across the process owner and remote pruning CLI.
+            if telemetry.outcome != "IN_PROGRESS":
+                previous = conn.execute(
+                    """SELECT id FROM telemetry WHERE run_id=? AND node_id=? AND attempt=?
+                       AND json_extract(payload_json, '$.outcome') != 'IN_PROGRESS' LIMIT 1""",
+                    (telemetry.run_id, telemetry.node_id, telemetry.attempt),
+                ).fetchone()
+                if previous:
+                    return int(previous["id"])
             cur = conn.execute(
                 """
                 INSERT INTO telemetry (run_id, node_id, attempt, payload_json, recorded_at)
@@ -842,7 +910,10 @@ class SQLiteTreeStore:
             now = _utc_iso()
             # If node was FAILED or PAUSED (e.g. quota exhausted), resume to RUNNING upon handoff
             next_status = node.status
-            if node.status in (NodeStatus.FAILED, NodeStatus.PAUSED, NodeStatus.ESCALATED):
+            if node.status in (
+                NodeStatus.FAILED, NodeStatus.PAUSED, NodeStatus.ESCALATED,
+                NodeStatus.READY_TO_MERGE, NodeStatus.WAITING_CHILDREN,
+            ):
                 next_status = NodeStatus.RUNNING
 
             # Always advance retry_count on handoff so successor telemetry gets a distinct attempt slot

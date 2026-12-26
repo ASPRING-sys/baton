@@ -13,29 +13,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture(autouse=True)
-def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Both the CLI subprocesses and the in-process demo inherit this environment.
-    for key in list(os.environ):
-        if key.startswith(("ATREE_", "GIT_")):
-            monkeypatch.delenv(key)
-    monkeypatch.setenv("ATREE_CONFIG_PATH", str(tmp_path / "config.yaml"))
-    monkeypatch.setenv("ATREE_WORKTREES_ROOT", str(tmp_path / "wt"))
-    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))
-    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
-    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "AgentTree Tests")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "tests@example.invalid")
-
-
-def _git(directory: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=directory, capture_output=True, text=True,
-        encoding="utf-8", check=True, timeout=30,
-    ).stdout.strip()
+from tests.test_e2e_hardening import _Run, _cli, _git, isolated_environment  # noqa: F401
 
 
 def _cli_argv(repo: Path, command: str, *args: str) -> list[str]:
@@ -50,29 +28,8 @@ def _run_cli(repo: Path, command: str, *args: str, timeout: float = 60.0) -> sub
     )
 
 
-def _cli(repo: Path, command: str, *args: str, code: int = 0, timeout: float = 60.0) -> str:
-    proc = _run_cli(repo, command, *args, timeout=timeout)
-    assert proc.returncode == code, (proc.args, proc.stdout, proc.stderr)
-    return proc.stdout
-
-
-class _Run:
-    def __init__(self, tmp_path: Path):
-        self.repo = tmp_path / "repo"
-        self.repo.mkdir(exist_ok=True)
-        session = json.loads(_cli(
-            self.repo, "init-run", "--goal", "Test real worker lifecycle", "--root-agent", "codex",
-        ))
-        self.rid = session["run_id"]
-        self.buffer = tmp_path / "wt" / self.rid / "root" / "buffer"
-        assert self.buffer.is_dir()
-
-    def command(self, command: str, *args: str, code: int = 0, timeout: float = 60.0) -> dict:
-        return json.loads(_cli(self.repo, command, "--run-id", self.rid, *args, code=code, timeout=timeout))
-
-    def node(self, node_id: str) -> dict:
-        view = self.command("tree", "--json")
-        return next(n for n in view["nodes"] if n["node_id"] == node_id)
+def _node(run: _Run, node_id: str) -> dict:
+    return next(n for n in run.command("tree", "--json")["nodes"] if n["node_id"] == node_id)
 
 
 def _wait_for(predicate, timeout: float, message: str):
@@ -143,6 +100,8 @@ def _terminate_pid(pid: int) -> None:
 
 
 def _reap_spawn_jobs(spawn: subprocess.Popen[str], pid_file: Path, spawn_done: bool) -> None:
+    if spawn_done:
+        return
     pids = _read_pids(pid_file)
     if pids is not None:
         for pid in pids:
@@ -189,7 +148,7 @@ def test_cli_live_process_resume_guards_merge_and_kill_reaps_process_tree(tmp_pa
         )
 
         def running_live_node() -> dict | None:
-            node = run.node("n-live")
+            node = _node(run, "n-live")
             if node["status"] == "RUNNING" and node["live_process"] is True:
                 return node
             return None
@@ -204,7 +163,7 @@ def test_cli_live_process_resume_guards_merge_and_kill_reaps_process_tree(tmp_pa
         resumed = json.loads(_cli(run.repo, "resume"))
         assert resumed["run_id"] == run.rid
         assert "n-live" not in resumed["recovered_nodes"]
-        node = run.node("n-live")
+        node = _node(run, "n-live")
         assert node["status"] == "RUNNING" and node["live_process"] is True
 
         # Merging before the worker finishes must fail without touching the merge buffer.
@@ -215,7 +174,7 @@ def test_cli_live_process_resume_guards_merge_and_kill_reaps_process_tree(tmp_pa
         assert merge_proc.returncode != 0, (merge_proc.stdout, merge_proc.stderr)
         assert _git(run.buffer, "rev-parse", "HEAD") == buffer_head
         assert not _git(run.buffer, "status", "--porcelain")
-        assert run.node("n-live")["status"] == "RUNNING"
+        assert _node(run, "n-live")["status"] == "RUNNING"
 
         # KILL must terminate both the worker and its grandchild within 6 seconds.
         kill_started = time.monotonic()
@@ -254,27 +213,17 @@ def test_cli_live_process_resume_guards_merge_and_kill_reaps_process_tree(tmp_pa
 def test_cli_resume_preserves_ready_to_merge_head_and_output_until_merge(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     content = "def greeting():\n    return 'hello'\n"
-    prompt = json.dumps({"mode": "write_only", "file": "pkg/output.py", "content": content})
-    spawn_proc = _run_cli(
-        run.repo, "spawn", "--run-id", run.rid, "--node-id", "n-out",
-        "--model", "mock", "--role", "leaf", "--title", "n-out",
-        "--goal", "Write output", "--allow", "pkg/output.py", "--prompt", prompt,
-    )
-    assert spawn_proc.returncode == 0, (spawn_proc.stdout, spawn_proc.stderr)
-    spawned = json.loads(spawn_proc.stdout)
-    assert spawned["exit_code"] == 0 and not spawned["timed_out"]
-    assert spawned["status"] == "READY_TO_MERGE"
-    work = Path(spawned["worktree_path"])
+    work = run.spawn("n-out", "pkg/output.py", content)
     work_head = _git(work, "rev-parse", "HEAD")
     buffer_head = _git(run.buffer, "rev-parse", "HEAD")
     assert _git(work, "show", "HEAD:pkg/output.py") == content.strip()
     assert not _git(work, "status", "--porcelain")
-    assert run.node("n-out")["status"] == "READY_TO_MERGE"
+    assert _node(run, "n-out")["status"] == "READY_TO_MERGE"
 
     # A fresh CLI resume must neither reset the ready worktree nor drop its committed output.
     resumed = json.loads(_cli(run.repo, "resume", "--run-id", run.rid))
     assert "n-out" not in resumed["recovered_nodes"]
-    assert run.node("n-out")["status"] == "READY_TO_MERGE"
+    assert _node(run, "n-out")["status"] == "READY_TO_MERGE"
     assert _git(work, "rev-parse", "HEAD") == work_head
     assert _git(work, "show", "HEAD:pkg/output.py") == content.strip()
     assert (work / "pkg/output.py").read_text(encoding="utf-8") == content
@@ -286,4 +235,4 @@ def test_cli_resume_preserves_ready_to_merge_head_and_output_until_merge(tmp_pat
     assert merged["merge_commit"] == _git(run.buffer, "rev-parse", "HEAD")
     assert _git(run.buffer, "show", "HEAD:pkg/output.py") == content.strip()
     assert (run.buffer / "pkg/output.py").read_text(encoding="utf-8") == content
-    assert run.node("n-out")["status"] == "COMPLETED"
+    assert _node(run, "n-out")["status"] == "COMPLETED"
