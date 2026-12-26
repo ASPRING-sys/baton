@@ -39,6 +39,23 @@ class CustomProviderSpec(BaseModel):
     quota_patterns: list[str] = Field(default_factory=list)
 
 
+class MediaProviderSpec(BaseModel):
+    """Machine-level declaration for a declarative multimodal media provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    modality: Literal["image", "video", "audio"]
+    kind: Literal[
+        "http_openai_image", "http_generic", "cli", "agy_image", "mock"
+    ] = "http_generic"
+    endpoint: str | None = None
+    command: list[str] = Field(default_factory=list)
+    model: str = ""
+    api_key_env: str | None = None
+    tier: Literal[1, 2, 3] = 1
+    quota_patterns: list[str] = Field(default_factory=list)
+
+
 class GlobalConfig(BaseModel):
     """Machine-level default routing, concurrency, and bootstrap preferences."""
 
@@ -75,6 +92,7 @@ class GlobalConfig(BaseModel):
     max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
     default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
     custom_providers: dict[str, CustomProviderSpec] = Field(default_factory=dict)
+    media_providers: dict[str, MediaProviderSpec] = Field(default_factory=dict)
 
     def to_run_policy(
         self,
@@ -443,6 +461,7 @@ def detect_local_adapters(
         "disabled_by_config": disabled_by_config,
         "desktop_harnesses": desktop_harnesses,
         "custom_providers": sorted(cfg.custom_providers.keys()),
+        "media_providers": sorted(cfg.media_providers.keys()),
         "recommended_routing": {
             "leaf": {"model": leaf_model, "effort": cfg.default_leaf_effort.value},
             "heavy": {"model": heavy_model, "effort": cfg.heavy_task_effort.value},

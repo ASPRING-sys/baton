@@ -23,6 +23,8 @@ CANONICAL_THINKING_TIERS: tuple[ThinkingTier, ...] = (
     "deep",
     "extreme",
 )
+Modality = Literal["code", "image", "video", "audio"]
+VALID_MODALITIES: tuple[Modality, ...] = ("code", "image", "video", "audio")
 
 _LOW = EffortLevel.LOW
 _MEDIUM = EffortLevel.MEDIUM
@@ -49,6 +51,7 @@ class ComputeProfile(BaseModel):
     provider: ModelKind
     provider_model_arg: str | None = None
     tier: Literal[1, 2, 3]
+    modality: Modality = "code"
     supported_efforts: tuple[EffortLevel, ...] = ()
     effort_map: dict[ThinkingTier, EffortLevel | None]
     default_effort: EffortLevel | None = None
@@ -251,6 +254,22 @@ BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
     ),
 )
 
+BUILTIN_MEDIA_PROFILES: tuple[ComputeProfile, ...] = (
+    ComputeProfile(
+        profile_id="agy/nano-banana",
+        harness="agy",
+        model_name="Nano-Banana (Image)",
+        provider=ModelKind.ANTIGRAVITY,
+        provider_model_arg="nano-banana",
+        tier=1,
+        modality="image",
+        supported_efforts=(),
+        effort_map=dict(_FIXED_EFFORT_MAP),
+        default_effort=None,
+        aliases=("nano-banana", "agy-image", "image"),
+    ),
+)
+
 _PRIMARY_PROFILE_BY_PROVIDER: dict[ModelKind, str] = {
     ModelKind.DSH_PRO: "dsh/deepseek-v4-pro",
     ModelKind.DSH: "dsh/deepseek-v4.1-flash",
@@ -326,10 +345,66 @@ def _custom_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
     )
 
 
+def _media_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
+    if isinstance(spec, ComputeProfile):
+        return spec
+    if isinstance(spec, Mapping):
+        modality_raw = spec.get("modality", "image")
+        kind_raw = spec.get("kind", "http_generic")
+        tier_raw: Any = spec.get("tier", 1)
+        model_raw = spec.get("model", "")
+    else:
+        modality_raw = getattr(spec, "modality", "image")
+        kind_raw = getattr(spec, "kind", "http_generic")
+        tier_raw = getattr(spec, "tier", 1)
+        model_raw = getattr(spec, "model", "")
+
+    modality = str(modality_raw) if str(modality_raw) in VALID_MODALITIES else "image"
+    if modality == "code":
+        return None
+    kind = str(kind_raw)
+    try:
+        tier = int(tier_raw)
+    except (TypeError, ValueError):
+        tier = 1
+    if tier not in (1, 2, 3):
+        tier = 1
+
+    if kind == "agy_image":
+        provider = ModelKind.ANTIGRAVITY
+    elif kind == "mock":
+        provider = ModelKind.MOCK
+    else:
+        try:
+            provider = ModelKind(name.split("/", 1)[0])
+        except ValueError:
+            provider = ModelKind.MOCK
+
+    model_text = str(model_raw).strip()
+    harness = name.split("/", 1)[0] if "/" in name else "media"
+    model_name = model_text or (name.split("/", 1)[-1] if "/" in name else name)
+    return ComputeProfile(
+        profile_id=name,
+        harness=harness,
+        model_name=model_name,
+        provider=provider,
+        provider_model_arg=model_text or None,
+        tier=tier,  # type: ignore[arg-type]
+        modality=modality,  # type: ignore[arg-type]
+        supported_efforts=(),
+        effort_map=dict(_FIXED_EFFORT_MAP),
+        default_effort=None,
+        aliases=(name,) if name != model_name else (),
+    )
+
+
 def list_installed_profiles(
     available_models: Sequence[ModelKind | str],
     *,
     custom_providers: Mapping[str, Any] | None = None,
+    media_providers: Mapping[str, Any] | None = None,
+    include_media: bool = False,
+    modality: Modality | None = None,
 ) -> list[ComputeProfile]:
     """Return installed builtin profiles ordered by ``(tier, profile_index)``.
 
@@ -338,12 +413,18 @@ def list_installed_profiles(
     """
 
     installed = _coerce_available_models(available_models)
+    include_media = include_media or modality in ("image", "video", "audio")
     indexed: list[tuple[int, int, ComputeProfile]] = []
     for index, profile in enumerate(BUILTIN_PROFILES):
         if profile.provider is ModelKind.MOCK and "mock" not in installed:
             continue
         if profile.provider.value.casefold() in installed:
             indexed.append((profile.tier, index, profile))
+    if include_media:
+        offset = len(BUILTIN_PROFILES)
+        for index, profile in enumerate(BUILTIN_MEDIA_PROFILES):
+            if profile.provider.value.casefold() in installed:
+                indexed.append((profile.tier, offset + index, profile))
     indexed.sort(key=lambda item: (item[0], item[1]))
     result = [profile for _tier, _index, profile in indexed]
 
@@ -352,6 +433,13 @@ def list_installed_profiles(
             custom = _custom_profile_from_spec(str(name), spec)
             if custom is not None and custom not in result:
                 result.append(custom)
+    if include_media and media_providers:
+        for name, spec in media_providers.items():
+            media = _media_profile_from_spec(str(name), spec)
+            if media is not None and media not in result:
+                result.append(media)
+    if modality is not None:
+        result = [p for p in result if p.modality == modality]
     return result
 
 
@@ -694,6 +782,7 @@ def format_pool_table(
     active_profile_id: str | None = None,
     active_effort: EffortLevel | None = None,
     disabled_providers: Collection[str] = (),
+    show_modality: bool = False,
 ) -> str:
     """Render a crisp aligned table of catalog profiles and live pool status."""
 
@@ -703,8 +792,12 @@ def format_pool_table(
         if (p.value if isinstance(p, ModelKind) else str(p)).strip()
     }
 
-    header = ("#", "Harness / Model", "Tier", "Native Efforts", "Status")
-    rows: list[tuple[str, str, str, str, str]] = []
+    include_modality = show_modality or any(p.modality != "code" for p in profiles)
+    if include_modality:
+        header = ("#", "Harness / Model", "Tier", "Modality", "Native Efforts", "Status")
+    else:
+        header = ("#", "Harness / Model", "Tier", "Native Efforts", "Status")
+    rows: list[tuple[str, ...]] = []
     for idx, profile in enumerate(profiles, start=1):
         status = _status_label(
             profile,
@@ -713,15 +806,18 @@ def format_pool_table(
             active_effort,
             disabled_set,
         )
-        rows.append(
-            (
-                str(idx),
-                profile.display_name,
-                str(profile.tier),
-                profile.native_efforts_label,
-                status,
-            )
+        cells: tuple[str, ...] = (
+            str(idx),
+            profile.display_name,
+            str(profile.tier),
         )
+        if include_modality:
+            cells = cells + (profile.modality,)
+        cells = cells + (
+            profile.native_efforts_label,
+            status,
+        )
+        rows.append(cells)
 
     widths = [len(col) for col in header]
     for row in rows:
