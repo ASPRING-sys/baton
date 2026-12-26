@@ -209,6 +209,11 @@ _CLI_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "Google Gemini CLI",
     ),
     (
+        "agy",
+        ("agy", "agy.exe", "agy.cmd"),
+        "Google Antigravity CLI",
+    ),
+    (
         "qwen",
         ("qwen", "qwen.cmd", "qwen.exe", "qwen.bat", "qwen.ps1"),
         "Qwen Code CLI",
@@ -392,6 +397,7 @@ def discover_local_ecosystem(
     localappdata = _safe_env_path("LOCALAPPDATA")
     if localappdata is not None:
         add_root(localappdata / "Programs", "local-programs", 3)
+        add_root(localappdata / "agy" / "bin", "agy-bin", 0)
 
     add_root(Path.home() / ".local" / "bin", "local-bin", 0)
     add_root(Path.home() / ".cargo" / "bin", "cargo-bin", 0)
@@ -446,6 +452,11 @@ def discover_local_ecosystem(
         if app_name == "antigravity" and localappdata is not None:
             known_candidates.append(
                 localappdata / "Programs" / "Antigravity" / "Antigravity.exe"
+            )
+        if app_name == "agy" and localappdata is not None:
+            agy_bin = localappdata / "agy" / "bin"
+            known_candidates.extend(
+                [agy_bin / "agy.exe", agy_bin / "agy.cmd", agy_bin / "agy"]
             )
         for candidate in known_candidates:
             try:

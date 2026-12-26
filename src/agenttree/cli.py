@@ -173,7 +173,16 @@ def _invoke_commander_cli(
             update={"model": model, "effort": effort, "role": NodeRole.ROOT}
         )
         adapter = get_adapter(model)
-        prepared = adapter.prepare(exec_node, worktree, prompt)
+        base_env: dict[str, str] | None = None
+        profile_id = getattr(session, "commander_profile_id", None)
+        if profile_id:
+            profile = resolve_profile(str(profile_id))
+            if profile is not None and profile.provider_model_arg:
+                base_env = {
+                    **os.environ,
+                    "ATREE_MODEL_OVERRIDE": profile.provider_model_arg,
+                }
+        prepared = adapter.prepare(exec_node, worktree, prompt, base_env=base_env)
         proc = subprocess.run(
             prepared.cmd,
             cwd=str(worktree),
@@ -511,6 +520,7 @@ def _pool_model_kinds() -> list[ModelKind]:
         ModelKind.QWEN,
         ModelKind.KIMI,
         ModelKind.GEMINI,
+        ModelKind.ANTIGRAVITY,
     ]
 
 
@@ -777,6 +787,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print("- Detected CLIs:")
     for key, value in detected.items():
         print(f"    {key}: {value}")
+    if (
+        "antigravity" in desktop_harnesses
+        and detected.get("agy_cmd") == "not found"
+    ):
+        print(
+            "- Tip: Antigravity CLI (`agy`) was not found. Install it with: "
+            "irm https://antigravity.google/cli/install.ps1 | iex, then run `agy login`."
+        )
     print(f"- Available models: {', '.join(adapter_info['available_models'])}")
     if adapter_info["disabled_by_config"]:
         print(
@@ -1434,7 +1452,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument(
         "--model",
         required=True,
-        choices=["mock", "codex", "claude", "dsh", "dsh_pro", "qwen", "kimi", "gemini"],
+        choices=[
+            "mock",
+            "codex",
+            "claude",
+            "dsh",
+            "dsh_pro",
+            "qwen",
+            "kimi",
+            "gemini",
+            "antigravity",
+        ],
     )
     p_spawn.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_spawn.add_argument("--title", required=True)
