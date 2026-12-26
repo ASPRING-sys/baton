@@ -58,10 +58,11 @@ from agenttree.state_machine import (
 )
 from agenttree.store import InvariantViolationError, SQLiteTreeStore
 from agenttree.supervisor import ExecutionResult
-from agenttree.supervisor.adapters import get_adapter, is_codex_quota_exhausted
+from agenttree.supervisor.adapters import get_adapter
 from agenttree.supervisor.job_windows import ManagedProcessTree
 from agenttree.supervisor.locks import FileMutex
 from agenttree.worktree import GitWorktreeManager, MergeResult
+from agenttree.resilience import is_provider_quota_exhausted
 
 
 def generate_run_id() -> str:
@@ -1560,8 +1561,17 @@ class TreeRuntime:
         node = self.store.get_node(run_id, node_id)
         if node is None or node.model != ModelKind.CODEX:
             return None
-        if not is_codex_quota_exhausted(exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail):
+        if not is_provider_quota_exhausted(
+            ModelKind.CODEX, exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail
+        ):
             return None
+        self.mark_model_cooled_down(
+            run_id,
+            node.model,
+            error_kind="QUOTA_COOLDOWN",
+            stdout=exec_res.stdout_tail,
+            stderr=exec_res.stderr_tail,
+        )
         return self.handoff_node(
             run_id=run_id,
             node_id=node_id,
