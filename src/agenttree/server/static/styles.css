@@ -264,6 +264,7 @@ html, body {
   flex-shrink: 0;
 }
 .btn:hover { filter: brightness(1.12); }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
 .btn-primary { background: linear-gradient(135deg, #2563eb, #0891b2); color: #fff; }
 .btn-accent { background: rgba(139, 92, 246, 0.22); border-color: rgba(139, 92, 246, 0.5); color: #ede9fe; }
 .btn-ghost { background: transparent; border-color: var(--border-strong); color: var(--text-muted); }
@@ -334,6 +335,7 @@ html, body {
 .legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .swatch { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
 .sw-merged { background: var(--emerald); }
+.sw-ready { background: var(--blue); }
 .sw-running { background: var(--cyan); }
 .sw-overlap { background: var(--amber); }
 .sw-escalated { background: var(--rose); }
@@ -368,6 +370,7 @@ html, body {
   transition: stroke 0.2s ease, stroke-width 0.15s ease;
 }
 .edge-merged { stroke: var(--emerald); }
+.edge-ready { stroke: var(--blue); stroke-width: 3; }
 .edge-running { stroke: var(--cyan); }
 .edge-overlap { stroke: var(--amber); stroke-dasharray: 6 4; }
 .edge-escalated { stroke: var(--rose); stroke-width: 3; }
@@ -421,6 +424,7 @@ html, body {
   box-shadow: 0 0 0 2px rgba(6, 182, 212, 0.25), 0 12px 28px rgba(0, 0, 0, 0.52);
 }
 .node-card.st-COMPLETED { border-color: rgba(16, 185, 129, 0.65); }
+.node-card.st-READY_TO_MERGE { border-color: rgba(59, 130, 246, 0.78); }
 .node-card.st-ESCALATED, .node-card.st-FAILED { border-color: rgba(244, 63, 94, 0.82); }
 .node-card.st-PAUSED { border-color: rgba(245, 158, 11, 0.72); }
 .node-card.st-CANCELLED { opacity: 0.6; border-style: dashed; }
@@ -582,6 +586,7 @@ html, body {
 }
 .sc-RUNNING, .sc-WAITING_CHILDREN, .sc-MERGING { background: rgba(6, 182, 212, 0.18); color: #67e8f9; }
 .sc-COMPLETED { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.sc-READY_TO_MERGE { background: rgba(59, 130, 246, 0.24); color: #bfdbfe; }
 .sc-PAUSED { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
 .sc-ESCALATED, .sc-FAILED { background: rgba(244, 63, 94, 0.22); color: #fda4af; }
 .sc-CANCELLED, .sc-PENDING { background: rgba(100, 116, 139, 0.22); color: #cbd5e1; }

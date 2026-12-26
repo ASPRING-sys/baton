@@ -45,6 +45,7 @@ const STATUS_ZH = {
   PAUSED: "已暂停",
   ESCALATED: "已上报异常",
   MERGING: "合并验收中",
+  READY_TO_MERGE: "可合入",
   COMPLETED: "已完成",
   FAILED: "失败",
   CANCELLED: "已剪枝",
@@ -194,6 +195,7 @@ function edgeHealthClass(child) {
   if ((child.sibling_overlaps && child.sibling_overlaps.length > 0) || child.status === "PAUSED") {
     return "edge-overlap";
   }
+  if (child.status === "READY_TO_MERGE") return "edge-ready";
   if (child.status === "COMPLETED") return "edge-merged";
   return "edge-running";
 }
@@ -249,12 +251,67 @@ function renderSummaryBar() {
   `;
 }
 
+function getFinalizeBlockers() {
+  const tree = state.tree;
+  if (!tree || !tree.nodes || !tree.nodes.length) {
+    return ["尚未加载树数据"];
+  }
+  const blockers = [];
+  const root =
+    tree.nodes.find((n) => n.node_id === "root") ||
+    tree.nodes.find((n) => n.role === "root") ||
+    tree.nodes.find((n) => !n.parent_id);
+  if (!root) {
+    blockers.push("找不到根节点");
+  } else if (root.status !== "RUNNING") {
+    blockers.push(
+      `根节点必须处于执行中（RUNNING），当前为 ${STATUS_ZH[root.status] || root.status}`
+    );
+  }
+
+  const pending = tree.pending_escalations || [];
+  if (pending.length > 0) {
+    blockers.push(`仍有 ${pending.length} 个待裁决异常未解决`);
+  }
+
+  const rootId = root ? root.node_id : null;
+  const nonRoot = tree.nodes.filter((n) => n.node_id !== rootId);
+  const unfinished = nonRoot.filter(
+    (n) => n.status !== "COMPLETED" && n.status !== "CANCELLED"
+  );
+  if (unfinished.length > 0) {
+    const failed = unfinished.filter((n) => n.status === "FAILED");
+    const others = unfinished.filter((n) => n.status !== "FAILED");
+    if (failed.length > 0) {
+      blockers.push(
+        `失败节点须先显式取消: ${failed.map((n) => n.node_id).join(", ")}`
+      );
+    }
+    if (others.length > 0) {
+      const labels = others.map((n) => `${n.node_id}(${n.status})`).join(", ");
+      blockers.push(`存在未完成/未取消的非根节点: ${labels}`);
+    }
+  }
+  return blockers;
+}
+
+function syncFinalizeControl() {
+  const btn = $("btn-finalize-run");
+  if (!btn) return;
+  const blockers = getFinalizeBlockers();
+  btn.disabled = blockers.length > 0;
+  btn.title = blockers.length
+    ? `无法合入主分支：${blockers.join("；")}`
+    : "人工确认后将已验收的 root/buffer 合入主分支";
+}
+
 function renderTree() {
   const nodesLayer = $("nodes-layer");
   const svg = $("edges-svg");
   const emptyState = $("empty-state");
 
   renderSummaryBar();
+  syncFinalizeControl();
 
   if (!state.tree || !state.tree.nodes.length) {
     nodesLayer.innerHTML = "";
@@ -521,7 +578,7 @@ function renderInspectorContract(detail) {
   const nodeObj = state.tree?.nodes?.find((n) => n.node_id === detail.node_id);
   const tok = nodeObj?.token_usage || { input_tokens: 0, output_tokens: 0, total_tokens: 0, wasted_tokens: 0, attempts: 0, rework_attempts: 0, by_model: {} };
   const handoffs = nodeObj?.handoffs || [];
-  const canMerge = detail.node_id !== "root" && detail.status === "RUNNING";
+  const canMerge = detail.node_id !== "root" && detail.status === "READY_TO_MERGE";
   const canHandoff = detail.status !== "COMPLETED" && detail.status !== "CANCELLED";
 
   const handoffHistoryHtml = handoffs.length
@@ -581,7 +638,9 @@ function renderInspectorContract(detail) {
 
   const canSpawnChild =
     (nodeObj?.role === "root" || nodeObj?.role === "manager") &&
-    (detail.status === "RUNNING" || detail.status === "WAITING_CHILDREN");
+    (detail.status === "READY_TO_MERGE" ||
+      detail.status === "RUNNING" ||
+      detail.status === "WAITING_CHILDREN");
 
   const spawnChildHtml = canSpawnChild
     ? `
@@ -1041,6 +1100,12 @@ function initInteractions() {
 
   $("btn-finalize-run").addEventListener("click", async () => {
     if (!state.currentRunId || !state.tree) return;
+    const blockers = getFinalizeBlockers();
+    if (blockers.length > 0) {
+      toast(`无法合入主分支: ${blockers.join("；")}`, true);
+      syncFinalizeControl();
+      return;
+    }
     const baseBranch = state.tree.base_branch || "main";
     const ok = window.confirm(
       `确认将 Run ${state.currentRunId} 已验收的 root/buffer 合入主分支 ${baseBranch} 吗？\n（仅在确认 Diff 与自动化测试通过后执行）`
@@ -1062,6 +1127,12 @@ function initInteractions() {
 
   $("btn-cleanup-run").addEventListener("click", async () => {
     if (!state.currentRunId) return;
+    const ok = window.confirm(
+      `确认清理 Run ${state.currentRunId} 的 Worktree 与临时分支吗？\n\n` +
+        `⚠️ 破坏性操作：所有活跃节点将被取消，临时分支及未合入的改动将被永久删除，且无法恢复。\n` +
+        `（仅保留效率历史记录）`
+    );
+    if (!ok) return;
     try {
       const res = await api(`/api/runs/${state.currentRunId}/cleanup`, { method: "POST" });
       state.tree = res.tree;
