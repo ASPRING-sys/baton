@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 from agenttree.models import EffortLevel, ModelKind, NodeRole, WriteMode
-from agenttree.resilience import is_provider_quota_exhausted, select_handoff_candidate
+from agenttree.resilience import (
+    classify_provider_error,
+    is_provider_quota_exhausted,
+    select_handoff_candidate,
+)
 
 
 def test_universal_quota_detection_for_codex_and_dsh():
@@ -128,3 +132,49 @@ def test_cooldown_and_all_exhausted_escalates_to_root():
     assert decision.strategy == "EXHAUSTED_NO_CANDIDATE"
     assert decision.to_model is None
     assert decision.requires_escalation is True
+
+
+def test_codex_cli_flag_deprecation_warning_does_not_mask_quota_cooldown():
+    stderr = (
+        "Warning: `-c/--config` for `model_reasoning_effort` is deprecated. "
+        "Use `--effort <LEVEL>` instead.\n"
+    )
+    stdout = (
+        '{"type":"error","message":"You\'ve hit your usage limit. '
+        'Upgrade to Pro or try again in 4 hours."}\n'
+    )
+    assert (
+        classify_provider_error(ModelKind.CODEX, 1, stdout, stderr)
+        == "QUOTA_COOLDOWN"
+    )
+    # Without quota error, a CLI flag deprecation warning is NOT MODEL_DEPRECATED.
+    assert (
+        classify_provider_error(ModelKind.CODEX, 1, "SyntaxError", stderr)
+        == "TASK_ERROR"
+    )
+
+
+def test_xhigh_peer_swap_prefers_high_over_max_to_prevent_overthinking():
+    decision = select_handoff_candidate(
+        failed_model=ModelKind.CODEX,
+        failed_effort=EffortLevel.XHIGH,
+        node_role=NodeRole.LEAF,
+        write_mode=WriteMode.WORKTREE_WRITE,
+        available_models=[ModelKind.CODEX, ModelKind.DSH_PRO, ModelKind.DSH],
+    )
+    assert decision.strategy == "PEER_SWAP"
+    assert decision.to_model == ModelKind.DSH_PRO
+    assert decision.to_effort == EffortLevel.HIGH
+    assert decision.requires_escalation is False
+
+    # Explicit MAX effort can still match MAX on peer swap.
+    max_decision = select_handoff_candidate(
+        failed_model=ModelKind.CODEX,
+        failed_effort=EffortLevel.MAX,
+        node_role=NodeRole.LEAF,
+        write_mode=WriteMode.WORKTREE_WRITE,
+        available_models=[ModelKind.CODEX, ModelKind.DSH_PRO],
+    )
+    assert max_decision.strategy == "PEER_SWAP"
+    assert max_decision.to_model == ModelKind.DSH_PRO
+    assert max_decision.to_effort == EffortLevel.MAX

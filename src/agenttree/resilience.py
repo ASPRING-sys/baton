@@ -44,8 +44,9 @@ ProviderErrorKind = Literal[
 ]
 
 _MODEL_DEPRECATED_PATTERN = re.compile(
-    r"\b404\b.*\bmodel\b|model_not_found|model.*deprecated|model.*does not exist|"
-    r"not supported.*model|模型已下架",
+    r"\b404\b.*\bmodel\b|model_not_found|model_deprecated|"
+    r"\bmodel\b(?:[\s:'\"`-]+[\w./-]+)?\s+(?:is|has been)\s+deprecated|"
+    r"\bmodel\b.*does not exist|not supported.*\bmodel\b|模型已下架",
     re.IGNORECASE,
 )
 
@@ -65,10 +66,10 @@ def classify_provider_error(
     if exit_code == 0:
         return "OK"
     combined = f"{stdout}\n{stderr}"
-    if _MODEL_DEPRECATED_PATTERN.search(combined) is not None:
-        return "MODEL_DEPRECATED"
     if is_provider_quota_exhausted(model, exit_code, stdout, stderr):
         return "QUOTA_COOLDOWN"
+    if _MODEL_DEPRECATED_PATTERN.search(combined) is not None:
+        return "MODEL_DEPRECATED"
     if _TRANSIENT_NETWORK_PATTERN.search(combined) is not None:
         return "TRANSIENT_NETWORK"
     return "TASK_ERROR"
@@ -183,11 +184,12 @@ def select_handoff_candidate(
         if model in eligible
     ]
 
-    # Step 1: same-tier peer swap.
+    # Step 1: same-tier peer swap (avoid auto-picking MAX unless failed effort was MAX).
     peers = [c for c in cands if c[2] == failed_tier]
     peers.sort(
         key=lambda c: (
             0 if c[1] == eff else 1,
+            1 if (c[1] == EffortLevel.MAX and eff != EffortLevel.MAX) else 0,
             _MODEL_PREF[c[0]],
             -_EFFORT_STRENGTH[c[1]],
         )
@@ -210,6 +212,7 @@ def select_handoff_candidate(
     weaker.sort(
         key=lambda c: (
             c[2],
+            1 if (c[1] == EffortLevel.MAX and eff != EffortLevel.MAX) else 0,
             -_EFFORT_STRENGTH[c[1]],
             _MODEL_PREF[c[0]],
         )

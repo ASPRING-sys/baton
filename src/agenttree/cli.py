@@ -412,6 +412,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         note=args.note,
         resume_with_adapter=args.resume,
         clean_rollback=args.clean_rollback,
+        timeout_s=args.timeout,
     )
     payload = {
         "run_id": run_id,
@@ -829,6 +830,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_handoff.add_argument("--note", default="")
     p_handoff.add_argument("--resume", action="store_true")
+    p_handoff.add_argument("--timeout", type=float, default=300.0)
     p_handoff.add_argument("--clean-rollback", dest="clean_rollback", action="store_true", default=None)
     p_handoff.add_argument("--keep-wip", dest="clean_rollback", action="store_false")
 
