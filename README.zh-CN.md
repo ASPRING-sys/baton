@@ -5,7 +5,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License: MIT"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-JSON--RPC%202.0-purple" alt="MCP: JSON-RPC 2.0"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.12.0-orange" alt="Version: 0.12.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
 </p>
 
 # AgentTree
@@ -28,7 +28,7 @@ you> 给我实现带查询计划、窗口函数和 40+ 单元测试的内存 SQL
 
 ---
 
-## 快速开始 — v0.12 单终端 Meta-Harness
+## 快速开始 — v0.13 单终端 Meta-Harness
 
 在**任意**项目目录中运行——全新的空目录**无需手动 `git init`，也无需先跑 `atree setup`**：
 
@@ -51,6 +51,15 @@ atree demo    # 零 API Key，10 秒交互式 GUI 演示
 - 把 **Root Commander 与所有 Worker 都保留在同一个终端内**，并支持**同终端实时 Root Failover**（Commander 额度撞墙时自动接替）。
 
 `atree pool` 是全局实时算力池的零 Token 被动视图。`atree demo` **无需任何 API Key** —— 它会启动一个确定性的零 Token 沙箱树，并在浏览器中打开交互式 3 层树与 Handoff 演示。`atree setup --install-mcp` 一键完成本地 CLI 探测、写入 `~/.agenttree/config.yaml` 并注册 MCP Server。
+
+### 接入本机各家 AI 算力（新手安装引导）
+
+| 供应商 / 模型 | 安装与登录（最多两步） | 说明 |
+| --- | --- | --- |
+| **DeepSeek DSH NEXT**（`V4-Pro` / `V4.1-Flash`） | 安装桌面端 App 并登录。 | **无需额外配置 CLI** —— AgentTree 自动探测并生成自包含 effort profiles。 |
+| **Google Antigravity CLI（`agy`）** —— `Gemini 4 Neon/Carbon/Helium/Hydrogen` 与 `Claude Opus/Sonnet 5.5` | **Windows PowerShell：** 运行 `irm https://antigravity.google/cli/install.ps1 \| iex`，打开一个**新**终端，再运行 `agy login`。<br>**macOS / Linux：** 从 `https://antigravity.google` 安装 `agy` CLI，然后运行 `agy login`。 | ⚠️ Google 已将个人 Google 账号从旧版 `gemini` CLI 迁移至 `agy` CLI —— 个人 Gemini 账号请使用 `agy`。 |
+| **OpenAI Codex CLI**（`GPT-6.3-Astra` / `GPT-6.2-Sol`） | `npm install -g @openai/codex` → `codex login` | 使用 OpenAI 账号登录。 |
+| **Claude Code / Qwen / Kimi / 旧版 Gemini CLI** | Claude Code：安装后运行 `claude` 登录 · Qwen：`npm install -g @qwen-code/qwen-code` 后运行 `qwen` · Kimi：安装 `kimi` CLI 后登录 · 旧版 Gemini：`npm install -g @google/gemini-cli` | 旧版 `@google/gemini-cli` 对个人用户现已需要 **Gemini API Key 或 Vertex AI** —— 建议优先使用上面的 `agy`。 |
 
 ### 模式 2 — <a id="native-mcp-server-integration"></a>原生 MCP Server 与 IDE Chat-First 集成
 
@@ -204,6 +213,7 @@ atree run --commander dsh/deepseek-v4.1-flash --effort fast "..."
 | **DeepSeek DSH NEXT**（V4-Pro） | `--profile headless --patch <自包含 overlay> --permission-mode <…> --approval-policy never --json -` | ✅ 实测 | ✅ `cacheRead`/`cacheWrite` | **实测验证** |
 | **OpenAI Codex CLI** | `codex exec -c 'approval_policy="never"' -c 'model_reasoning_effort=<effort>' --ephemeral --json [--no-subagents] -s <sandbox> -` | ✅ 实测（`--json` `turn.completed`） | ✅ `cached_input_tokens` | **实测验证** |
 | **Claude Code CLI** | `claude -p --output-format json --permission-mode <acceptEdits\|plan> [--add-dir <root>]` | ✅ 实测（`usage`） | ✅ `cache_read_input_tokens` | 参数对齐 & 单测覆盖 |
+| **Google Antigravity CLI（`agy`）** | `agy -p --output-format json --disable-slash-commands --model <id>-<effort> --effort <level> --mode <plan\|accept-edits> [--dangerously-skip-permissions]` | ✅ 解析 / 估算回退（尚未真实无头实测） | ⚠️ 待真实无头运行验证 | **参数对齐 & 单测覆盖** |
 | **Gemini CLI** | `gemini -p "" --output-format json [--yolo]` | ✅ 实测（`stats.models`） | ✅ `tokens.cached` | 参数对齐 & 单测覆盖 |
 | **Qwen Code** | `qwen -p "" --output-format json [--yolo]` | ✅ 实测（`stats.models`） | ✅ `tokens.cached` | 参数对齐 & 单测覆盖 |
 | **Kimi Code CLI** | `kimi --print --output-format stream-json [--auto]` | ✅ JSONL / 估算回退 | ⚠️ 视版本而定 | 参数对齐 & 单测覆盖 |

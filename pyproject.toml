@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenttree"
-version = "0.12.0"
+version = "0.13.0"
 description = "Vendor-Agnostic Multi-Agent Quota Router & Git Worktree Transaction Engine"
 readme = "README.md"
 license = {text = "MIT"}
