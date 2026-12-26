@@ -294,6 +294,7 @@ def test_routing_automatically_skips_cooling_model_and_rejoins_on_expiry(
         qwen_cmd=tmp_path / "missing-qwen",
         kimi_cmd=tmp_path / "missing-kimi",
         gemini_cmd=tmp_path / "missing-gemini",
+        agy_cmd=tmp_path / "missing-agy",
     )
     assert "codex" in during_cooldown["cooling_models"]
     assert during_cooldown["recommended_routing"]["heavy"]["model"] == "dsh_pro"
@@ -314,6 +315,7 @@ def test_routing_automatically_skips_cooling_model_and_rejoins_on_expiry(
         qwen_cmd=tmp_path / "missing-qwen",
         kimi_cmd=tmp_path / "missing-kimi",
         gemini_cmd=tmp_path / "missing-gemini",
+        agy_cmd=tmp_path / "missing-agy",
     )
     assert "codex" not in after_expiry["cooling_models"]
     assert after_expiry["recommended_routing"]["heavy"]["model"] == "codex"

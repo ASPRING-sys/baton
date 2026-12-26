@@ -56,18 +56,22 @@ class MediaProviderSpec(BaseModel):
     quota_patterns: list[str] = Field(default_factory=list)
 
 
+RoutingStrategy = Literal["smart_hybrid", "subscription_first", "preserve_flagship"]
+
+ModelChoice = Literal[
+    "antigravity", "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
+]
+
+
 class GlobalConfig(BaseModel):
     """Machine-level default routing, concurrency, and bootstrap preferences."""
 
     model_config = ConfigDict(extra="forbid")
 
-    default_leaf_model: Literal[
-        "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
-    ] = "dsh"
+    routing_strategy: RoutingStrategy = "smart_hybrid"
+    default_leaf_model: ModelChoice = "dsh"
     default_leaf_effort: EffortLevel = EffortLevel.LOW
-    heavy_task_model: Literal[
-        "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
-    ] = "dsh_pro"
+    heavy_task_model: ModelChoice = "dsh_pro"
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
 
     # Quota switches (prevent silent quota burn on exhausted/expensive tiers)
@@ -371,60 +375,105 @@ def detect_local_adapters(
 
     ready_now = [m for m in available if m not in cooling_models]
 
-    def _pick(preferred: str, fallbacks: tuple[str, ...]) -> str:
+    def _pick(preferred: str | None, fallbacks: tuple[str, ...]) -> str:
         # First pass: prefer models that are HEALTHY or HALF_OPEN right now.
-        if preferred in ready_now:
+        if preferred and preferred in ready_now:
             return preferred
         for fb in fallbacks:
             if fb in ready_now:
                 return fb
         return "mock"
 
+    subscription_heavy_order = (
+        "antigravity",
+        "codex",
+        "claude",
+        "dsh_pro",
+        "gemini",
+        "kimi",
+        "qwen",
+        "dsh",
+        "mock",
+    )
+    subscription_standard_order = (
+        "antigravity",
+        "codex",
+        "claude",
+        "kimi",
+        "qwen",
+        "dsh",
+        "dsh_pro",
+        "gemini",
+        "mock",
+    )
+    bulk_payg_order = (
+        "dsh",
+        "qwen",
+        "kimi",
+        "antigravity",
+        "codex",
+        "claude",
+        "dsh_pro",
+        "gemini",
+        "mock",
+    )
+    preserve_heavy_order = (
+        "dsh_pro",
+        "codex",
+        "antigravity",
+        "dsh",
+        "claude",
+        "gemini",
+        "kimi",
+        "qwen",
+        "mock",
+    )
+    preserve_leaf_order = (
+        "dsh",
+        "dsh_pro",
+        "codex",
+        "antigravity",
+        "claude",
+        "gemini",
+        "kimi",
+        "qwen",
+        "mock",
+    )
+
+    strategy = cfg.routing_strategy
     leaf_model = _pick(
         cfg.default_leaf_model,
-        (
-            "dsh",
-            "dsh_pro",
-            "codex",
-            "antigravity",
-            "claude",
-            "gemini",
-            "kimi",
-            "qwen",
-            "mock",
-        ),
+        subscription_standard_order
+        if strategy == "subscription_first"
+        else preserve_leaf_order,
     )
     heavy_model = _pick(
         cfg.heavy_task_model,
-        (
-            "dsh_pro",
-            "codex",
-            "antigravity",
-            "dsh",
-            "claude",
-            "gemini",
-            "kimi",
-            "qwen",
-            "mock",
-        ),
+        subscription_heavy_order
+        if strategy in ("smart_hybrid", "subscription_first")
+        else preserve_heavy_order,
     )
-    audit_model = _pick(
-        "dsh",
-        (
-            "dsh_pro",
-            "codex",
-            "antigravity",
-            "claude",
-            "gemini",
-            "kimi",
-            "qwen",
-            "mock",
-        ),
+    standard_model = (
+        _pick(None, subscription_standard_order)
+        if strategy in ("smart_hybrid", "subscription_first")
+        else leaf_model
     )
-    fallback_model = _pick(
-        "dsh_pro",
-        ("dsh", "claude", "antigravity", "gemini", "kimi", "qwen", "mock"),
+    bulk_model = (
+        standard_model
+        if strategy == "subscription_first"
+        else _pick(None, bulk_payg_order)
     )
+    audit_model = (
+        _pick("antigravity", subscription_standard_order)
+        if strategy == "subscription_first"
+        else _pick("dsh", bulk_payg_order)
+    )
+    fallback_candidates = (
+        tuple(m for m in subscription_heavy_order if m != heavy_model)
+        if strategy in ("smart_hybrid", "subscription_first")
+        else ("dsh_pro", "dsh", "claude", "antigravity", "gemini", "kimi", "qwen", "mock")
+    )
+    fallback_model = _pick(None, fallback_candidates)
 
     desktop_harnesses: dict[str, Any] = {}
     try:
@@ -463,8 +512,11 @@ def detect_local_adapters(
         "custom_providers": sorted(cfg.custom_providers.keys()),
         "media_providers": sorted(cfg.media_providers.keys()),
         "recommended_routing": {
+            "routing_strategy": strategy,
             "leaf": {"model": leaf_model, "effort": cfg.default_leaf_effort.value},
             "heavy": {"model": heavy_model, "effort": cfg.heavy_task_effort.value},
+            "standard": {"model": standard_model, "effort": EffortLevel.MEDIUM.value},
+            "bulk": {"model": bulk_model, "effort": EffortLevel.LOW.value},
             "audit": {"model": audit_model, "effort": EffortLevel.LOW.value},
             "quota_fallback": {"model": fallback_model, "effort": EffortLevel.HIGH.value},
         },

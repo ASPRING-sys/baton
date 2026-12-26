@@ -25,6 +25,7 @@ CANONICAL_THINKING_TIERS: tuple[ThinkingTier, ...] = (
 )
 Modality = Literal["code", "image", "video", "audio"]
 VALID_MODALITIES: tuple[Modality, ...] = ("code", "image", "video", "audio")
+BillingMode = Literal["subscription", "payg"]
 
 _LOW = EffortLevel.LOW
 _MEDIUM = EffortLevel.MEDIUM
@@ -52,6 +53,7 @@ class ComputeProfile(BaseModel):
     provider_model_arg: str | None = None
     tier: Literal[1, 2, 3]
     modality: Modality = "code"
+    billing: BillingMode = "subscription"
     supported_efforts: tuple[EffortLevel, ...] = ()
     effort_map: dict[ThinkingTier, EffortLevel | None]
     default_effort: EffortLevel | None = None
@@ -97,6 +99,7 @@ BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
         model_name="DeepSeek-V4-Pro",
         provider=ModelKind.DSH_PRO,
         tier=1,
+        billing="payg",
         supported_efforts=(_LOW, _HIGH, _MAX),
         effort_map={"fast": _LOW, "balanced": _LOW, "deep": _HIGH, "extreme": _MAX},
         default_effort=_HIGH,
@@ -108,6 +111,7 @@ BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
         model_name="DeepSeek-V4.1-Flash",
         provider=ModelKind.DSH,
         tier=2,
+        billing="payg",
         supported_efforts=(_LOW, _HIGH, _MAX),
         effort_map={"fast": _LOW, "balanced": _LOW, "deep": _HIGH, "extreme": _MAX},
         default_effort=_LOW,
@@ -153,6 +157,7 @@ BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
         model_name="Gemini-CLI",
         provider=ModelKind.GEMINI,
         tier=1,
+        billing="payg",
         supported_efforts=(),
         effort_map=dict(_FIXED_EFFORT_MAP),
         default_effort=None,
@@ -353,11 +358,13 @@ def _media_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
         kind_raw = spec.get("kind", "http_generic")
         tier_raw: Any = spec.get("tier", 1)
         model_raw = spec.get("model", "")
+        api_key_env = spec.get("api_key_env")
     else:
         modality_raw = getattr(spec, "modality", "image")
         kind_raw = getattr(spec, "kind", "http_generic")
         tier_raw = getattr(spec, "tier", 1)
         model_raw = getattr(spec, "model", "")
+        api_key_env = getattr(spec, "api_key_env", None)
 
     modality = str(modality_raw) if str(modality_raw) in VALID_MODALITIES else "image"
     if modality == "code":
@@ -391,6 +398,7 @@ def _media_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
         provider_model_arg=model_text or None,
         tier=tier,  # type: ignore[arg-type]
         modality=modality,  # type: ignore[arg-type]
+        billing="payg" if api_key_env else "subscription",
         supported_efforts=(),
         effort_map=dict(_FIXED_EFFORT_MAP),
         default_effort=None,

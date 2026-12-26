@@ -220,3 +220,87 @@ def test_format_pool_table_modality_column_conditional() -> None:
     assert "| video" in wan_row
     code_row = next(r for r in row_lines if "DeepSeek-V4.1-Flash" in r)
     assert "| code" in code_row
+
+
+def test_catalog_billing_tags_distinguish_subscription_and_payg() -> None:
+    by_id = {p.profile_id: p for p in BUILTIN_PROFILES}
+    assert by_id["dsh/deepseek-v4-pro"].billing == "payg"
+    assert by_id["dsh/deepseek-v4.1-flash"].billing == "payg"
+    assert by_id["gemini/gemini-cli"].billing == "payg"
+    assert by_id["agy/gemini-4-neon"].billing == "subscription"
+    assert by_id["codex/gpt-6.3-astra"].billing == "subscription"
+    assert by_id["claude/claude-opus"].billing == "subscription"
+    assert BUILTIN_MEDIA_PROFILES[0].billing == "subscription"
+
+    custom = list_installed_profiles(
+        [ModelKind.ANTIGRAVITY],
+        media_providers={
+            "api/flux": MediaProviderSpec(
+                modality="image", api_key_env="FLUX_KEY", model="flux"
+            ),
+            "local/wan": MediaProviderSpec(
+                modality="video", kind="cli", command=["wan"], model="wan"
+            ),
+        },
+        include_media=True,
+    )
+    custom_by_id = {p.profile_id: p for p in custom}
+    assert custom_by_id["api/flux"].billing == "payg"
+    assert custom_by_id["local/wan"].billing == "subscription"
+
+
+def test_smart_hybrid_routing_and_subscription_preferred_peer_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from baton.config import detect_local_adapters
+    from baton.models import EffortLevel, NodeRole, WriteMode
+    from baton.resilience import select_handoff_candidate
+
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
+    fake_agy = tmp_path / "agy.exe"
+    fake_codex = tmp_path / "codex.cmd"
+    fake_dsh = tmp_path / "DSH NEXT.exe"
+    fake_skills = tmp_path / "dsh-skills"
+    fake_skills.mkdir()
+    for p in (fake_agy, fake_codex, fake_dsh):
+        p.write_text("bin", encoding="utf-8")
+    (fake_skills / "account-low.yml").write_text("reasoningEffort: low\n", encoding="utf-8")
+
+    cfg = GlobalConfig(
+        routing_strategy="smart_hybrid",
+        heavy_task_model="antigravity",
+        default_leaf_model="antigravity",
+        codex_enabled=True,
+        antigravity_enabled=True,
+    )
+    info = detect_local_adapters(
+        cfg,
+        codex_cmd=fake_codex,
+        dsh_exe=fake_dsh,
+        dsh_skills_dir=fake_skills,
+        agy_cmd=fake_agy,
+        claude_cmd=tmp_path / "missing-claude",
+        qwen_cmd=tmp_path / "missing-qwen",
+        kimi_cmd=tmp_path / "missing-kimi",
+        gemini_cmd=tmp_path / "missing-gemini",
+    )
+    routing = info["recommended_routing"]
+    assert routing["routing_strategy"] == "smart_hybrid"
+    # Core / standard work uses subscription; repetitive bulk work uses cheap high-cache PAYG Flash!
+    assert routing["heavy"]["model"] == "antigravity"
+    assert routing["standard"]["model"] == "antigravity"
+    assert routing["bulk"]["model"] == "dsh"
+    assert routing["quota_fallback"]["model"] == "codex"
+
+    # Peer swap prefers healthy subscription (ANTIGRAVITY) ahead of PAYG (DSH_PRO).
+    swap = select_handoff_candidate(
+        failed_model=ModelKind.CODEX,
+        failed_effort=EffortLevel.HIGH,
+        node_role=NodeRole.LEAF,
+        write_mode=WriteMode.WORKTREE_WRITE,
+        available_models=[ModelKind.CODEX, ModelKind.ANTIGRAVITY, ModelKind.DSH_PRO],
+    )
+    assert swap.strategy == "PEER_SWAP"
+    assert swap.to_model == ModelKind.ANTIGRAVITY
+    assert swap.to_effort == EffortLevel.HIGH
+

@@ -791,6 +791,13 @@ def cmd_config(args: argparse.Namespace) -> int:
     elif args.disable_claude:
         updates["claude_enabled"] = False
 
+    if getattr(args, "enable_antigravity", False):
+        updates["antigravity_enabled"] = True
+    elif getattr(args, "disable_antigravity", False):
+        updates["antigravity_enabled"] = False
+
+    if getattr(args, "routing_strategy", None):
+        updates["routing_strategy"] = args.routing_strategy
     if args.default_leaf:
         updates["default_leaf_model"] = args.default_leaf
     if args.default_leaf_effort:
@@ -1444,15 +1451,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg.add_argument("--disable-codex", action="store_true", help="Disable Codex CLI (protect exhausted quota)")
     p_cfg.add_argument("--enable-claude", action="store_true", help="Enable Claude Code CLI in automatic routing")
     p_cfg.add_argument("--disable-claude", action="store_true", help="Disable Claude Code CLI (protect exhausted quota)")
+    p_cfg.add_argument("--enable-antigravity", action="store_true", help="Enable Antigravity CLI in automatic routing")
+    p_cfg.add_argument("--disable-antigravity", action="store_true", help="Disable Antigravity CLI")
+    p_cfg.add_argument(
+        "--routing-strategy",
+        choices=["smart_hybrid", "subscription_first", "preserve_flagship"],
+        default=None,
+        help="Economic routing policy: smart_hybrid (default), subscription_first, or preserve_flagship",
+    )
     p_cfg.add_argument(
         "--default-leaf",
-        choices=["dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        choices=["antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
         default=None,
     )
     p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
     p_cfg.add_argument(
         "--heavy-model",
-        choices=["dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        choices=["antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
         default=None,
     )
     p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)

@@ -136,13 +136,13 @@ _ELIGIBLE_MODELS = (
 )
 
 _MODEL_PREF: dict[ModelKind, int] = {
-    ModelKind.DSH_PRO: 0,
-    ModelKind.ANTIGRAVITY: 1,
-    ModelKind.CLAUDE: 2,
-    ModelKind.CODEX: 3,
-    ModelKind.GEMINI: 4,
-    ModelKind.KIMI: 5,
-    ModelKind.QWEN: 6,
+    ModelKind.ANTIGRAVITY: 0,
+    ModelKind.CLAUDE: 1,
+    ModelKind.CODEX: 2,
+    ModelKind.DSH_PRO: 3,
+    ModelKind.KIMI: 4,
+    ModelKind.QWEN: 5,
+    ModelKind.GEMINI: 6,
     ModelKind.DSH: 7,
 }
 
