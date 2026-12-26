@@ -629,9 +629,18 @@ class CommanderSession:
             outcome = self._execute(self.commander_model, self.commander_effort, prompt)
             last_outcome = outcome
             if outcome.ok:
+                from agenttree.metrics import extract_provider_final_text
+
+                cleaned = extract_provider_final_text(outcome.stdout or "").strip()
                 assistant_message = (
-                    outcome.stdout.strip() or outcome.stderr.strip() or "(no output)"
+                    cleaned or outcome.stderr.strip() or "(no output)"
                 )
+                try:
+                    record_ok = getattr(self.pool, "record_success", None)
+                    if callable(record_ok):
+                        record_ok(self.commander_model)
+                except Exception:
+                    pass
                 turn = CommanderTurn(
                     turn_index=turn_index,
                     user_message=user_message,
@@ -966,8 +975,9 @@ class CommanderSession:
         emit = output_fn if output_fn is not None else print
         self.exit_requested = False
         while not self.exit_requested:
+            prompt_label = f"[{_model_label(self.commander_model, self.commander_effort)}] you> "
             try:
-                raw = read_line("commander> ")
+                raw = read_line(prompt_label)
             except (EOFError, KeyboardInterrupt):
                 break
             line = (raw or "").strip()
@@ -979,5 +989,12 @@ class CommanderSession:
                     emit(output)
                 continue
             result = self.run_turn(line)
+            for fo in result.failovers:
+                from_lbl = _model_label(fo.from_model, fo.from_effort)
+                if fo.to_model is not None:
+                    to_lbl = _model_label(fo.to_model, fo.to_effort)
+                    emit(f"[Root Failover] {from_lbl} -> {to_lbl} ({fo.error_kind})")
+                else:
+                    emit(f"[Root Failover] {from_lbl} exhausted ({fo.reason})")
             emit(result.assistant_message)
         return 0

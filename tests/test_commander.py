@@ -369,3 +369,31 @@ def test_journal_roundtrip_trims_to_24_turns_and_default_pool_fallback(tmp_path:
     pool = _default_pool()
     assert hasattr(pool, "record_failure")
     assert hasattr(pool, "select_with_wakeup")
+
+
+def test_commander_strips_dsh_ndjson_thinking_and_status_lines(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    hs = rt.init_run(goal="Test NDJSON clean output", root_agent=ModelKind.DSH_PRO)
+
+    raw_ndjson = "\n".join(
+        [
+            '{"type":"session","sessionId":"s-1","cwd":"D:\\\\test"}',
+            '{"type":"status","phase":"turn_start","turn":1}',
+            '{"type":"thinking","text":"Internal chain of thought should never be shown"}',
+            '{"type":"text","text":"Hello! Ready to build."}',
+            '{"type":"status","phase":"step_end","usage":{"inputTokens":900,"outputTokens":20}}',
+            '{"type":"final","text":"Hello! Ready to build."}',
+        ]
+    )
+
+    session = CommanderSession(
+        rt,
+        hs.run_id,
+        executor_fn=lambda m, e, p: CommanderExecOutcome(exit_code=0, stdout=raw_ndjson),
+    )
+    res = session.run_turn("hello?")
+    assert res.success is True
+    assert res.assistant_message == "Hello! Ready to build."
+    assert "thinking" not in res.assistant_message
+    assert '"type"' not in res.assistant_message

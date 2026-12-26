@@ -179,9 +179,15 @@ def _invoke_commander_cli(
             timeout=max(1.0, float(timeout_s)),
             check=False,
         )
+        raw_stdout = proc.stdout or ""
+        out_text = raw_stdout
+        if proc.returncode == 0 and raw_stdout:
+            from agenttree.metrics import extract_provider_final_text
+
+            out_text = extract_provider_final_text(raw_stdout)
         return CommanderExecOutcome(
             exit_code=proc.returncode,
-            stdout=proc.stdout or "",
+            stdout=out_text,
             stderr="" if prepared.suppress_stderr else (proc.stderr or ""),
         )
     except subprocess.TimeoutExpired:
@@ -374,7 +380,12 @@ def cmd_chat(args: argparse.Namespace) -> int:
     """Start a single-terminal interactive Commander REPL."""
     ensure_global_config()
     session, run_id = _prepare_commander_session(args, goal=args.goal)
-    print(f"AgentTree Commander session · run={run_id} · repo={Path(args.repo).resolve()}")
+    eff = session.commander_effort.value if session.commander_effort else "default"
+    print(
+        f"AgentTree Commander · {session.commander_model.value}:{eff} "
+        f"· run={run_id} · repo={Path(args.repo).resolve()}"
+    )
+    print("Type /help for commands (/pool, /tree, /swap, /report, /finalize, /exit).")
     return session.run_interactive_repl()
 
 
