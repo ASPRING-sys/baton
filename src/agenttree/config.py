@@ -341,26 +341,15 @@ def detect_local_adapters(
     # Consult the machine-global live pool (0 tokens, passive file read) so
     # actively cooling models are skipped automatically and rejoin automatically
     # once their reset window expires (HALF_OPEN / HEALTHY) — no manual toggles!
-    cooling_models: set[str] = set()
-    try:
-        from agenttree.models import ModelKind as _ModelKind
-        from agenttree.pool import GlobalComputePool as _GlobalComputePool
+    from agenttree.models import ModelKind
+    from agenttree.pool import GlobalComputePool
 
-        check_kinds: list[_ModelKind] = []
-        for raw_m in available:
-            if raw_m == "mock":
-                continue
-            try:
-                check_kinds.append(_ModelKind(raw_m))
-            except ValueError:
-                continue
-        if check_kinds:
-            pool_status = _GlobalComputePool().get_status(check_kinds)
-            cooling_models = set(pool_status.get("cooldown", [])) | set(
-                pool_status.get("unavailable", [])
-            )
-    except Exception:
-        cooling_models = set()
+    cooling_models: set[str] = set()
+    check_kinds = [ModelKind(name) for name in available if name != "mock"]
+    if check_kinds:
+        pool_status = GlobalComputePool().get_status(check_kinds)
+        cooling_models.update(pool_status["cooldown"])
+        cooling_models.update(pool_status["unavailable"])
 
     ready_now = [m for m in available if m not in cooling_models]
 
@@ -370,12 +359,6 @@ def detect_local_adapters(
             return preferred
         for fb in fallbacks:
             if fb in ready_now:
-                return fb
-        # Fallback pass: if everything is cooling, fall back to installed list.
-        if preferred in available:
-            return preferred
-        for fb in fallbacks:
-            if fb in available:
                 return fb
         return "mock"
 

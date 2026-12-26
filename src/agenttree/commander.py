@@ -44,22 +44,10 @@ from agenttree.pool import GlobalComputePool
 from agenttree.resilience import (
     FallbackDecision,
     classify_provider_error,
-    select_handoff_candidate,
 )
 
 MAX_JOURNAL_TURNS = 24
 MAX_JOURNAL_FAILOVERS = 48
-
-_DEFAULT_AVAILABLE_MODELS: tuple[ModelKind, ...] = (
-    ModelKind.DSH_PRO,
-    ModelKind.CLAUDE,
-    ModelKind.CODEX,
-    ModelKind.GEMINI,
-    ModelKind.KIMI,
-    ModelKind.QWEN,
-    ModelKind.DSH,
-)
-
 
 # ---------------------------------------------------------------------------
 # Compute pool protocol + standalone fallback
@@ -132,6 +120,9 @@ class CommanderJournal(BaseModel):
     run_id: str
     turns: list[CommanderTurn] = Field(default_factory=list)
     failovers: list[CommanderFailoverEvent] = Field(default_factory=list)
+    commander_model: ModelKind | None = None
+    commander_effort: EffortLevel | None = None
+    commander_profile_id: str | None = None
 
     def append_turn(self, turn: CommanderTurn) -> None:
         self.turns.append(turn)
@@ -403,7 +394,7 @@ class CommanderSession:
         pool: ComputePoolProtocol | None = None,
         probe_fn: Callable[[ModelKind], bool] | None = None,
         available_models: Sequence[ModelKind] | None = None,
-        default_effort: EffortLevel = EffortLevel.HIGH,
+        default_effort: EffortLevel | None = EffortLevel.HIGH,
         journal: CommanderJournal | None = None,
         max_failovers: int = 8,
     ) -> None:
@@ -413,18 +404,16 @@ class CommanderSession:
         self.executor_fn = executor_fn
         self.pool: ComputePoolProtocol = pool if pool is not None else _default_pool()
         self.probe_fn = probe_fn
-        if available_models is None:
-            self.available_models: list[ModelKind] = list(_DEFAULT_AVAILABLE_MODELS)
-        else:
-            self.available_models = [
-                m if isinstance(m, ModelKind) else ModelKind(str(m)) for m in available_models
-            ]
         self.default_effort = default_effort
         self.max_failovers = max(1, int(max_failovers))
         self.journal = journal if journal is not None else load_journal(self.repo_root, self.run_id)
         self.exit_requested = False
         self.commander_profile_id: str | None = None
         self.commander_model, self.commander_effort = self.pick_initial_commander()
+        self.available_models = (
+            [self.commander_model] if available_models is None
+            else [ModelKind(m) for m in available_models]
+        )
 
     # -- properties ---------------------------------------------------------
 
@@ -443,12 +432,36 @@ class CommanderSession:
         if root is None:
             raise RuntimeError(f"Root node not found for run {self.run_id!r}")
         model = root.model
-        effort = root.effort or self.default_effort
-        self.commander_model = model
-        self.commander_effort = effort
         profile = default_profile_for_provider(model)
-        self.commander_profile_id = profile.profile_id if profile is not None else None
+        effort = root.effort or self.default_effort
+        if self.journal.commander_model == model:
+            if self.journal.commander_profile_id:
+                profile = resolve_profile(self.journal.commander_profile_id)
+                if profile is None or profile.provider != model:
+                    raise ValueError("Invalid saved Commander profile for root model")
+            if root.effort is None:
+                effort = self.journal.commander_effort
+        self.commander_profile_id = profile.profile_id if profile else None
         return model, effort
+
+    def persist_commander_state(self) -> None:
+        self.journal.commander_model = self.commander_model
+        self.journal.commander_effort = self.commander_effort
+        self.journal.commander_profile_id = self.commander_profile_id
+        save_journal(self.repo_root, self.journal)
+
+    def _require_available(self, model: ModelKind) -> None:
+        if model == ModelKind.MOCK:
+            return
+        if model not in self.available_models:
+            raise ValueError(f"{model.value} is not installed/enabled")
+        if model in self.rt.get_cooled_down_models(self.run_id):
+            raise ValueError(f"{model.value} is cooling down")
+        status_fn = getattr(self.pool, "get_status", None)
+        if status_fn:
+            status = status_fn([model])
+            if model.value in status.get("cooldown", ()) or model.value in status.get("unavailable", ()):
+                raise ValueError(f"{model.value} is cooling down or unavailable")
 
     def swap_commander(
         self,
@@ -457,12 +470,21 @@ class CommanderSession:
         *,
         reason: HandoffReason = HandoffReason.QUOTA_EXHAUSTED,
         note: str = "",
+        profile_id: str | None = None,
     ) -> tuple[Any, HandoffRecord]:
         """Swap Root model in-place in state.db and mirror it into active_session.json."""
         target_model = to_model if isinstance(to_model, ModelKind) else ModelKind(str(to_model))
         target_effort = to_effort
         if target_effort is not None and not isinstance(target_effort, EffortLevel):
             target_effort = EffortLevel(str(target_effort))
+
+        if reason == HandoffReason.MANUAL_HANDOFF:
+            self._require_available(target_model)
+        elif target_model not in self.available_models:
+            raise ValueError(f"{target_model.value} is not installed/enabled")
+        profile = resolve_profile(profile_id) if profile_id else default_profile_for_provider(target_model)
+        if profile_id and (profile is None or profile.provider != target_model):
+            raise ValueError(f"Invalid Commander profile {profile_id!r}")
 
         updated_node, record, _ = self.rt.handoff_node(
             run_id=self.run_id,
@@ -475,37 +497,36 @@ class CommanderSession:
             resume_with_adapter=False,
         )
 
-        # A newly active commander is no longer cooling down.
-        try:
+        # A successful wake-up can supersede a run-local cooldown.
+        if reason != HandoffReason.MANUAL_HANDOFF:
             with self.rt.store._write_tx() as conn:
                 conn.execute(
                     "DELETE FROM model_cooldowns WHERE run_id=? AND model=?",
                     (self.run_id, target_model.value),
                 )
-        except Exception:
-            pass
 
+        # The handshake requires a valid root agent. Mock has no live adapter.
+        agent = ModelKind.HUMAN if target_model == ModelKind.MOCK else target_model
         session = load_active_session(self.repo_root)
         if session is None or session.run_id != self.run_id:
             meta = self.rt.store.get_run_meta(self.run_id)
-            root = self.rt.store.get_node(self.run_id, "root")
             session = SessionHandshake(
                 run_id=self.run_id,
                 repo_root=str(self.repo_root),
                 base_branch=str(meta["base_branch"]),
                 base_commit=str(meta["base_commit"]),
-                root_agent=target_model,
+                root_agent=agent,
                 db_path=str(self.rt.db_path),
                 policy=meta["policy"],
             )
         else:
-            session = session.model_copy(update={"root_agent": target_model})
+            session = session.model_copy(update={"root_agent": agent})
         write_active_session(self.repo_root, session)
 
         self.commander_model = target_model
         self.commander_effort = target_effort
-        profile = default_profile_for_provider(target_model)
         self.commander_profile_id = profile.profile_id if profile is not None else None
+        self.persist_commander_state()
         return updated_node, record
 
     # -- pool helpers -------------------------------------------------------
@@ -544,11 +565,9 @@ class CommanderSession:
         failed_effort: EffortLevel | None,
         error_kind: str,
     ) -> tuple[ModelKind, EffortLevel | None] | None:
-        cooled: set[ModelKind] = set()
-        try:
-            cooled |= set(self.rt.get_cooled_down_models(self.run_id))
-        except Exception:
-            pass
+        if failed_model == ModelKind.MOCK or not self.available_models:
+            return None
+        cooled = set(self.rt.get_cooled_down_models(self.run_id))
         # Keep run-local cooldowns visible to the shared global pool.
         if cooled and hasattr(self.pool, "get_status"):
             for cooled_model in cooled:
@@ -637,6 +656,7 @@ class CommanderSession:
         max_failovers: int | None = None,
         on_event: Callable[[str], Any] | None = None,
     ) -> CommanderTurnResult:
+        self._require_available(self.commander_model)
         turn_index = (self.journal.turns[-1].turn_index + 1) if self.journal.turns else 1
         max_swaps = self.max_failovers if max_failovers is None else max(1, int(max_failovers))
         turn_failovers: list[CommanderFailoverEvent] = []
@@ -677,7 +697,7 @@ class CommanderSession:
                 )
                 try:
                     record_ok = getattr(self.pool, "record_success", None)
-                    if callable(record_ok):
+                    if self.commander_model != ModelKind.MOCK and callable(record_ok):
                         record_ok(self.commander_model)
                 except Exception:
                     pass
@@ -720,10 +740,19 @@ class CommanderSession:
 
             if kind in ("QUOTA_COOLDOWN", "MODEL_DEPRECATED"):
                 try:
-                    self.rt.mark_model_cooled_down(self.run_id, failed_model)
+                    self.rt.mark_model_cooled_down(
+                        self.run_id,
+                        failed_model,
+                        error_kind=kind,
+                        stdout=outcome.stdout or "",
+                        stderr=outcome.stderr or "",
+                    )
                 except Exception:
                     pass
-            self._record_pool_failure(failed_model, kind, reason_text)
+            else:
+                # `mark_model_cooled_down` already records quota/deprecation to the
+                # global pool; recording again here would double-count the failure.
+                self._record_pool_failure(failed_model, kind, reason_text)
 
             selection: tuple[ModelKind, EffortLevel | None] | None = None
             if len(turn_failovers) < max_swaps:
@@ -1030,12 +1059,10 @@ class CommanderSession:
                     effort,
                     reason=HandoffReason.MANUAL_HANDOFF,
                     note=f"Manual /swap from {old_label}",
+                    profile_id=target_profile.profile_id if target_profile else None,
                 )
             except Exception as exc:
                 return f"/swap failed: {type(exc).__name__}: {exc}"
-            self.commander_profile_id = (
-                target_profile.profile_id if target_profile is not None else None
-            )
             return (
                 f"Swapped commander {old_label} -> "
                 f"{_model_label(target_model, effort)} (handoff {record.handoff_id})"

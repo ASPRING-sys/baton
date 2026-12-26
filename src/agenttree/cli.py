@@ -222,106 +222,77 @@ if not hasattr(CommanderSession, "_invoke_cli_commander"):
     CommanderSession._invoke_cli_commander = _commander_cli_method  # type: ignore[attr-defined]
 
 
-def _resolve_commander_choice(value: str, cfg) -> ModelKind:
-    if value and value != "auto":
-        return ModelKind(value)
-    try:
-        info = detect_local_adapters(cfg)
-        heavy = (
-            info.get("recommended_routing", {})
-            .get("heavy", {})
-            .get("model", "mock")
-        )
-        return ModelKind(str(heavy))
-    except Exception:
-        return ModelKind.MOCK
-
-
 def _prepare_commander_session(
     args: argparse.Namespace,
     *,
     goal: str,
 ) -> tuple[CommanderSession, str]:
-    cfg, _cfg_path = ensure_global_config()
+    cfg = load_global_config()
     repo = Path(args.repo).resolve()
     if cfg.auto_init_git and not (repo / ".git").exists():
         GitWorktreeManager.ensure_git_repo(repo)
     rt = TreeRuntime(repo)
 
-    raw_commander = str(getattr(args, "commander", "auto") or "auto").strip()
-    explicit_commander = raw_commander != "auto"
-    matched_profile = None
-    if not explicit_commander:
-        requested_model = _resolve_commander_choice("auto", cfg)
-        matched_profile = default_profile_for_provider(requested_model)
-    else:
-        matched_profile = resolve_profile(raw_commander)
-        if matched_profile is not None:
-            requested_model = matched_profile.provider
-        else:
-            try:
-                requested_model = ModelKind(raw_commander)
-            except ValueError:
-                try:
-                    requested_model = ModelKind(raw_commander.casefold())
-                except ValueError:
-                    raise SystemExit(
-                        f"Unknown commander {raw_commander!r}. "
-                        f"Valid: {[m.value for m in ModelKind]} or a catalog profile "
-                        "such as dsh/deepseek-v4.1-flash."
-                    )
-    raw_effort = getattr(args, "effort", None)
-    if matched_profile is not None:
-        requested_effort, effort_err = translate_effort(matched_profile, raw_effort)
-        if effort_err:
-            raise SystemExit(effort_err)
-    elif raw_effort:
-        try:
-            requested_effort = EffortLevel(str(raw_effort).strip().casefold())
-        except ValueError:
-            raise SystemExit(
-                f"Invalid effort {raw_effort!r}. "
-                f"Valid: {[e.value for e in EffortLevel]}"
-            )
-    else:
-        requested_effort = None
-    default_effort = requested_effort or EffortLevel.HIGH
-
     run_id = getattr(args, "run_id", None)
-    use_existing = False
-    if run_id:
-        try:
-            use_existing = rt.store.get_run_meta(run_id) is not None
-        except Exception:
-            use_existing = False
-    else:
+    resume = getattr(args, "resume", False)
+    if not run_id and (resume or getattr(args, "command", None) == "run"):
         active = load_active_session(repo)
-        if active is not None:
-            try:
-                active_exists = rt.store.get_run_meta(active.run_id) is not None
-            except Exception:
-                active_exists = False
-            if active_exists and (
-                getattr(args, "command", None) == "run"
-                or getattr(args, "resume", False)
-            ):
-                run_id = active.run_id
-                use_existing = True
+        if active and rt.store.get_run_meta(active.run_id) is not None:
+            run_id = active.run_id
+        elif resume:
+            raise SystemExit("No active session to resume. Pass --run-id or start without --resume.")
+    existing = bool(run_id and rt.store.get_run_meta(run_id) is not None)
+    root = rt.store.get_node(run_id, "root") if existing else None
+    raw = str(getattr(args, "commander", "auto") or "auto").strip().casefold()
+    auto = raw == "auto"
+    if auto and ((root and root.model == ModelKind.MOCK) or (not root and cfg.heavy_task_model == "mock")):
+        raw = "mock"
 
-    if not use_existing:
-        if getattr(args, "resume", False) and not run_id:
-            raise SystemExit(
-                "No active session to resume (.agenttree/active_session.json). "
-                "Pass --run-id or start without --resume."
-            )
-        root_model = (
-            requested_model
-            if requested_model in ROOT_AGENT_KINDS
-            else ModelKind.ANTIGRAVITY
-        )
+    ready: list[ModelKind] = []
+    profile = None
+    if raw == "mock":
+        model = ModelKind.MOCK
+    else:
+        info = detect_local_adapters(cfg)
+        blocked = set(info.get("disabled_by_config", ())) | set(info.get("cooling_models", ()))
+        if existing:
+            blocked.update(m.value for m in rt.get_cooled_down_models(run_id))
+        ready = [
+            m for m in ModelKind
+            if m in ROOT_AGENT_KINDS and m != ModelKind.HUMAN
+            and m.value in info["available_models"] and m.value not in blocked
+            and getattr(cfg, f"{m.value}_enabled", False)
+        ]
+        if auto:
+            preferred = info.get("recommended_routing", {}).get("heavy", {}).get("model")
+            if root and root.model in ready:
+                model = root.model
+            elif ready:
+                model = next((m for m in ready if m.value == preferred), ready[0])
+            else:
+                raise SystemExit("No available Commander (disabled, missing or cooling). Use --commander mock for offline runs.")
+            profile = default_profile_for_provider(model)
+        else:
+            profile = resolve_profile(raw, list_installed_profiles(ready))
+            if profile is None:
+                raise SystemExit(f"Commander {raw!r} unavailable (unknown, disabled, not installed or cooling).")
+            model = profile.provider
+
+    raw_effort = getattr(args, "effort", None)
+    if profile:
+        effort, error = translate_effort(profile, raw_effort)
+        if error:
+            raise SystemExit(error)
+    else:
+        try:
+            effort = EffortLevel(raw_effort.strip().casefold()) if raw_effort else EffortLevel.HIGH
+        except ValueError as exc:
+            raise SystemExit(f"Invalid effort {raw_effort!r}") from exc
+
+    if not existing:
         hs = rt.init_run(
             goal=goal,
-            root_agent=root_model,
+            root_agent=ModelKind.HUMAN if model == ModelKind.MOCK else model,
             run_id=run_id,
             policy=cfg.to_run_policy(),
         )
@@ -348,59 +319,33 @@ def _prepare_commander_session(
             timeout_s=float(getattr(args, "timeout", 300.0)),
         )
 
-    detected_pool: list[ModelKind] = []
-    try:
-        adapter_info = detect_local_adapters(cfg)
-        for raw_m in adapter_info.get("available_models", []):
-            if raw_m == "mock":
-                continue
-            try:
-                mk = ModelKind(str(raw_m))
-            except ValueError:
-                continue
-            if mk not in detected_pool:
-                detected_pool.append(mk)
-    except Exception:
-        detected_pool = []
-    if requested_model == ModelKind.MOCK and ModelKind.MOCK not in detected_pool:
-        detected_pool.append(ModelKind.MOCK)
-
     session = CommanderSession(
         rt,
         run_id,
         executor_fn=_executor,
-        available_models=detected_pool or None,
-        default_effort=default_effort,
+        available_models=ready,
+        default_effort=effort if profile else EffortLevel.HIGH,
     )
     session_holder["session"] = session
 
-    if explicit_commander:
-        if (
-            session.commander_model != requested_model
-            or (
-                requested_effort is not None
-                and session.commander_effort != requested_effort
-            )
-        ):
-            target_effort = (
-                requested_effort or session.commander_effort or default_effort
-            )
-            if requested_model == ModelKind.MOCK:
-                session.commander_model = requested_model
-                session.commander_effort = target_effort
-            else:
-                try:
-                    session.swap_commander(
-                        requested_model,
-                        target_effort,
-                        reason=HandoffReason.MANUAL_HANDOFF,
-                        note="Commander selected via atree CLI",
-                    )
-                except Exception:
-                    session.commander_model = requested_model
-                    session.commander_effort = target_effort
-    if matched_profile is not None and session.commander_model == requested_model:
-        session.commander_profile_id = matched_profile.profile_id
+    profile_id = profile.profile_id if profile else None
+    if root and root.model == model and (auto or raw == model.value or profile_id == session.commander_profile_id):
+        profile_id = session.commander_profile_id
+        if raw_effort is None and (root.effort is not None or session.journal.commander_model == model):
+            effort = session.commander_effort
+
+    if (session.commander_model, session.commander_effort, session.commander_profile_id) != (
+        model, effort, profile_id
+    ):
+        session.swap_commander(
+            model,
+            effort,
+            profile_id=profile_id,
+            reason=HandoffReason.MANUAL_HANDOFF,
+            note="Commander selected via atree CLI",
+        )
+    else:
+        session.persist_commander_state()
     return session, run_id
 
 
@@ -431,7 +376,6 @@ def _run_commander_turn(
 
 def cmd_chat(args: argparse.Namespace) -> int:
     """Start a single-terminal interactive Commander REPL."""
-    ensure_global_config()
     session, run_id = _prepare_commander_session(args, goal=args.goal)
     eff = session.commander_effort.value if session.commander_effort else "default"
     print(
@@ -444,7 +388,6 @@ def cmd_chat(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Run a single Commander turn and print JSON or a concise Markdown report."""
-    ensure_global_config()
     session, run_id = _prepare_commander_session(args, goal=args.prompt)
     events: list[object] = []
     try:

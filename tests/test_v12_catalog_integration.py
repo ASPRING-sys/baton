@@ -189,6 +189,7 @@ def test_cli_run_resolves_harness_model_and_translates_tier(
     monkeypatch.setenv("ATREE_POOL_STATE_PATH", str(tmp_path / "pool_state.json"))
     repo = _init_repo(tmp_path)
 
+    monkeypatch.setattr("agenttree.cli.detect_local_adapters", lambda cfg: {"available_models": ["dsh"]})
     calls: list[tuple[ModelKind, EffortLevel | None, str]] = []
 
     def fake_invoke(
