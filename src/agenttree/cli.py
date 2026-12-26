@@ -10,15 +10,19 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agenttree import __version__
+from agenttree import discovery
+from agenttree.commander import CommanderExecOutcome, CommanderSession
 from agenttree.config import (
     detect_local_adapters,
     ensure_global_config,
     load_global_config,
     save_global_config,
 )
+from agenttree.discovery import register_antigravity_mcp
 from agenttree.handshake import load_active_session
 from agenttree.models import (
     ControlAction,
@@ -30,6 +34,7 @@ from agenttree.models import (
     NodeContract,
     NodeRole,
     NodeStatus,
+    ROOT_AGENT_KINDS,
     RequestedAction,
     RunPolicy,
     SeverityLevel,
@@ -38,6 +43,8 @@ from agenttree.models import (
 from agenttree.supervisor.runner import TreeRuntime
 from agenttree.setup_installer import install_root_skill
 from agenttree.worktree import GitWorktreeManager
+
+_ORIGINAL_REGISTER_ANTIGRAVITY_MCP = register_antigravity_mcp
 
 
 def _check_cmd(cmd: list[str]) -> str:
@@ -65,6 +72,488 @@ def _resolve_run_id(repo: Path, explicit_run_id: str | None) -> str:
             "Pass --run-id or run `atree init-run` first."
         )
     return sess.run_id
+
+
+def _desktop_harnesses() -> dict[str, object]:
+    """Build a name-keyed dict of installed desktop harnesses (safe fallback {})."""
+    try:
+        data = discovery.discover_local_ecosystem(check_registry=True)
+    except Exception:
+        return {}
+    raw = data.get("desktop_harnesses", []) if isinstance(data, dict) else []
+    out: dict[str, object] = {}
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            if isinstance(value, dict) and value.get("installed") is False:
+                continue
+            out[str(name)] = value
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            if not name or not item.get("installed"):
+                continue
+            out[str(name)] = item
+    return out
+
+
+def _invoke_register_antigravity_mcp() -> tuple[bool, Path]:
+    """Call register_antigravity_mcp while respecting monkeypatches on either module."""
+    original = _ORIGINAL_REGISTER_ANTIGRAVITY_MCP
+    fn = register_antigravity_mcp
+    discovery_fn = getattr(discovery, "register_antigravity_mcp", original)
+    if fn is original and discovery_fn is not original:
+        fn = discovery_fn
+    return fn()
+
+
+def _call_with_supported(
+    fn,
+    positional: tuple[object, ...],
+    kwargs: dict[str, object],
+):
+    import inspect
+
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*positional, **kwargs)
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*positional, **kwargs)
+    filtered = {k: v for k, v in kwargs.items() if k in params}
+    return fn(*positional, **filtered)
+
+
+def _extract_commander_user_text(prompt: str) -> str:
+    marker = "[USER MESSAGE]\n"
+    if marker in prompt:
+        tail = prompt.split(marker, 1)[1]
+        end = tail.find("\n\nRespond as the live Root Commander")
+        if end != -1:
+            tail = tail[:end]
+        if tail.strip():
+            return tail.strip()
+    return prompt
+
+
+def _invoke_commander_cli(
+    session: CommanderSession,
+    model: ModelKind,
+    effort: EffortLevel | None,
+    prompt: str,
+    *,
+    timeout_s: float = 300.0,
+) -> CommanderExecOutcome:
+    """Default zero-token-friendly executor for CLI commander sessions."""
+    if model == ModelKind.MOCK:
+        user_text = _extract_commander_user_text(prompt)
+        return CommanderExecOutcome(
+            exit_code=0,
+            stdout=f"[mock commander] {user_text}",
+        )
+    try:
+        from agenttree.supervisor.adapters import get_adapter
+
+        root = session.rt.store.get_node(session.run_id, "root")
+        if root is None:
+            return CommanderExecOutcome(
+                exit_code=1, stderr=f"Root node missing for run {session.run_id}"
+            )
+        worktree = Path(root.worktree_path) if root.worktree_path else session.repo_root
+        exec_node = root.model_copy(
+            update={"model": model, "effort": effort, "role": NodeRole.ROOT}
+        )
+        adapter = get_adapter(model)
+        prepared = adapter.prepare(exec_node, worktree, prompt)
+        proc = subprocess.run(
+            prepared.cmd,
+            cwd=str(worktree),
+            env=prepared.env,
+            input=prepared.stdin_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=max(1.0, float(timeout_s)),
+            check=False,
+        )
+        return CommanderExecOutcome(
+            exit_code=proc.returncode,
+            stdout=proc.stdout or "",
+            stderr="" if prepared.suppress_stderr else (proc.stderr or ""),
+        )
+    except subprocess.TimeoutExpired:
+        return CommanderExecOutcome(
+            exit_code=1,
+            stderr=f"Commander {model.value} timed out after {timeout_s}s",
+            timed_out=True,
+        )
+    except Exception as exc:
+        return CommanderExecOutcome(
+            exit_code=1,
+            stderr=f"{type(exc).__name__}: {exc}",
+        )
+
+
+def _commander_cli_method(
+    self: CommanderSession,
+    model: ModelKind,
+    effort: EffortLevel | None,
+    prompt: str,
+    *,
+    timeout_s: float = 300.0,
+) -> CommanderExecOutcome:
+    return _invoke_commander_cli(
+        self, model, effort, prompt, timeout_s=timeout_s
+    )
+
+
+if not hasattr(CommanderSession, "_invoke_cli_commander"):
+    CommanderSession._invoke_cli_commander = _commander_cli_method  # type: ignore[attr-defined]
+
+
+def _resolve_commander_choice(value: str, cfg) -> ModelKind:
+    if value and value != "auto":
+        return ModelKind(value)
+    try:
+        info = detect_local_adapters(cfg)
+        heavy = (
+            info.get("recommended_routing", {})
+            .get("heavy", {})
+            .get("model", "mock")
+        )
+        return ModelKind(str(heavy))
+    except Exception:
+        return ModelKind.MOCK
+
+
+def _prepare_commander_session(
+    args: argparse.Namespace,
+    *,
+    goal: str,
+) -> tuple[CommanderSession, str]:
+    cfg, _cfg_path = ensure_global_config()
+    repo = Path(args.repo).resolve()
+    if cfg.auto_init_git and not (repo / ".git").exists():
+        GitWorktreeManager.ensure_git_repo(repo)
+    rt = TreeRuntime(repo)
+
+    explicit_commander = getattr(args, "commander", "auto") != "auto"
+    requested_model = _resolve_commander_choice(
+        getattr(args, "commander", "auto"), cfg
+    )
+    raw_effort = getattr(args, "effort", None)
+    requested_effort = EffortLevel(raw_effort) if raw_effort else None
+    default_effort = requested_effort or EffortLevel.HIGH
+
+    run_id = getattr(args, "run_id", None)
+    use_existing = False
+    if run_id:
+        try:
+            use_existing = rt.store.get_run_meta(run_id) is not None
+        except Exception:
+            use_existing = False
+    else:
+        active = load_active_session(repo)
+        if active is not None:
+            try:
+                active_exists = rt.store.get_run_meta(active.run_id) is not None
+            except Exception:
+                active_exists = False
+            if active_exists and (
+                getattr(args, "command", None) == "run"
+                or getattr(args, "resume", False)
+            ):
+                run_id = active.run_id
+                use_existing = True
+
+    if not use_existing:
+        if getattr(args, "resume", False) and not run_id:
+            raise SystemExit(
+                "No active session to resume (.agenttree/active_session.json). "
+                "Pass --run-id or start without --resume."
+            )
+        root_model = (
+            requested_model
+            if requested_model in ROOT_AGENT_KINDS
+            else ModelKind.ANTIGRAVITY
+        )
+        hs = rt.init_run(
+            goal=goal,
+            root_agent=root_model,
+            run_id=run_id,
+            policy=cfg.to_run_policy(),
+        )
+        run_id = hs.run_id
+
+    session_holder: dict[str, CommanderSession] = {}
+
+    def _executor(
+        model: ModelKind, effort: EffortLevel | None, prompt: str
+    ):
+        session_obj = session_holder["session"]
+        invoker = getattr(session_obj, "_invoke_cli_commander", None)
+        if callable(invoker):
+            return _call_with_supported(
+                invoker,
+                positional=(model, effort, prompt),
+                kwargs={"timeout_s": float(getattr(args, "timeout", 300.0))},
+            )
+        return _invoke_commander_cli(
+            session_obj,
+            model,
+            effort,
+            prompt,
+            timeout_s=float(getattr(args, "timeout", 300.0)),
+        )
+
+    session = CommanderSession(
+        rt,
+        run_id,
+        executor_fn=_executor,
+        default_effort=default_effort,
+    )
+    session_holder["session"] = session
+
+    if explicit_commander:
+        if (
+            session.commander_model != requested_model
+            or (
+                requested_effort is not None
+                and session.commander_effort != requested_effort
+            )
+        ):
+            target_effort = (
+                requested_effort or session.commander_effort or default_effort
+            )
+            if requested_model == ModelKind.MOCK:
+                session.commander_model = requested_model
+                session.commander_effort = target_effort
+            else:
+                try:
+                    session.swap_commander(
+                        requested_model,
+                        target_effort,
+                        reason=HandoffReason.MANUAL_HANDOFF,
+                        note="Commander selected via atree CLI",
+                    )
+                except Exception:
+                    session.commander_model = requested_model
+                    session.commander_effort = target_effort
+    return session, run_id
+
+
+def _run_commander_turn(
+    session: CommanderSession,
+    prompt: str,
+    on_event,
+    timeout_s: float,
+):
+    import inspect
+
+    run_turn = session.run_turn
+    try:
+        sig = inspect.signature(run_turn)
+    except (TypeError, ValueError):
+        return run_turn(prompt)
+    params = sig.parameters
+    has_var_kw = any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+    kwargs: dict[str, object] = {}
+    if "on_event" in params or has_var_kw:
+        kwargs["on_event"] = on_event
+    if "timeout_s" in params or has_var_kw:
+        kwargs["timeout_s"] = timeout_s
+    return run_turn(prompt, **kwargs)
+
+
+def cmd_chat(args: argparse.Namespace) -> int:
+    """Start a single-terminal interactive Commander REPL."""
+    ensure_global_config()
+    session, run_id = _prepare_commander_session(args, goal=args.goal)
+    print(f"AgentTree Commander session · run={run_id} · repo={Path(args.repo).resolve()}")
+    return session.run_interactive_repl()
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Run a single Commander turn and print JSON or a concise Markdown report."""
+    ensure_global_config()
+    session, run_id = _prepare_commander_session(args, goal=args.prompt)
+    events: list[object] = []
+    try:
+        result = _run_commander_turn(
+            session, args.prompt, events.append, float(args.timeout)
+        )
+    except Exception as exc:
+        payload = {
+            "run_id": run_id,
+            "success": False,
+            "error": f"{type(exc).__name__}: {exc}",
+            "assistant_message": "",
+        }
+        if args.json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"Commander run failed: {payload['error']}")
+        return 1
+
+    if hasattr(result, "model_dump"):
+        payload = result.model_dump(mode="json")
+    elif isinstance(result, dict):
+        payload = dict(result)
+    else:
+        payload = {
+            "run_id": run_id,
+            "success": bool(getattr(result, "success", False)),
+            "assistant_message": str(getattr(result, "assistant_message", result)),
+        }
+    payload.setdefault("run_id", run_id)
+
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        model = payload.get("commander_model", session.commander_model.value)
+        effort = payload.get("commander_effort") or (
+            session.commander_effort.value if session.commander_effort else "default"
+        )
+        lines = [
+            f"## AgentTree Run · `{run_id}`",
+            f"- **Commander**: `{model}:{effort}`",
+            f"- **Success**: `{payload.get('success', False)}`",
+        ]
+        failovers = payload.get("failovers") or []
+        if failovers:
+            lines.append(f"- **Failovers**: {len(failovers)}")
+        lines.append("")
+        lines.append(str(payload.get("assistant_message", "")))
+        print("\n".join(lines))
+    return 0 if payload.get("success", False) else 1
+
+
+def _pool_model_kinds() -> list[ModelKind]:
+    return [
+        ModelKind.CODEX,
+        ModelKind.CLAUDE,
+        ModelKind.DSH_PRO,
+        ModelKind.DSH,
+        ModelKind.QWEN,
+        ModelKind.KIMI,
+        ModelKind.GEMINI,
+    ]
+
+
+def cmd_pool(args: argparse.Namespace) -> int:
+    """Show, reset, or probe the zero-token global compute pool."""
+    from agenttree.pool import GlobalComputePool
+
+    pool = GlobalComputePool()
+    reset_summary: object = None
+    if args.reset is not None:
+        target = str(args.reset).strip()
+        if not target or target.upper() in ("ALL", "*"):
+            pool.reset_model()
+            reset_summary = "ALL"
+        else:
+            names = [part.strip() for part in target.split(",") if part.strip()]
+            reset_models: list[str] = []
+            for name in names:
+                try:
+                    model_kind = ModelKind(name.casefold())
+                except ValueError:
+                    print(
+                        f"Unknown model {name!r}. Valid: {[m.value for m in ModelKind]}",
+                        file=sys.stderr,
+                    )
+                    return 2
+                pool.reset_model(model_kind)
+                reset_models.append(model_kind.value)
+            reset_summary = reset_models
+
+    probe_results: list[dict[str, object]] = []
+    if args.probe:
+        cfg = load_global_config()
+        try:
+            adapter_info = detect_local_adapters(cfg)
+        except Exception:
+            adapter_info = {}
+        probe_models: list[ModelKind] = []
+        for raw_model in adapter_info.get("available_models", []):
+            if raw_model == "mock":
+                continue
+            try:
+                model_kind = ModelKind(raw_model)
+            except (ValueError, TypeError):
+                continue
+            if model_kind not in probe_models:
+                probe_models.append(model_kind)
+        for model_kind in probe_models:
+            ok, detail = pool.probe_model(model_kind)
+            probe_results.append(
+                {
+                    "model": model_kind.value,
+                    "ok": bool(ok),
+                    "detail": detail,
+                }
+            )
+
+    model_kinds = _pool_model_kinds()
+    status = pool.get_status(model_kinds)
+    desktop_harnesses = _desktop_harnesses()
+    earliest = status.get("earliest_reset_at")
+    earliest_iso = None
+    if earliest is not None:
+        try:
+            earliest_iso = datetime.fromtimestamp(
+                float(earliest), tz=timezone.utc
+            ).isoformat()
+        except (OverflowError, OSError, ValueError):
+            earliest_iso = None
+
+    payload = {
+        "state_path": str(pool.state_path),
+        "timestamp": status.get("timestamp"),
+        "models": status.get("models", {}),
+        "healthy": status.get("healthy", []),
+        "cooldown": status.get("cooldown", []),
+        "half_open": status.get("half_open", []),
+        "unavailable": status.get("unavailable", []),
+        "earliest_reset_at": earliest,
+        "earliest_reset_iso": earliest_iso,
+        "desktop_harnesses": desktop_harnesses,
+        "reset": reset_summary,
+        "probes": probe_results,
+        "status": status,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"AgentTree Global Compute Pool · {pool.state_path}")
+    if reset_summary is not None:
+        print(f"- Reset: {reset_summary}")
+    for model_name, entry in payload["models"].items():
+        state = entry.get("state", "UNKNOWN") if isinstance(entry, dict) else "UNKNOWN"
+        reset_hint = ""
+        if isinstance(entry, dict) and entry.get("cooldown_until"):
+            try:
+                reset_time = datetime.fromtimestamp(
+                    float(entry["cooldown_until"])
+                ).astimezone()
+                reset_hint = f" · reset at {reset_time.isoformat(timespec='seconds')}"
+            except (OverflowError, OSError, ValueError):
+                pass
+        print(f"- {model_name}: {state}{reset_hint}")
+    if earliest_iso:
+        print(f"- Earliest reset: {earliest_iso}")
+    harness_names = ", ".join(sorted(str(k) for k in desktop_harnesses)) or "none detected"
+    print(f"- Desktop harnesses: {harness_names}")
+    for probe in probe_results:
+        status_text = "OK" if probe["ok"] else "FAILED"
+        print(f"- Probe {probe['model']}: {status_text} ({probe['detail']})")
+    return 0
 
 
 def cmd_doctor(repo: Path) -> int:
@@ -159,6 +648,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
     adapter_info = detect_local_adapters(cfg)
     skill_dirs = [Path(p) for p in args.skill_dir] if args.skill_dir else None
     installed_skills = install_root_skill(skill_dirs=skill_dirs)
+    desktop_harnesses = adapter_info.get("desktop_harnesses", {}) or {}
+    mcp_registered = False
+    mcp_config_path: str | None = None
+    if getattr(args, "install_mcp", False):
+        try:
+            _changed, mcp_path = _invoke_register_antigravity_mcp()
+            mcp_registered = True
+            mcp_config_path = str(mcp_path)
+        except Exception:
+            mcp_registered = False
 
     if args.json:
         print(
@@ -169,6 +668,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
                     "available_models": adapter_info["available_models"],
                     "disabled_by_config": adapter_info["disabled_by_config"],
                     "recommended_routing": adapter_info["recommended_routing"],
+                    "desktop_harnesses": desktop_harnesses,
+                    "mcp_registered": mcp_registered,
+                    "mcp_config_path": mcp_config_path,
                 },
                 indent=2,
                 ensure_ascii=False,
@@ -181,6 +683,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print("- Installed root skill:")
     for path in installed_skills:
         print(f"    {path}")
+    pool_state = "ready" if adapter_info["available_models"] else "unavailable"
+    print(
+        f"- Pool Ready: {pool_state} "
+        f"(models: {', '.join(adapter_info['available_models']) or 'none'})"
+    )
+    harness_names = (
+        ", ".join(sorted(str(name) for name in desktop_harnesses))
+        if desktop_harnesses
+        else "none detected"
+    )
+    print(f"- Desktop Harnesses: {harness_names}")
     detected = adapter_info["detected"]
     print("- Detected CLIs:")
     for key, value in detected.items():
@@ -198,9 +711,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         f"leaf={routing['leaf']['model']}:{routing['leaf']['effort']}, "
         f"heavy={routing['heavy']['model']}:{routing['heavy']['effort']}"
     )
-    print("- Next steps:")
-    print("    1. Run `atree demo` to explore the interactive zero-token GUI.")
-    print("    2. Or ask your Agent in chat to use AgentTree for your next task.")
+    if mcp_registered:
+        print(
+            "- Antigravity MCP: registered"
+            + (f" ({mcp_config_path})" if mcp_config_path else "")
+        )
+    print("- Next Steps:")
+    print("    1. Run `atree chat` to start the single-terminal Commander session.")
+    print("    2. Run `atree pool` to inspect global provider health and wake-up state.")
+    print("    3. Run `atree demo` to explore the interactive zero-token GUI.")
     return 0
 
 
@@ -728,6 +1247,67 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Target skills directory to install agent-tree-root into (repeatable)",
     )
+    p_setup.add_argument(
+        "--install-mcp",
+        action="store_true",
+        help="Also register the AgentTree MCP server for the Antigravity desktop harness",
+    )
+
+    commander_choices = [
+        "auto",
+        "antigravity",
+        "claude",
+        "codex",
+        "dsh",
+        "dsh_pro",
+        "gemini",
+        "qwen",
+        "kimi",
+        "mock",
+        "human",
+    ]
+    effort_choices = ["low", "medium", "high", "xhigh", "max"]
+
+    p_chat = sub.add_parser(
+        "chat",
+        help="Start the single-terminal Commander REPL with in-place Root Failover",
+    )
+    p_chat.add_argument("--repo", type=Path, default=Path.cwd())
+    p_chat.add_argument("--run-id", default=None)
+    p_chat.add_argument("--commander", default="auto", choices=commander_choices)
+    p_chat.add_argument("--effort", default=None, choices=effort_choices)
+    p_chat.add_argument("--goal", default="Interactive AgentTree session")
+    p_chat.add_argument("--resume", action="store_true")
+
+    p_run = sub.add_parser(
+        "run",
+        help="Run one Commander turn and print a JSON or Markdown report",
+    )
+    p_run.add_argument("prompt")
+    p_run.add_argument("--repo", type=Path, default=Path.cwd())
+    p_run.add_argument("--run-id", default=None)
+    p_run.add_argument("--commander", default="auto", choices=commander_choices)
+    p_run.add_argument("--effort", default=None, choices=effort_choices)
+    p_run.add_argument("--timeout", type=float, default=300.0)
+    p_run.add_argument("--json", action="store_true")
+
+    p_pool = sub.add_parser(
+        "pool",
+        help="Show, reset, or probe the zero-token global compute pool",
+    )
+    p_pool.add_argument(
+        "--probe",
+        action="store_true",
+        help="Probe available non-mock models for wake-up health",
+    )
+    p_pool.add_argument(
+        "--reset",
+        nargs="?",
+        const="ALL",
+        default=None,
+        help="Reset cooldowns for ALL models or a specific model name",
+    )
+    p_pool.add_argument("--json", action="store_true")
 
     p_demo = sub.add_parser("demo", help="Launch the interactive GUI with a zero-token demo sandbox tree")
     p_demo.add_argument("--host", default="127.0.0.1")
@@ -879,6 +1459,12 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_config(args)
     if args.command == "setup":
         return cmd_setup(args)
+    if args.command == "chat":
+        return cmd_chat(args)
+    if args.command == "run":
+        return cmd_run(args)
+    if args.command == "pool":
+        return cmd_pool(args)
     if args.command == "demo":
         return cmd_demo(args)
     if args.command == "session":

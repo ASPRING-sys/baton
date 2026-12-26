@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import random
 import sqlite3
 import secrets
@@ -203,12 +204,41 @@ class TreeRuntime:
             )
             return {ModelKind(row[0]) for row in rows}
 
-    def mark_model_cooled_down(self, run_id: str, model: ModelKind) -> None:
+    def mark_model_cooled_down(
+        self,
+        run_id: str,
+        model: ModelKind,
+        *,
+        error_kind: str = "QUOTA_COOLDOWN",
+        stdout: str = "",
+        stderr: str = "",
+    ) -> float:
+        expires_at = time.time() + 5 * 3600
+        try:
+            from agenttree.pool import GlobalComputePool
+
+            pool = GlobalComputePool()
+            entry = pool.record_failure(
+                model,
+                error_kind,
+                stdout=stdout,
+                stderr=stderr,
+            )
+            pool_expiry = getattr(entry, "cooldown_until", None)
+            if pool_expiry is None:
+                pool_expiry = getattr(entry, "cooled_until", None)
+            if pool_expiry:
+                expires_at = float(pool_expiry)
+            else:
+                expires_at = time.time() + 900.0
+        except Exception:
+            expires_at = time.time() + 5 * 3600
         with self.store._write_tx() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO model_cooldowns VALUES (?, ?, ?)",
-                (run_id, model.value, time.time() + 5 * 3600),
+                (run_id, model.value, expires_at),
             )
+        return expires_at
 
     def _mutex(self, run_id: str, name: str) -> FileMutex:
         path = self.db_path.parent / "locks" / validate_run_id_str(run_id) / name
@@ -1554,6 +1584,7 @@ class TreeRuntime:
         resume_with_adapter: bool = False,
         background_resume: bool = False,
         timeout_s: float = 180.0,
+        probe_fn: Any = None,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
         """Classify failures, briefly retry transport errors, or route around unavailable models."""
         from agenttree.config import detect_local_adapters, load_global_config
@@ -1584,22 +1615,141 @@ class TreeRuntime:
             )
         if kind not in ("QUOTA_COOLDOWN", "MODEL_DEPRECATED"):
             return None
-        self.mark_model_cooled_down(run_id, node.model)
+        self.mark_model_cooled_down(
+            run_id,
+            node.model,
+            error_kind=kind,
+            stdout=exec_res.stdout_tail,
+            stderr=exec_res.stderr_tail,
+        )
         cfg = load_global_config()
-        available_strs = detect_local_adapters(cfg)["available_models"]
-        avail_models = [ModelKind(m) for m in available_strs if m != "mock"]
+        adapter_info = detect_local_adapters(cfg)
+        available_strs = adapter_info.get("available_models", ["mock"])
+        avail_models: list[ModelKind] = []
+        for raw_model in available_strs:
+            if raw_model == "mock":
+                continue
+            try:
+                parsed_model = ModelKind(raw_model)
+            except (ValueError, TypeError):
+                continue
+            if parsed_model not in avail_models:
+                avail_models.append(parsed_model)
         if node.model == ModelKind.CODEX and not meta["policy"].auto_handoff_codex_to_dsh_pro:
             avail_models = [model for model in avail_models if model != ModelKind.DSH_PRO]
-        decision = select_handoff_candidate(
-            failed_model=node.model,
-            failed_effort=node.effort,
-            node_role=node.role,
-            write_mode=node.contract.write_mode,
-            available_models=avail_models,
-            cooled_down_models=self.get_cooled_down_models(run_id),
-            allow_upgrade=cfg.allow_upgrade_on_exhaustion,
-            allow_downgrade_manager=cfg.allow_downgrade_manager,
-        )
+        local_cooled = self.get_cooled_down_models(run_id)
+        decision = None
+        pool = None
+        try:
+            from agenttree.pool import GlobalComputePool
+
+            pool = GlobalComputePool()
+        except Exception:
+            pool = None
+
+        if pool is not None:
+            try:
+                # Respect run-local cooldowns even if the global pool has stale HEALTHY state.
+                for cooled_model in local_cooled:
+                    try:
+                        pooled_status = pool.get_status([cooled_model])
+                        pooled_state = (
+                            pooled_status.get("models", {})
+                            .get(cooled_model.value, {})
+                            .get("state", "HEALTHY")
+                        )
+                        if pooled_state == "HEALTHY":
+                            pool.record_failure(cooled_model, "QUOTA_COOLDOWN")
+                    except Exception:
+                        continue
+
+                disable_live_probe = (
+                    os.environ.get("ATREE_DISABLE_LIVE_PROBE", "").strip() == "1"
+                )
+                effective_available = [
+                    model for model in avail_models if model != ModelKind.MOCK
+                ]
+
+                if probe_fn is not None:
+                    user_probe = probe_fn
+
+                    def _guarded_probe(m: ModelKind) -> tuple[bool, str]:
+                        if m == ModelKind.MOCK or disable_live_probe:
+                            return False, "live wake-up probe disabled"
+                        return user_probe(m)
+
+                else:
+
+                    def _guarded_probe(m: ModelKind) -> tuple[bool, str]:
+                        if m == ModelKind.MOCK or disable_live_probe:
+                            return (
+                                False,
+                                "live wake-up probe disabled by ATREE_DISABLE_LIVE_PROBE=1",
+                            )
+                        from agenttree.pool import _default_probe
+
+                        probe_timeout = min(float(timeout_s), 30.0) if timeout_s else 20.0
+                        return _default_probe(
+                            m,
+                            workdir=self.repo_root,
+                            timeout_s=max(1.0, probe_timeout),
+                        )
+
+                wakeup_kwargs: dict[str, Any] = {
+                    "failed_model": node.model,
+                    "failed_effort": node.effort,
+                    "node_role": node.role,
+                    "write_mode": node.contract.write_mode,
+                    "available_models": effective_available,
+                    "probe_fn": _guarded_probe,
+                    "allow_upgrade": cfg.allow_upgrade_on_exhaustion,
+                    "allow_downgrade_manager": cfg.allow_downgrade_manager,
+                    "workdir": self.repo_root,
+                    "timeout_s": min(float(timeout_s), 30.0) if timeout_s else 20.0,
+                }
+                try:
+                    import inspect
+
+                    select_sig = inspect.signature(pool.select_with_wakeup)
+                    if not any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in select_sig.parameters.values()
+                    ):
+                        wakeup_kwargs = {
+                            k: v
+                            for k, v in wakeup_kwargs.items()
+                            if k in select_sig.parameters
+                        }
+                except (TypeError, ValueError):
+                    pass
+                wakeup_res = pool.select_with_wakeup(**wakeup_kwargs)
+                decision = getattr(wakeup_res, "decision", wakeup_res)
+            except Exception:
+                decision = None
+
+        if decision is None:
+            cooled_for_fallback = set(local_cooled)
+            if pool is not None:
+                try:
+                    global_status = pool.get_status(avail_models)
+                    for key in ("cooldown", "half_open", "unavailable"):
+                        for model_name in global_status.get(key, []):
+                            try:
+                                cooled_for_fallback.add(ModelKind(model_name))
+                            except (ValueError, TypeError):
+                                continue
+                except Exception:
+                    pass
+            decision = select_handoff_candidate(
+                failed_model=node.model,
+                failed_effort=node.effort,
+                node_role=node.role,
+                write_mode=node.contract.write_mode,
+                available_models=avail_models,
+                cooled_down_models=cooled_for_fallback,
+                allow_upgrade=cfg.allow_upgrade_on_exhaustion,
+                allow_downgrade_manager=cfg.allow_downgrade_manager,
+            )
         if decision.requires_escalation or decision.to_model is None:
             with self.store._write_tx() as conn:
                 self.store._append_event(

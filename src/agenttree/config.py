@@ -27,6 +27,18 @@ _CONFIG_HEADER = (
 )
 
 
+class CustomProviderSpec(BaseModel):
+    """Machine-level declaration for a user-supplied CLI provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tier: Literal[1, 2, 3] = 2
+    command: list[str]
+    stdin_mode: bool = True
+    env: dict[str, str] = Field(default_factory=dict)
+    quota_patterns: list[str] = Field(default_factory=list)
+
+
 class GlobalConfig(BaseModel):
     """Machine-level default routing, concurrency, and bootstrap preferences."""
 
@@ -61,6 +73,7 @@ class GlobalConfig(BaseModel):
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
     max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
     default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
+    custom_providers: dict[str, CustomProviderSpec] = Field(default_factory=dict)
 
     def to_run_policy(
         self,
@@ -148,6 +161,43 @@ def detect_local_adapters(
     gemini_cmd: Path | None = None,
 ) -> dict[str, Any]:
     """Detect locally installed agent CLIs and compute active routing respecting quota switches."""
+    discovery_data: dict[str, Any] | None = None
+
+    def _discovery() -> dict[str, Any]:
+        nonlocal discovery_data
+        if discovery_data is None:
+            try:
+                from agenttree import discovery as _discovery_mod
+
+                data = _discovery_mod.discover_local_ecosystem(check_registry=True)
+                discovery_data = data if isinstance(data, dict) else {}
+            except Exception:
+                discovery_data = {}
+        return discovery_data
+
+    def _discovered_cli_executable(name: str) -> Path | None:
+        try:
+            providers = _discovery().get("cli_providers", [])
+        except Exception:
+            return None
+        if not isinstance(providers, list):
+            return None
+        for item in providers:
+            if not isinstance(item, dict) or item.get("name") != name:
+                continue
+            if not item.get("installed"):
+                continue
+            executable = item.get("executable")
+            if not executable:
+                continue
+            try:
+                candidate = Path(str(executable))
+            except Exception:
+                continue
+            if candidate.is_file():
+                return candidate
+        return None
+
     if codex_cmd is not None:
         resolved_codex = codex_cmd
     elif os.environ.get("ATREE_CODEX_CMD", "").strip():
@@ -159,6 +209,8 @@ def detect_local_adapters(
             if found:
                 resolved_codex = Path(found)
                 break
+        if resolved_codex is None:
+            resolved_codex = _discovered_cli_executable("codex")
         if resolved_codex is None:
             resolved_codex = Path(os.environ.get("APPDATA", "")) / "npm" / "codex.cmd"
 
@@ -174,6 +226,8 @@ def detect_local_adapters(
                 resolved_claude = Path(found)
                 break
         if resolved_claude is None:
+            resolved_claude = _discovered_cli_executable("claude")
+        if resolved_claude is None:
             resolved_claude = Path("claude")
 
     def _resolve_simple(
@@ -187,6 +241,9 @@ def detect_local_adapters(
         found = shutil.which(binary_name)
         if found:
             return Path(found)
+        discovered = _discovered_cli_executable(binary_name)
+        if discovered is not None:
+            return discovered
         return Path(binary_name)
 
     resolved_qwen = _resolve_simple(qwen_cmd, "ATREE_QWEN_CMD", "qwen")
@@ -203,18 +260,23 @@ def detect_local_adapters(
         if found_dsh:
             resolved_dsh = Path(found_dsh)
         else:
-            dsh_candidates: list[Path] = []
-            localappdata = os.environ.get("LOCALAPPDATA", "")
-            if localappdata:
-                dsh_candidates.append(
-                    Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
+            resolved_dsh = _discovered_cli_executable("dsh")
+            if resolved_dsh is None:
+                dsh_candidates: list[Path] = []
+                localappdata = os.environ.get("LOCALAPPDATA", "")
+                if localappdata:
+                    dsh_candidates.append(
+                        Path(localappdata) / "Programs" / "DSH NEXT" / "DSH NEXT.exe"
+                    )
+                dsh_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
+                resolved_dsh = next(
+                    (p for p in dsh_candidates if p.is_file()), dsh_candidates[-1]
                 )
-            dsh_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
-            resolved_dsh = next((p for p in dsh_candidates if p.is_file()), dsh_candidates[-1])
 
+    explicit_dsh_skills_dir = dsh_skills_dir is not None
     resolved_dsh_skills = (
         dsh_skills_dir
-        if dsh_skills_dir is not None
+        if explicit_dsh_skills_dir
         else Path.home() / ".agents" / "skills" / "dsh-subagent"
     )
 
@@ -223,6 +285,21 @@ def detect_local_adapters(
         shutil.which(str(resolved_claude))
     )
     dsh_installed = resolved_dsh.is_file()
+
+    # Brand-new users with only the DSH NEXT desktop app installed get self-contained
+    # effort overlays automatically. Explicit dsh_skills_dir callers are respected strictly.
+    if (
+        not explicit_dsh_skills_dir
+        and dsh_installed
+        and not (resolved_dsh_skills / "account-low.yml").is_file()
+    ):
+        try:
+            from agenttree import discovery as _discovery_mod
+
+            resolved_dsh_skills = _discovery_mod.ensure_self_contained_dsh_profiles()
+        except Exception:
+            pass
+
     dsh_profiles_ready = (resolved_dsh_skills / "account-low.yml").is_file()
     qwen_installed = resolved_qwen.is_file() or bool(shutil.which(str(resolved_qwen)))
     kimi_installed = resolved_kimi.is_file() or bool(shutil.which(str(resolved_kimi)))
@@ -291,6 +368,25 @@ def detect_local_adapters(
         "dsh_pro", ("dsh", "claude", "gemini", "kimi", "qwen", "mock")
     )
 
+    desktop_harnesses: dict[str, Any] = {}
+    try:
+        raw_desktop = _discovery().get("desktop_harnesses", [])
+        if isinstance(raw_desktop, dict):
+            for name, value in raw_desktop.items():
+                if isinstance(value, dict) and value.get("installed") is False:
+                    continue
+                desktop_harnesses[str(name)] = value
+        elif isinstance(raw_desktop, list):
+            for item in raw_desktop:
+                if not isinstance(item, dict):
+                    continue
+                name = item.get("name")
+                if not name or not item.get("installed"):
+                    continue
+                desktop_harnesses[str(name)] = item
+    except Exception:
+        desktop_harnesses = {}
+
     return {
         "detected": {
             "codex_cmd": str(resolved_codex) if codex_installed else "not found",
@@ -303,6 +399,8 @@ def detect_local_adapters(
         },
         "available_models": available,
         "disabled_by_config": disabled_by_config,
+        "desktop_harnesses": desktop_harnesses,
+        "custom_providers": sorted(cfg.custom_providers.keys()),
         "recommended_routing": {
             "leaf": {"model": leaf_model, "effort": cfg.default_leaf_effort.value},
             "heavy": {"model": heavy_model, "effort": cfg.heavy_task_effort.value},
