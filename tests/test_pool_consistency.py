@@ -105,8 +105,13 @@ def test_agy_prompt_health(tmp_path, monkeypatch, code, reply, state, count):
     registry.record_failure(ModelKind.ANTIGRAVITY, "429", now=0)
     ok, _ = registry.probe_model("agy", now=1)
     cmd, prompt = calls[0]
-    assert cmd[:2] == ["agy", "-p"]
-    assert "--version" not in cmd and "OK" in prompt
+    assert cmd == [
+        "agy",
+        "--model", "gemini-4-neon-low",
+        "--mode", "plan",
+        "-p", "Reply with OK only. Do not use tools.",
+    ]
+    assert prompt is None
     assert ok == (state == "HEALTHY")
     entry = registry.get_status(None, now=2)["antigravity"]
     assert entry["state"] == state

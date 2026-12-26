@@ -384,8 +384,12 @@ def _default_probe(
     elif model == ModelKind.CLAUDE:
         cmd = [str(executable), "-p", "Reply with OK only. Do not use tools."]
     elif model == ModelKind.ANTIGRAVITY:
-        prompt = "Reply with OK only. Do not use tools."
-        cmd = [str(executable), "-p", "--disable-slash-commands", "--mode", "plan"]
+        cmd = [
+            str(executable),
+            "--model", "gemini-4-neon-low",
+            "--mode", "plan",
+            "-p", "Reply with OK only. Do not use tools.",
+        ]
     else:
         return False, f"inconclusive: {model.value} has no quota probe"
 
