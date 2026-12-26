@@ -25,12 +25,9 @@ from baton.pool import GlobalComputePool
 
 
 def _png_bytes() -> bytes:
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        b"\x00\x00\x00\x0dIHDR"
-        b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00"
-        b"\x90wS\xde\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+    from baton.media import _minimal_png
+
+    return _minimal_png(1, 1)
 
 
 class RecordingRunner:
@@ -76,7 +73,7 @@ def test_mock_provider_writes_valid_offline_media(
 ) -> None:
     out = tmp_path / "nested" / f"out.{fmt}"
     request = MediaRequest(
-        modality=modality, prompt="a test asset", output_path=out
+        modality=modality, prompt="a test asset", output_path=out, provider="mock"
     )
     result = generate_media_with_fallback(
         request, [{"name": "mock", "kind": "mock"}]
@@ -105,7 +102,7 @@ def test_cli_provider_substitutes_template_placeholders(tmp_path: Path) -> None:
     out = tmp_path / "cli-out.bin"
 
     def handler(cmd, _stdin):
-        payload = (b"CLI-MEDIA-" * 20)
+        payload = _png_bytes()
         Path(cmd[-1]).write_bytes(payload)
         return SimpleNamespace(returncode=0, stdout="done", stderr="")
 
@@ -134,9 +131,9 @@ def test_cli_provider_substitutes_template_placeholders(tmp_path: Path) -> None:
     )
     result = executor.execute(request, provider)
     assert result.ok is True
-    assert result.bytes_written == out.stat().st_size == 200
+    assert result.bytes_written == out.stat().st_size == len(_png_bytes())
     call = runner.calls[0]
-    assert call["cmd"] == [
+    assert call["cmd"][:-1] == [
         "media-cli",
         "--prompt",
         "a red fox",
@@ -144,16 +141,20 @@ def test_cli_provider_substitutes_template_placeholders(tmp_path: Path) -> None:
         "my-model",
         "--modality",
         "image",
-        str(out),
     ]
+    staged = Path(call["cmd"][-1])
+    assert staged.name == out.name and staged != out and not staged.exists()
     assert call["timeout_s"] == 33
 
 
 def test_cli_provider_real_subprocess_and_missing_output(tmp_path: Path) -> None:
     out = tmp_path / "real.bin"
+    from baton.media import _minimal_wav
+
+    audio = _minimal_wav()
     script = (
-        "import pathlib, sys; "
-        "pathlib.Path(sys.argv[1]).write_bytes(b'REAL-CLI-OUTPUT' * 4)"
+        "import base64, pathlib, sys; "
+        f"pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode({base64.b64encode(audio)!r}))"
     )
     request = MediaRequest(modality="audio", prompt="tone", output_path=out)
     executor = MediaExecutor()
@@ -166,7 +167,7 @@ def test_cli_provider_real_subprocess_and_missing_output(tmp_path: Path) -> None
         },
     )
     assert ok.ok is True
-    assert out.read_bytes() == b"REAL-CLI-OUTPUT" * 4
+    assert out.read_bytes() == audio
 
     skipped = tmp_path / "not-created.bin"
     noop = executor.execute(
@@ -370,11 +371,14 @@ def test_http_generic_provider_saves_payload(
 
 def test_agy_image_command_construction(tmp_path: Path) -> None:
     out = tmp_path / "agy-out.png"
-    payload = b"AGY-IMAGE-" * 16
+    payload = _png_bytes()
 
     def handler(cmd, _stdin):
-        Path(cmd[-1] if False else out).write_bytes(payload)
-        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        prompt = json.loads(_stdin)["message"]["content"]
+        staged = Path(prompt.split("exact absolute path: ")[1].splitlines()[0])
+        assert staged.is_absolute() and staged != out
+        staged.write_bytes(payload)
+        return SimpleNamespace(returncode=0, stdout='{"status":"SUCCESS","response":"done"}', stderr="")
 
     runner = RecordingRunner(handler)
     executor = MediaExecutor(runner_fn=runner)
@@ -409,7 +413,7 @@ def test_agy_image_command_construction(tmp_path: Path) -> None:
     assert envelope["event"] == "user"
     content = envelope["message"]["content"]
     assert "generate_image" in content
-    assert str(out) in content
+    assert out.name in content and str(out) not in content
     assert "a watercolor dragon" in content
 
 
@@ -441,6 +445,9 @@ def test_quota_wall_fails_over_to_next_provider_and_records_pool(
     calls: list[list[str]] = []
 
     def handler(cmd, _stdin):
+        if cmd[0] == "b-provider":
+            Path(cmd[-1]).write_bytes(_png_bytes())
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         calls.append(list(cmd))
         return SimpleNamespace(
             returncode=1,
@@ -459,7 +466,8 @@ def test_quota_wall_fails_over_to_next_provider_and_records_pool(
         },
         {
             "name": "dsh",
-            "kind": "mock",
+            "kind": "cli",
+            "command": ["b-provider", "{output}"],
             "priority": 1,
             "modalities": ["image"],
         },
@@ -543,3 +551,88 @@ def test_missing_api_key_env_reports_error_without_secret(
     assert result.ok is False
     assert "ABSENT_MEDIA_KEY" in result.error_message
     assert result.error_kind == "TASK_ERROR"
+
+@pytest.mark.parametrize("mode", ["noop", "wrong_modality", "partial", "wrong_extension"])
+def test_failed_output_never_replaces_existing_file(tmp_path: Path, mode: str) -> None:
+    from baton.media import _minimal_wav
+
+    out = tmp_path / ("asset.jpg" if mode == "wrong_extension" else "asset.png")
+    original = _png_bytes()
+    out.write_bytes(original)
+
+    def handler(cmd, _stdin):
+        staged = Path(cmd[-1])
+        assert staged != out and not staged.exists()
+        if mode == "wrong_modality":
+            staged.write_bytes(_minimal_wav())
+        if mode == "wrong_extension":
+            staged.write_bytes(_png_bytes())
+        if mode == "partial":
+            staged.write_bytes(original[:-15])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    result = MediaExecutor(runner_fn=RecordingRunner(handler)).execute(
+        MediaRequest(modality="image", prompt="test", output_path=out),
+        {"name": "local", "kind": "cli", "command": ["generate", "{output}"]},
+    )
+    assert not result.ok and result.error_kind == "TASK_ERROR"
+    assert result.bytes_written == 0 and result.output_path == str(out)
+    assert out.read_bytes() == original and list(tmp_path.iterdir()) == [out]
+
+
+def test_invalid_http_asset_retries_before_publish(tmp_path: Path) -> None:
+    out = tmp_path / "scene.png"
+    out.write_bytes(b"original")
+
+    def handler(request):
+        assert out.read_bytes() == b"original"
+        body = b"invalid output" if request.url.path == "/first" else _png_bytes()
+        return httpx.Response(200, content=body)
+
+    providers = [
+        {"name": name, "kind": "http_generic", "endpoint": f"https://media.test/{name}"}
+        for name in ["first", "second"]
+    ]
+    result = MediaExecutor(providers, transport=httpx.MockTransport(handler)).execute(
+        MediaRequest(modality="image", prompt="test", output_path=out)
+    )
+    assert result.ok and result.provider == "second"
+    assert result.verification.ok and result.verification.path == str(out)
+    assert out.read_bytes() == _png_bytes()
+
+
+def test_no_implicit_mock_even_under_an_alias(tmp_path: Path) -> None:
+    out = tmp_path / "test.png"
+    result = generate_media_with_fallback(
+        MediaRequest(modality="image", prompt="test", output_path=out),
+        [{"name": "offline", "kind": "mock"}],
+    )
+    assert result.error_kind == "NO_PROVIDER" and not out.exists()
+
+
+def test_replace_failure_keeps_old_asset_and_cleans_staging(tmp_path, monkeypatch):
+    out = tmp_path / "existing.png"
+    out.write_bytes(b"previous content")
+
+    def locked(self, target):
+        assert self.parent.parent == tmp_path and target == out
+        raise PermissionError("destination in use")
+
+    monkeypatch.setattr(Path, "replace", locked)
+    result = MediaExecutor().execute(
+        MediaRequest(modality="image", prompt="test", output_path=out),
+        {"name": "mock", "kind": "mock"},
+    )
+    assert not result.ok and result.error_kind == "TASK_ERROR"
+    assert out.read_bytes() == b"previous content"
+    assert list(tmp_path.iterdir()) == [out]
+
+
+def test_directory_target_does_not_invoke_provider(tmp_path):
+    runner = RecordingRunner()
+    result = MediaExecutor(runner_fn=runner).execute(
+        MediaRequest(modality="image", prompt="test", output_path=tmp_path),
+        {"name": "cli", "kind": "cli", "command": ["generate", "{output}"]},
+    )
+    assert not result.ok and result.error_kind == "TASK_ERROR"
+    assert not runner.calls

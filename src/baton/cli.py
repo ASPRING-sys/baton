@@ -552,6 +552,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
         "state_path": str(pool.state_path),
         "timestamp": status.get("timestamp"),
         "models": status.get("models", {}),
+        "media": status.get("media", {}),
         "installed_models": sorted(installed_enabled | installed_disabled),
         "disabled_by_config": sorted(installed_disabled),
         "healthy": status.get("healthy", []),
@@ -600,6 +601,8 @@ def _media_provider_configs(cfg) -> list[dict[str, object]]:
     names: set[str] = set()
     for name, spec in cfg.media_providers.items():
         names.add(str(name))
+        if spec.kind == "agy_image" and not cfg.antigravity_enabled:
+            continue
         data: dict[str, object] = {
             "name": str(name),
             "kind": spec.kind,
@@ -618,7 +621,7 @@ def _media_provider_configs(cfg) -> list[dict[str, object]]:
             data["extra"] = {"quota_patterns": list(spec.quota_patterns)}
         providers.append(data)
 
-    if "agy" not in names:
+    if cfg.antigravity_enabled and "agy" not in names:
         agy_cmd = os.environ.get("BATON_AGY_CMD", "").strip()
         if not agy_cmd:
             try:
@@ -648,7 +651,7 @@ def _media_provider_configs(cfg) -> list[dict[str, object]]:
                 {
                     "name": "agy",
                     "kind": "agy_image",
-                    "modalities": ["image", "video", "audio"],
+                    "modalities": ["image"],
                     "priority": 20,
                     "agy_cmd": agy_cmd,
                 }
@@ -698,7 +701,7 @@ def cmd_verify_asset(args: argparse.Namespace) -> int:
 
 def cmd_generate(args: argparse.Namespace) -> int:
     """Generate an image, video, or audio asset with provider failover."""
-    from baton.assets import verify_asset
+    from baton.pool import GlobalComputePool
     from baton.media import MediaRequest, generate_media_with_fallback
 
     cfg = load_global_config()
@@ -710,31 +713,18 @@ def cmd_generate(args: argparse.Namespace) -> int:
         provider=args.provider,
         model=args.model,
     )
-    result = generate_media_with_fallback(request, providers)
-    verification: dict[str, object] | None = None
-    if result.ok:
-        report = verify_asset(Path(result.output_path))
-        verification = report.model_dump(mode="json")
-    verified_ok = verification is None or bool(verification.get("ok"))
-    success = bool(result.ok and verified_ok)
-
-    payload = result.model_dump(mode="json")
-    payload["ok"] = success
-    payload["verification"] = verification
-
+    result = generate_media_with_fallback(request, providers, pool=GlobalComputePool())
     if args.json:
-        print(json.dumps(payload, indent=2, ensure_ascii=False))
-    elif success:
+        print(result.model_dump_json(indent=2))
+    elif result.ok:
         print(
             f"Generated {result.modality} -> {result.output_path} "
             f"({result.bytes_written} bytes, provider={result.provider})"
         )
     else:
         detail = result.error_message or "asset verification failed"
-        if verification and verification.get("errors"):
-            detail = "; ".join(str(e) for e in verification["errors"])
         print(f"Generation failed: {detail}", file=sys.stderr)
-    return 0 if success else 1
+    return 0 if result.ok else 1
 
 
 def cmd_doctor(repo: Path) -> int:
@@ -1563,7 +1553,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="media modality to generate (default: image)",
     )
     p_gen.add_argument("--out", required=True, type=Path, help="output file path")
-    p_gen.add_argument("--provider", default=None, help="preferred media provider name")
+    p_gen.add_argument("--provider", default=None, help="use only this provider (mock requires explicit selection)")
     p_gen.add_argument("--model", default=None, help="provider model override")
     p_gen.add_argument("--json", action="store_true", help="emit result as JSON")
 

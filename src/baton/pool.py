@@ -193,12 +193,11 @@ def parse_quota_reset_seconds(
     return None
 
 
-class PoolModelEntry(BaseModel):
-    """Persisted health state for one model kind."""
+class _PoolHealth(BaseModel):
+    """Circuit breaker state shared by code and custom media providers."""
 
     model_config = ConfigDict(extra="ignore")
 
-    model: ModelKind
     state: ModelHealthState = "HEALTHY"
     consecutive_failures: int = 0
     failure_count: int = 0
@@ -208,6 +207,15 @@ class PoolModelEntry(BaseModel):
     cooldown_until: float | None = None
     last_error: str = ""
     notes: str = ""
+
+    def is_deprecated(self, text: str) -> bool:
+        # Generic media errors use the same classifier as classify_media_error.
+        kind = self.model if isinstance(self, PoolModelEntry) else ModelKind.DSH
+        return _is_deprecated(kind, text)
+
+
+class PoolModelEntry(_PoolHealth):
+    model: ModelKind
 
 
 class WakeupSelectionResult(BaseModel):
@@ -436,6 +444,7 @@ class GlobalComputePool:
                 path = Path.home() / ".baton" / "pool_state.json"
         self.state_path = path
         self._models: dict[str, PoolModelEntry] = {}
+        self._media: dict[str, _PoolHealth] = {}
         # supervisor imports pool via its adapters during package initialization.
         from baton.supervisor.locks import FileMutex
 
@@ -444,12 +453,20 @@ class GlobalComputePool:
     # ------------------------------------------------------------------ state I/O
     def _load(self) -> None:
         self._models.clear()
+        self._media.clear()
         try:
             raw = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             return
         if not isinstance(raw, dict):
             return
+        raw_media = raw.get("media", {})
+        if isinstance(raw_media, dict):
+            for name, entry in raw_media.items():
+                try:
+                    self._media[name] = _PoolHealth.model_validate(entry)
+                except ValueError:
+                    continue
         raw_models = raw.get("models", raw)
         if not isinstance(raw_models, dict):
             return
@@ -468,6 +485,7 @@ class GlobalComputePool:
         payload = {
             "version": 1,
             "updated_at": time.time(),
+            "media": {name: entry.model_dump(mode="json") for name, entry in self._media.items()},
             "models": {
                 key: entry.model_dump(mode="json")
                 for key, entry in sorted(self._models.items())
@@ -483,13 +501,13 @@ class GlobalComputePool:
             self._models[key] = entry
         return entry
 
-    def _refresh_entry(self, entry: PoolModelEntry, now_ts: float) -> bool:
+    def _refresh_entry(self, entry: _PoolHealth, now_ts: float) -> bool:
         if (
             entry.state in ("COOLDOWN", "UNAVAILABLE")
             and entry.cooldown_until is not None
         ):
             # Older state files also assigned a timer to deprecated models.
-            if entry.state == "UNAVAILABLE" and _is_deprecated(entry.model, entry.last_error):
+            if entry.state == "UNAVAILABLE" and entry.is_deprecated(entry.last_error):
                 entry.cooldown_until = None
                 return True
             if now_ts < entry.cooldown_until:
@@ -500,7 +518,7 @@ class GlobalComputePool:
 
     def _apply_failure(
         self,
-        entry: PoolModelEntry,
+        entry: _PoolHealth,
         text: str,
         now_ts: float,
         *,
@@ -522,7 +540,7 @@ class GlobalComputePool:
         entry.last_failure_at = now_ts
         entry.cooldown_until = now_ts + cooldown_s
         entry.last_error = text[:800]
-        if _is_deprecated(entry.model, text):
+        if entry.is_deprecated(text):
             entry.cooldown_until = None
             entry.state = "UNAVAILABLE"
         elif entry.consecutive_failures >= _MAX_CONSECUTIVE_FAILURES:
@@ -624,13 +642,41 @@ class GlobalComputePool:
             return entry
 
     @staticmethod
-    def _apply_success(entry: PoolModelEntry, now_ts: float) -> None:
+    def _apply_success(entry: _PoolHealth, now_ts: float) -> None:
         entry.state = "HEALTHY"
         entry.consecutive_failures = 0
         entry.failure_count = 0
         entry.cooldown_until = None
         entry.last_error = ""
         entry.last_success_at = now_ts
+
+    def _media_entry(self, name: str) -> _PoolHealth:
+        # Built-in harnesses share quota with code. Keep arbitrary provider
+        # names separate from ModelKind so they never become Commander candidates.
+        normalized = name.strip().casefold()
+        if normalized == "agy" or normalized in ModelKind:
+            return self._get_or_create(_coerce_model(normalized))
+        return self._media.setdefault(name, _PoolHealth())
+
+    def media_is_cooling(self, name: str) -> bool:
+        with self._mutex:
+            self._load()
+            entry = self._media_entry(name)
+            if self._refresh_entry(entry, time.time()):
+                self._save()
+            return entry.state in ("COOLDOWN", "UNAVAILABLE")
+
+    def record_media_failure(self, name: str, text: str) -> None:
+        with self._mutex:
+            self._load()
+            self._apply_failure(self._media_entry(name), text, time.time())
+            self._save()
+
+    def record_media_success(self, name: str) -> None:
+        with self._mutex:
+            self._load()
+            self._apply_success(self._media_entry(name), time.time())
+            self._save()
 
     def reset_model(
         self,
@@ -643,6 +689,7 @@ class GlobalComputePool:
             self._load()
             if model is None:
                 self._models.clear()
+                self._media.clear()
             else:
                 model_kind = _coerce_model(model)
                 self._models.pop(model_kind.value, None)
@@ -698,12 +745,16 @@ class GlobalComputePool:
             ):
                 if earliest is None or entry.cooldown_until < earliest:
                     earliest = entry.cooldown_until
+        for entry in self._media.values():
+            if self._refresh_entry(entry, now_ts):
+                changed = True
         if changed:
             self._save()
 
         status: dict[str, Any] = {
             "timestamp": now_ts,
             "models": status_models,
+            "media": {name: entry.model_dump(mode="json") for name, entry in self._media.items()},
             "healthy": sorted(groups["HEALTHY"]),
             "cooldown": sorted(groups["COOLDOWN"]),
             "half_open": sorted(groups["HALF_OPEN"]),

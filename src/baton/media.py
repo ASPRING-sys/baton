@@ -26,6 +26,7 @@ import shlex
 import shutil
 import struct
 import subprocess
+import tempfile
 import time
 import zlib
 from collections.abc import Mapping, Sequence
@@ -35,6 +36,8 @@ from typing import Any, Callable, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from baton.assets import AssetReport, verify_asset
+from baton.metrics import agy_result_error
 from baton.models import ModelKind
 from baton.resilience import ProviderErrorKind, classify_provider_error
 
@@ -75,6 +78,7 @@ class MediaResult(BaseModel):
     modality: MediaModality
     output_path: str
     bytes_written: int = 0
+    verification: AssetReport | None = None
     duration_ms: int = 0
     error_kind: str | None = None
     error_message: str = ""
@@ -441,6 +445,7 @@ class MediaExecutor:
             for _idx, config in ordered
             if request.modality in config.modalities
             and (request.provider is None or config.name == request.provider)
+            and (config.kind != "mock" or request.provider == config.name)
         ]
         if not matching:
             return MediaResult(
@@ -460,26 +465,26 @@ class MediaExecutor:
             )
 
         last_failure: MediaResult | None = None
-        attempted = 0
         for config in matching:
-            if _pool_is_cooling(pool, config.name):
+            pool_key = "antigravity" if config.kind == "agy_image" else config.name
+            if config.kind != "mock" and _pool_is_cooling(pool, pool_key):
                 continue
-            attempted += 1
             result = self._execute_one(request, config)
             if result.ok:
-                _pool_record_success(pool, config.name)
+                if config.kind != "mock":
+                    _pool_record_success(pool, pool_key)
                 return result
             last_failure = result
             if result.error_kind == "QUOTA_COOLDOWN":
                 _pool_record_failure(
                     pool,
-                    config.name,
+                    pool_key,
                     result.error_message or "media provider quota exhausted",
                 )
             elif result.error_kind in ("TRANSIENT_NETWORK", "MODEL_DEPRECATED"):
                 _pool_record_failure(
                     pool,
-                    config.name,
+                    pool_key,
                     result.error_message or result.error_kind,
                 )
 
@@ -495,6 +500,44 @@ class MediaExecutor:
         )
 
     def _execute_one(
+        self, request: MediaRequest, config: MediaProviderConfig
+    ) -> MediaResult:
+        # A fresh, initially absent file per attempt prevents stale or partial
+        # output from becoming a successful retry. Keep rename on one volume.
+        target = request.output_path
+        try:
+            if target.is_dir():
+                raise IsADirectoryError(f"expected a file path, got directory {target}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix=".baton-media-", dir=target.parent, ignore_cleanup_errors=True
+            ) as folder:
+                staged = Path(folder).absolute() / target.name
+                result = self._generate(request.model_copy(update={"output_path": staged}), config)
+                result.output_path = str(target)
+                if not result.ok:
+                    return result
+                if staged.is_symlink():
+                    raise OSError("provider returned a symbolic link")
+                report = verify_asset(staged, expected_modality=request.modality)
+                report.path = str(target)
+                result.verification = report
+                if not report.ok:
+                    result.ok = False
+                    result.error_kind = "TASK_ERROR"
+                    result.error_message = "; ".join(report.errors)
+                    result.bytes_written = 0
+                    return result
+                staged.replace(target)
+                return result
+        except OSError as exc:
+            return MediaResult(
+                ok=False, provider=config.name, modality=request.modality,
+                output_path=str(target), error_kind="TASK_ERROR",
+                error_message=f"could not publish media output: {exc}",
+            )
+
+    def _generate(
         self, request: MediaRequest, config: MediaProviderConfig
     ) -> MediaResult:
         started = time.perf_counter()
@@ -646,6 +689,10 @@ class MediaExecutor:
             message = _redact(f"failed to run media command: {exc}", secrets)
             return cmd, None, fail("TASK_ERROR", message, metadata=metadata)
 
+        if config.kind == "agy_image" and outcome.returncode == 0:
+            error = agy_result_error(outcome.stdout)
+            if error:
+                outcome = _SubprocessOutcome(1, error, outcome.stderr)
         if outcome.returncode != 0:
             combined = _redact(
                 f"{outcome.stdout}\n{outcome.stderr}".strip(), secrets
@@ -1185,6 +1232,9 @@ def _normalize_providers(
 def _pool_is_cooling(pool: Any | None, provider_name: str) -> bool:
     if pool is None:
         return False
+    checker = getattr(pool, "media_is_cooling", None)
+    if callable(checker):
+        return checker(provider_name)
     checker = getattr(pool, "is_healthy", None)
     if callable(checker):
         try:

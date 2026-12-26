@@ -178,3 +178,76 @@ def test_cli_generate_unknown_provider_reports_failure(
     assert payload["ok"] is False
     assert payload["error_kind"] == "NO_PROVIDER"
     assert not out_path.exists()
+
+
+def test_generate_quota_failure_preserves_file_and_cools_agy(tmp_path, monkeypatch, capsys):
+    from subprocess import CompletedProcess
+    from baton import media
+    from baton.pool import GlobalComputePool
+
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
+    monkeypatch.setenv("BATON_AGY_CMD", "fake-agy")
+    out = tmp_path / "cabin.png"
+    original = media._minimal_png(99, 99)
+    out.write_bytes(original)
+    calls = []
+
+    def quota(cmd, **kwargs):
+        calls.append(cmd)
+        stream = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "429 quota exceeded"}})
+        return CompletedProcess(cmd, 0, stream, "")
+
+    monkeypatch.setattr(media, "_default_runner", quota)
+    for _ in range(2):
+        assert cli_main(["generate", "cabin", "--out", str(out), "--json"]) == 1
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["provider"] == "agy" and not payload["ok"]
+        assert payload["error_kind"] == "QUOTA_COOLDOWN"
+        assert out.read_bytes() == original
+    assert len(calls) == 1
+    assert "antigravity" in GlobalComputePool().get_status(["antigravity"])["cooldown"]
+
+
+def test_generate_disabled_agy_cannot_be_reenabled_by_discovery(tmp_path, monkeypatch, capsys):
+    from baton import media
+
+    path = tmp_path / "config.yaml"
+    save_global_config(GlobalConfig(
+        antigravity_enabled=False,
+        media_providers={"alias": MediaProviderSpec(modality="image", kind="agy_image")},
+    ), path)
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(path))
+    monkeypatch.setenv("BATON_AGY_CMD", "fake-agy")
+    monkeypatch.setattr(media, "_default_runner", lambda *a, **kw: pytest.fail("agy disabled"))
+    out = tmp_path / "test.png"
+    for args in ([], ["--provider", "agy"], ["--provider", "alias"]):
+        assert cli_main(["generate", "test", "--out", str(out), "--json", *args]) == 1
+        assert json.loads(capsys.readouterr().out)["error_kind"] == "NO_PROVIDER"
+        assert not out.exists()
+
+
+def test_custom_media_cooldown_survives_code_updates_and_reset(tmp_path, monkeypatch, capsys):
+    from subprocess import CompletedProcess
+    from baton import media
+    from baton.pool import GlobalComputePool
+
+    path = tmp_path / "config.yaml"
+    save_global_config(GlobalConfig(media_providers={
+        "local/flux": MediaProviderSpec(modality="image", kind="cli", command=["fake", "{output}"])
+    }), path)
+    monkeypatch.setenv("BATON_CONFIG_PATH", str(path))
+    calls = []
+
+    def quota(cmd, **kwargs):
+        calls.append(cmd)
+        return CompletedProcess(cmd, 1, "", "429 rate limit")
+
+    monkeypatch.setattr(media, "_default_runner", quota)
+    args = ["generate", "test", "--provider", "local/flux", "--out", str(tmp_path / "test.png")]
+    assert cli_main(args) == 1
+    GlobalComputePool().record_success("codex")
+    assert cli_main(args) == 1 and len(calls) == 1
+    assert cli_main(["pool", "--modality", "all", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["media"]["local/flux"]["state"] == "COOLDOWN"
+    GlobalComputePool().reset_model()
+    assert not GlobalComputePool().media_is_cooling("local/flux")

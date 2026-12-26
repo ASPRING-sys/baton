@@ -12,6 +12,7 @@ import argparse
 import json
 import struct
 import sys
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -38,6 +39,13 @@ _FORMAT_ALIASES = {
 }
 
 _IMAGE_FORMATS = frozenset({"png", "jpeg", "gif", "webp"})
+
+
+_MODALITY_FORMATS = {
+    "image": _IMAGE_FORMATS | {"svg"},
+    "video": {"mp4", "webm"},
+    "audio": {"wav", "mp3"},
+}
 
 
 class AssetReport(BaseModel):
@@ -206,10 +214,33 @@ def parse_image_dimensions(
     return None, None
 
 
+def _complete_png(data: bytes) -> bool:
+    """Check chunk boundaries and CRCs without decoding untrusted pixel data."""
+    offset = len(_PNG_SIGNATURE)
+    has_pixels = False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        if offset == len(_PNG_SIGNATURE) and (kind != b"IHDR" or size != 13):
+            return False
+        end = offset + 8 + size
+        if end + 4 > len(data):
+            return False
+        crc = struct.unpack_from(">I", data, end)[0]
+        if zlib.crc32(memoryview(data)[offset + 4:end]) != crc:
+            return False
+        if kind == b"IEND":
+            return has_pixels and size == 0
+        if kind == b"IDAT" and size:
+            has_pixels = True
+        offset = end + 4
+    return False
+
+
 def verify_asset(
     path: Path | str,
     *,
     expected_format: str | None = None,
+    expected_modality: str | None = None,
     min_bytes: int = 16,
     max_bytes: int | None = None,
     min_width: int | None = None,
@@ -255,6 +286,15 @@ def verify_asset(
     if max_bytes is not None and size > int(max_bytes):
         errors.append(f"file too large: {size} bytes > max_bytes {max_bytes}")
 
+    if expected_modality is not None:
+        if detected == "png" and not _complete_png(data):
+            errors.append("incomplete or corrupt PNG chunks")
+        if detected not in _MODALITY_FORMATS[expected_modality]:
+            errors.append(f"expected {expected_modality} asset, detected {detected}")
+        # Allow neutral extensions such as .bin, but never mislabel known formats.
+        suffix = _normalize_format(asset_path.suffix)
+        if expected_format is None and any(suffix in group for group in _MODALITY_FORMATS.values()):
+            expected_format = suffix
     expected = _normalize_format(expected_format)
     if expected is not None and detected != expected:
         errors.append(
@@ -265,6 +305,8 @@ def verify_asset(
     height: int | None = None
     if detected in _IMAGE_FORMATS:
         width, height = parse_image_dimensions(data, detected)
+        if expected_modality and (not width or not height):
+            errors.append("invalid or unreadable image dimensions")
         if min_width is not None and (width is None or width < int(min_width)):
             errors.append(
                 f"width too small or unreadable: {width} < min_width {min_width}"
