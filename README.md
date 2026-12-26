@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.13.0-orange" alt="Version: 0.13.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.14.0-orange" alt="Version: 0.14.0"></a>
 </p>
 
 # Baton
@@ -43,7 +43,8 @@ If you nodded at any of these, Baton is built for you.
 | --- | --- |
 | Quota runs out mid-task | Detects the limit, **reads the real reset time**, hands the half-done work to the closest available AI, and keeps going — in the same terminal. |
 | Paying for several AIs, using one | **Auto-detects every AI CLI** on your machine and puts them all in one pool. |
-| Flagship model wasted on easy work | A lead AI splits the job: **strong models get the hard parts, fast/cheap models do tests and boilerplate**, in parallel. |
+| Flagship model wasted on easy work | Autonomous 3-level delegation (**Root → Manager → Leaf**): **strong models get the hard parts, fast/cheap models do tests and boilerplate**, in parallel. Managers only split when it's actually profitable. |
+| Need images, video or audio too | Pools **code, image, video and audio** providers side by side, and checks every generated asset before you use it. |
 | Agents trampling each other | Every AI works in **its own isolated copy of your repo** (Git worktree). Changes merge only after checks and tests pass. |
 | Fear of an AI wrecking `main` | Nothing touches your main branch until **you approve it** (`/finalize`). |
 | Waiting for quota to reset | Models that recover **rejoin the pool automatically**. No manual toggles. |
@@ -68,6 +69,16 @@ baton pool                                          # see which AIs are ready (c
 baton demo                                          # zero-API-key 10s interactive tour in your browser
 ```
 
+Want images, video or audio too? Your pool can hold **code, image, video and audio** providers:
+
+```bash
+baton pool --modality all                            # show code + media providers
+baton generate --modality image "a cozy cabin at dusk"
+baton verify-asset cabin.png                         # check the real file is valid
+```
+
+Image generation works out of the box through `agy` (Nano-Banana). Add your own image / video / audio providers under `media_providers` in `~/.baton/config.yaml`.
+
 Inside `baton chat`:
 
 | Type | What happens |
@@ -90,14 +101,14 @@ Baton uses the command-line tools you're already logged into — **no API keys n
 | **OpenAI Codex** (GPT-6.3 Astra / GPT-6.2 Sol) | `npm install -g @openai/codex` → `codex login` | Uses your ChatGPT plan. |
 | **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `custom_providers` in `~/.baton/config.yaml`. |
 
-Run `baton pool` afterwards to confirm everything was picked up.
+Run `baton pool` afterwards to confirm everything was picked up. Media providers live under `media_providers` in `~/.baton/config.yaml`; `agy` also brings built-in image generation.
 
 ---
 
 ## How it works (in plain words)
 
 1. **You describe the task once**, in one terminal.
-2. **A lead AI splits it into pieces** and hands each piece to a suitable AI from your pool.
+2. **The work is organized as a 3-level tree — Root → Manager → Leaf** (or fewer levels when splitting isn't worth it). The Root leads, Managers can split their part further, and Leaves do the work. Managers only split when it's profitable: at least two substantial chunks with separate files and checks; small or tightly coupled work they just do themselves.
 3. **Each AI works in its own sandbox copy** of your repo, so nobody overwrites anybody.
 4. **Every piece must pass 4 checks** before it's combined: it only touched files it was allowed to, a savepoint was taken, it merges cleanly, and your tests pass.
 5. **You review and approve.** Only then does anything land on your main branch.
@@ -187,6 +198,25 @@ flowchart TB
 </details>
 
 <details>
+<summary><b>3-level autonomous delegation (Root → Manager → Leaf)</b></summary>
+
+- **Root** owns the task and the final report. It can delegate to Managers and/or Leaves.
+- **Managers** have their own Merge Buffer and autonomous delegation authority. They split only when profitable — at least two substantial modules with disjoint file boundaries and independent verify commands. For small or tightly coupled work (usually ≤2 files) they implement directly.
+- **Leaves** execute their contract and are hard-blocked from spawning further agents.
+- Every node runs inside its allowed paths in its own Git worktree and merges upward through the same 4-gate Merge Buffer. Tree depth is bounded by `max_depth` (default 3).
+
+</details>
+
+<details>
+<summary><b>Multimodal support (code | image | video | audio)</b></summary>
+
+- **One pool, four modalities:** code is the default; `baton pool --modality all` also lists image, video and audio providers.
+- **Generate and check:** `baton generate --modality <image|video|audio> "<prompt>"` creates an asset, and `baton verify-asset <file>` checks its real format, size and dimensions (PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG) before anything downstream relies on it.
+- **Bring your own providers:** declare them under `media_providers` in `~/.baton/config.yaml` — HTTP endpoints (`http_openai_image`, `http_generic`), local CLIs (`cli`), or built-in `agy` image generation (`agy_image`, Nano-Banana). Older configs without `media_providers` keep working unchanged.
+
+</details>
+
+<details>
 <summary><b>Quota recovery (circuit breaker)</b></summary>
 
 - **Real reset times:** parses messages like `try again in 23 minutes`, `resets at 4:19 PM`, `Retry-After: 1800`, `将于 16:19 重置`. If no time is given, a short soft cooldown (15 min, exponential back-off) is used — never a blind 5-hour ban.
@@ -245,7 +275,9 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 | --- | --- |
 | `baton chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
 | `baton run "<task>"` | One-shot task with a final report |
-| `baton pool [--probe] [--reset] [--json]` | Show / probe / reset the AI pool |
+| `baton pool [--modality all] [--probe] [--reset] [--json]` | Show / probe / reset the AI pool (add `--modality all` for code + media providers) |
+| `baton generate --modality image\|video\|audio "<prompt>"` | Generate a media asset with the best available provider |
+| `baton verify-asset <file>` | Verify a generated asset's real format, size and dimensions |
 | `baton setup [--install-mcp]` | Detect CLIs, write `~/.baton/config.yaml`, optionally register MCP |
 | `baton demo` · `baton serve` | Zero-key demo · local dashboard |
 | `baton mcp --repo .` | MCP server for IDE chats |
