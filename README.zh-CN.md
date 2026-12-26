@@ -263,6 +263,8 @@ flowchart TB
 
 Baton 汲取了 [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator)（MCP 编排与多 CLI 枢纽）、[`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad)（Worktree 隔离）、[`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban)（人工验收流）以及 [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) 的优秀思路，特此致谢。
 
+同时，Baton 本身也是通过自身多 CLI 接力工作流自举开发出来的——特别致谢全程轮流接棒的 **GPT（OpenAI Codex）**、**Gemini（Google Antigravity）**、**DeepSeek（DSH NEXT）** 与 **Claude**。
+
 ## 许可证
 
 **MIT** © 2026 Baton Contributors。详见 [LICENSE](LICENSE)。

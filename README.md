@@ -263,6 +263,8 @@ Run `baton --help` for every flag.
 
 Baton builds on ideas from [`awslabs/cli-agent-orchestrator`](https://github.com/awslabs/cli-agent-orchestrator) (MCP orchestration, multi-CLI hub), [`smtg-ai/claude-squad`](https://github.com/smtg-ai/claude-squad) (worktree isolation), [`BloopAI/vibe-kanban`](https://github.com/BloopAI/vibe-kanban) (human-in-the-loop review), and the open [`kimi-code`](https://github.com/MoonshotAI/kimi-code) / [`qwen-code`](https://github.com/qwenLM/qwen-code) CLIs. Thank you.
 
+Baton was also dogfooded and co-built using its own multi-CLI workflow across **GPT (OpenAI Codex)**, **Gemini (Google Antigravity)**, **DeepSeek (DSH NEXT)**, and **Claude** — including live quota-wall handoffs during development.
+
 ## License
 
 **MIT** © 2026 Baton Contributors. See [LICENSE](LICENSE).
