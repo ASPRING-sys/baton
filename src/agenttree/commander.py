@@ -1038,6 +1038,10 @@ class CommanderSession:
                 else:
                     emit(msg)
 
-            result = self.run_turn(line, on_event=_emit_live)
+            try:
+                result = self.run_turn(line, on_event=_emit_live)
+            except KeyboardInterrupt:
+                emit("\n[Interrupted] Turn cancelled. You can continue chatting or type /exit.")
+                continue
             emit(result.assistant_message)
         return 0
