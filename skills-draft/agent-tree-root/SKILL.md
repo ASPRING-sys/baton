@@ -13,6 +13,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - `available_models`（当前本机已安装且启用的模型 CLI，例如 `claude`、`antigravity`、`codex`、`dsh_pro`、`dsh`、`mock`）；
    - `disabled_by_config`（在 `~/.agenttree/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` — **严禁擅自调用被关闭的模型**，除非用户明确要求开启 `atree config --enable-codex`）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
+   - 支持的 CLI 池包括 `claude`、`codex`、`gemini`、`dsh_pro`、`dsh`、`qwen`、`kimi`、`antigravity` 与 `mock`（具体以 `available_models` 为准）。
 2. **自动初始化或接管会话**：
    - 运行 `atree session --repo . --json`；
    - 若已有活跃会话，直接接管该 `run_id`；
@@ -21,6 +22,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      atree init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
      （若当前目录是新建空文件夹尚未 `git init`，`atree init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
+   - 若会话曾被中断或需要更换 Root 模型接管，运行 `atree resume --repo . [--root-agent <model>]` 从持久化状态恢复（会自动清理陈旧锁并保留各节点 Worktree/Buffer）。
 3. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；GUI（`atree serve --repo . --port 18731`）纯粹作为实时全局任务状态可视化面板，会自动跟随最新的活跃 Run，用户可随时在内置浏览器中查看进度、Token 与效率，且不会阻塞对话工作流。
 
 ## 2. 铁律：所有控制操作必须走 `atree` Runtime
