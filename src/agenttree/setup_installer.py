@@ -23,13 +23,13 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 ## 1. 一键自动接管（零配置冷启动）
 
 1. **自动探测环境与路由策略**：在当前工作区运行 `atree doctor --repo .`，读取：
-   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`claude`、`mock`）；
+   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`claude`、`qwen`、`kimi`、`gemini`、`mock`）；
    - `disabled_by_config`（在 `~/.agenttree/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` 或 `claude` — **严禁擅自调用被关闭的模型**，除非用户明确要求通过 `atree config --enable-codex` / `--enable-claude` 开启）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
 2. **自动初始化或接管会话**：
    - 运行 `atree session --repo . --json`；
    - 若已有活跃会话，直接接管该 `run_id`；
-   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `claude` / `codex` / `dsh_pro` / `dsh`），运行：
+   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `claude` / `codex` / `dsh_pro` / `dsh` / `qwen` / `kimi` / `gemini`），运行：
      ```powershell
      atree init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
@@ -50,7 +50,8 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex / Claude 支持 `low|medium|high|xhigh|max`；DSH / DSH-Pro 仅支持 `low|high|max`）。
 2. **派发与交接**：
    - 派发：`atree spawn --repo . --parent <id> --node-id <id> --role manager|leaf --model <m> --effort <e> ...`；
-   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`atree handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh`）。
+   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`atree handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
+   - 遇到进程崩溃或 Root 模型额度耗尽时，使用 `atree resume --repo . --run-id <run_id> --root-agent <new_root_model>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）。
 3. **监控、异常与剪枝**：
    - 局部纠偏/重规划：`atree prune --repo . --node <id> --action REPLAN`；
    - 紧急止损/强杀进程树：`atree prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；
