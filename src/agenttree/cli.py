@@ -315,10 +315,28 @@ def _prepare_commander_session(
             timeout_s=float(getattr(args, "timeout", 300.0)),
         )
 
+    detected_pool: list[ModelKind] = []
+    try:
+        adapter_info = detect_local_adapters(cfg)
+        for raw_m in adapter_info.get("available_models", []):
+            if raw_m == "mock":
+                continue
+            try:
+                mk = ModelKind(str(raw_m))
+            except ValueError:
+                continue
+            if mk not in detected_pool:
+                detected_pool.append(mk)
+    except Exception:
+        detected_pool = []
+    if requested_model == ModelKind.MOCK and ModelKind.MOCK not in detected_pool:
+        detected_pool.append(ModelKind.MOCK)
+
     session = CommanderSession(
         rt,
         run_id,
         executor_fn=_executor,
+        available_models=detected_pool or None,
         default_effort=default_effort,
     )
     session_holder["session"] = session

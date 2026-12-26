@@ -611,6 +611,7 @@ class CommanderSession:
         user_message: str,
         *,
         max_failovers: int | None = None,
+        on_event: Callable[[str], Any] | None = None,
     ) -> CommanderTurnResult:
         turn_index = (self.journal.turns[-1].turn_index + 1) if self.journal.turns else 1
         max_swaps = self.max_failovers if max_failovers is None else max(1, int(max_failovers))
@@ -619,6 +620,13 @@ class CommanderSession:
         last_outcome = CommanderExecOutcome(exit_code=1, stderr="turn did not execute")
 
         while True:
+            if on_event is not None:
+                try:
+                    on_event(
+                        f"... running {_model_label(self.commander_model, self.commander_effort)}"
+                    )
+                except Exception:
+                    pass
             prompt = build_commander_prompt(
                 self.rt,
                 self.run_id,
@@ -816,6 +824,14 @@ class CommanderSession:
             )
             self.journal.append_failover(event)
             turn_failovers.append(event)
+            if on_event is not None:
+                try:
+                    on_event(
+                        f"[Root Failover] {_model_label(failed_model, failed_effort)} -> "
+                        f"{_model_label(to_model, to_effort)} ({kind})"
+                    )
+                except Exception:
+                    pass
             failover_banner = (
                 f"[ROOT FAILOVER TAKEOVER] "
                 f"{_model_label(failed_model, failed_effort)} -> "
@@ -827,17 +843,36 @@ class CommanderSession:
     # -- slash commands -----------------------------------------------------
 
     def _pool_snapshot(self) -> dict[str, Any]:
-        cooled: list[str] = []
+        cooled: set[str] = set()
         try:
-            cooled = sorted(m.value for m in self.rt.get_cooled_down_models(self.run_id))
+            cooled.update(m.value for m in self.rt.get_cooled_down_models(self.run_id))
+        except Exception:
+            pass
+        pool_models: dict[str, Any] = {}
+        try:
+            get_status = getattr(self.pool, "get_status", None)
+            if callable(get_status):
+                status = get_status(self.available_models)
+                if isinstance(status, dict):
+                    cooled.update(str(m) for m in status.get("cooldown", []))
+                    cooled.update(str(m) for m in status.get("unavailable", []))
+                    raw_models = status.get("models", {})
+                    if isinstance(raw_models, dict):
+                        pool_models = raw_models
         except Exception:
             pass
         snapshot: dict[str, Any] = {
             "commander": _model_label(self.commander_model, self.commander_effort),
+            "installed_pool": [m.value for m in self.available_models],
             "available_models": [m.value for m in self.available_models],
-            "cooled_down_models": cooled,
+            "cooled_down_models": sorted(cooled),
             "max_failovers": self.max_failovers,
         }
+        if pool_models:
+            snapshot["pool_states"] = {
+                name: (entry.get("state") if isinstance(entry, dict) else str(entry))
+                for name, entry in pool_models.items()
+            }
         failures = getattr(self.pool, "failures", None)
         if isinstance(failures, dict):
             snapshot["pool_failures"] = {
@@ -905,6 +940,15 @@ class CommanderSession:
                 return (
                     f"Invalid model {model_part!r}. "
                     f"Valid: {[m.value for m in ModelKind]}"
+                )
+            if (
+                self.available_models
+                and target_model not in self.available_models
+                and target_model != ModelKind.MOCK
+            ):
+                return (
+                    f"Model {target_model.value!r} is not installed/enabled in the local pool. "
+                    f"Available: {[m.value for m in self.available_models]}"
                 )
             if effort is None:
                 effort = self.commander_effort or self.default_effort
@@ -988,13 +1032,12 @@ class CommanderSession:
                 if output:
                     emit(output)
                 continue
-            result = self.run_turn(line)
-            for fo in result.failovers:
-                from_lbl = _model_label(fo.from_model, fo.from_effort)
-                if fo.to_model is not None:
-                    to_lbl = _model_label(fo.to_model, fo.to_effort)
-                    emit(f"[Root Failover] {from_lbl} -> {to_lbl} ({fo.error_kind})")
+            def _emit_live(msg: str) -> None:
+                if emit is print:
+                    print(msg, flush=True)
                 else:
-                    emit(f"[Root Failover] {from_lbl} exhausted ({fo.reason})")
+                    emit(msg)
+
+            result = self.run_turn(line, on_event=_emit_live)
             emit(result.assistant_message)
         return 0

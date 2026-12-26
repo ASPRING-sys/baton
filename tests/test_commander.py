@@ -397,3 +397,36 @@ def test_commander_strips_dsh_ndjson_thinking_and_status_lines(tmp_path: Path) -
     assert res.assistant_message == "Hello! Ready to build."
     assert "thinking" not in res.assistant_message
     assert '"type"' not in res.assistant_message
+
+
+def test_swap_rejects_uninstalled_model_and_pool_shows_global_cooldown(tmp_path: Path) -> None:
+    from agenttree.pool import GlobalComputePool
+
+    repo = _init_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    hs = rt.init_run(goal="Test swap guard and pool snapshot", root_agent=ModelKind.DSH_PRO)
+
+    pool = GlobalComputePool(tmp_path / "pool.json")
+    pool.record_failure(ModelKind.CODEX, "QUOTA_COOLDOWN", stdout="Try again in 2 hours.")
+
+    events: list[str] = []
+    session = CommanderSession(
+        rt,
+        hs.run_id,
+        pool=pool,
+        available_models=[ModelKind.DSH_PRO, ModelKind.DSH, ModelKind.CODEX],
+        executor_fn=lambda m, e, p: CommanderExecOutcome(exit_code=0, stdout="ok"),
+    )
+
+    msg = session.handle_slash_command("/swap gemini")
+    assert "not installed" in msg.lower()
+    assert session.commander_model == ModelKind.DSH_PRO
+
+    pool_out = json.loads(session.handle_slash_command("/pool"))
+    assert pool_out["installed_pool"] == ["dsh_pro", "dsh", "codex"]
+    assert "codex" in pool_out["cooled_down_models"]
+    assert pool_out["pool_states"]["codex"] == "COOLDOWN"
+
+    res = session.run_turn("ping", on_event=events.append)
+    assert res.success is True
+    assert any("dsh_pro" in e for e in events)
