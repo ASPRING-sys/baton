@@ -218,7 +218,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | DeepSeek DSH NEXT（V4.1-Flash / V4-Pro） | `--profile headless --patch <自包含配置> --approval-policy never --json -` | ✅ 实测 | **实测验证** |
 | OpenAI Codex CLI | `codex exec [-m <model>] -c model_reasoning_effort=<e> --ephemeral --json -s <sandbox> -` | ✅ 实测 | **实测验证** |
-| Google Antigravity CLI（`agy`） | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | 解析 / 估算回退 | Gemini Neon 只读实测 |
+| Google Antigravity CLI（`agy`） | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|auto>` | ✅ 实测 | **实测验证** |
 | Claude Code CLI | `claude -p --output-format json --permission-mode <acceptEdits\|plan>` | ✅ 解析 | 参数对齐 & 单测覆盖 |
 | Gemini CLI（API Key / Vertex） | `gemini -p "" --output-format json [--yolo]` | ✅ 解析 | 参数对齐 & 单测覆盖 |
 | Qwen Code | `qwen -p "" --output-format json [--yolo]` | ✅ 解析 | 参数对齐 & 单测覆盖 |

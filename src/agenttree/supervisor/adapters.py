@@ -642,7 +642,7 @@ class AgyCliAdapter:
             "--effort",
             effort.value,
             "--mode",
-            "accept-edits" if writable else "plan",
+            "auto" if writable else "plan",
         ]
         # -p expects an argument. NDJSON keeps the entire prompt off the command line.
         message = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)

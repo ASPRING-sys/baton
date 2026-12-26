@@ -218,7 +218,7 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 | --- | --- | --- | --- |
 | DeepSeek DSH NEXT (V4.1-Flash / V4-Pro) | `--profile headless --patch <self-contained profile> --approval-policy never --json -` | ✅ measured | **Live-verified** |
 | OpenAI Codex CLI | `codex exec [-m <model>] -c model_reasoning_effort=<e> --ephemeral --json -s <sandbox> -` | ✅ measured | **Live-verified** |
-| Google Antigravity CLI (`agy`) | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|accept-edits>` | parsed / estimate fallback | Gemini Neon read-only run verified |
+| Google Antigravity CLI (`agy`) | `agy --input-format stream-json --output-format stream-json --model <id>-<effort> --effort <e> --mode <plan\|auto>` | ✅ measured | **Live-verified** |
 | Claude Code CLI | `claude -p --output-format json --permission-mode <acceptEdits\|plan>` | ✅ parsed | Flag-aligned & unit-tested |
 | Gemini CLI (API key / Vertex) | `gemini -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |
 | Qwen Code | `qwen -p "" --output-format json [--yolo]` | ✅ parsed | Flag-aligned & unit-tested |

@@ -71,7 +71,7 @@ def test_agy_adapter_write_mode_default_model(tmp_path: Path) -> None:
         "--effort",
         "high",
         "--mode",
-        "accept-edits",
+        "auto",
     ]
     import json
     assert json.loads(inv.stdin_text) == {"event": "user", "message": {"content": "Implement the feature"}}
