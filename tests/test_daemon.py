@@ -11,8 +11,8 @@ from baton.agy_quota import parse_agy_usage
 from baton.codex_quota import parse_limits, turn_summary, read_codex_usage
 from baton.commander import CommanderExecOutcome
 from baton.config import GlobalConfig
-from baton.handshake import load_active_session
-from baton.models import ModelKind
+from baton.handshake import load_active_session, write_active_session
+from baton.models import ModelKind, NodeStatus
 from baton.supervisor import TreeRuntime
 
 THREAD = "00000000-0000-0000-0000-000000000001"
@@ -137,12 +137,135 @@ def test_confirmed_handoff_once(active, monkeypatch):
     assert monitor.transfer(THREAD, TURN) == "held"
 
 
-def test_busy_or_dirty_run_preserves_ownership(active):
+def fake_clock(monkeypatch, on_sleep=None):
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+        if on_sleep:
+            on_sleep(now[0])
+
+    monkeypatch.setattr(daemon.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(daemon.time, "sleep", sleep)
+    return now
+
+
+def test_busy_or_dirty_run_preserves_ownership(active, monkeypatch):
     monitor, rt = active
+    now = fake_clock(monkeypatch)
     with rt._worker_lock(monitor.run_id, "root"):
-        assert monitor.watch(THREAD, TURN, True, 0, 60)["handoff"] == "held"
+        assert monitor.watch(THREAD, TURN, True, 30, 60)["handoff"] == "held"
+    assert '"reason": "busy"' in monitor.events.read_text(encoding="utf8")
+
+    now[0] = 0.0
     path = rt.worktrees.buffer_dir(monitor.run_id, "root") / "wip.txt"
     path.write_text("do not overwrite")
-    assert monitor.watch(THREAD, TURN, True, 0, 60)["handoff"] == "held"
+    assert monitor.watch(THREAD, TURN, True, 30, 300)["handoff"] == "held"
+    assert now[0] == 30.0
     assert path.read_text() == "do not overwrite"
+    path.unlink()
+
+    now[0] = 0.0
+    rt.store.transition_node(monitor.run_id, "root", NodeStatus.PAUSED)
+    assert monitor.watch(THREAD, TURN, True, 30, 300)["handoff"] == "held"
+    assert now[0] == 30.0
+    assert '"reason": "root_not_running"' in monitor.events.read_text(encoding="utf8")
     assert load_active_session(monitor.repo).root_agent == ModelKind.CODEX
+
+
+def test_busy_then_free_swaps_once(active, monkeypatch):
+    monitor, rt = active
+    execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+
+    buf_lock = rt._get_buffer_lock(monitor.run_id, "root")
+    buf_lock.acquire()
+    unavailable = confirmed()
+    unavailable["agy"]["groups"][0]["buckets"][0]["remaining_fraction"] = 0
+    samples = iter([confirmed(), confirmed(), unavailable, confirmed(), confirmed()])
+    monkeypatch.setattr(daemon, "sample", lambda _: next(samples))
+
+    def on_sleep(t):
+        if t >= 31 and buf_lock.locked():
+            buf_lock.release()
+
+    fake_clock(monkeypatch, on_sleep=on_sleep)
+    try:
+        result = monitor.watch(THREAD, TURN, True, 30, 300)
+    finally:
+        if buf_lock.locked():
+            buf_lock.release()
+    assert result["handoff"] == "handoff_completed"
+    assert execute.call_count == 1
+    assert load_active_session(monitor.repo).root_agent == ModelKind.ANTIGRAVITY
+    assert len(rt.store.list_handoffs(monitor.run_id)) == 1
+    events = monitor.events.read_text(encoding="utf8")
+    assert '"reason": "busy"' in events
+    assert events.count('"event": "sample"') == 5
+
+
+def test_busy_expiry_and_stop(active, monkeypatch):
+    monitor, rt = active
+    fake_clock(monkeypatch)
+    with rt._get_run_lock(monitor.run_id):
+        result = monitor.watch(THREAD, TURN, True, 30, 90)
+    assert result["handoff"] == "held"
+    assert monitor.events.read_text(encoding="utf8").count('"reason": "busy"') == 2
+
+    now = fake_clock(monkeypatch, on_sleep=lambda t: monitor.stop.touch() if t >= 35 else None)
+    with rt._worker_lock(monitor.run_id, "root"):
+        result = monitor.watch(THREAD, TURN, True, 30, 300)
+    assert result["handoff"] == "held"
+    assert now[0] < 60.0
+
+
+def test_waiting_aborts_on_turn_or_ownership_change(active, monkeypatch):
+    monitor, rt = active
+    execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+
+    changed = confirmed()
+    changed["codex"]["turn"]["id"] = "00000000-0000-0000-0000-000000000099"
+    samples = iter([confirmed(), confirmed(), changed])
+    monkeypatch.setattr(daemon, "sample", lambda _: next(samples))
+    worker_lock = rt._worker_lock(monitor.run_id, "root")
+    worker_lock.acquire()
+    fake_clock(monkeypatch, on_sleep=lambda t: worker_lock.release() if t >= 31 and worker_lock.locked() else None)
+    try:
+        result = monitor.watch(THREAD, TURN, True, 30, 120)
+    finally:
+        if worker_lock.locked():
+            worker_lock.release()
+    assert result["decision"] == "turn_changed" and "handoff" not in result
+    assert execute.call_count == 0
+
+    monkeypatch.setattr(daemon, "sample", lambda _: confirmed())
+    worker_lock = rt._worker_lock(monitor.run_id, "root")
+    worker_lock.acquire()
+
+    def flip_owner(t):
+        if t >= 31 and worker_lock.locked():
+            worker_lock.release()
+            session = load_active_session(monitor.repo)
+            write_active_session(monitor.repo, session.model_copy(update={"root_agent": ModelKind.ANTIGRAVITY}))
+
+    fake_clock(monkeypatch, on_sleep=flip_owner)
+    try:
+        result = monitor.watch(THREAD, TURN, True, 30, 120)
+    finally:
+        if worker_lock.locked():
+            worker_lock.release()
+    assert "handoff" not in result
+    assert execute.call_count == 0
+
+
+def test_failed_handoff_never_retried(active, monkeypatch):
+    monitor, rt = active
+    now = fake_clock(monkeypatch)
+    execute = Mock(return_value=CommanderExecOutcome(exit_code=1, stdout="boom"))
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    result = monitor.watch(THREAD, TURN, True, 30, 300)
+    assert result["handoff"] == "handoff_failed"
+    assert execute.call_count == 1
+    assert now[0] == 30.0
+    assert monitor.transfer(THREAD, TURN) == "held"

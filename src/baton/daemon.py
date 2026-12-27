@@ -102,6 +102,7 @@ class Monitor:
             deadline = time.monotonic() + duration
             self.record("started", thread_id=thread_id, turn_id=turn_id, takeover=takeover)
             previous = None
+            held_busy = False
             result = {"decision": "inactive"}
             while self.active() and not self.stop.exists() and time.monotonic() < deadline:
                 snapshot = sample(thread_id)
@@ -111,16 +112,25 @@ class Monitor:
                 if decision != previous:
                     self.record("transition", old=previous, new=decision)
                 if once or (turn_id and decision in ("turn_changed", "finished")):
+                    held_busy = False
                     break
                 if takeover and decision == previous == "confirmed":
                     if self.stop.exists() or not self.active() or time.monotonic() >= deadline:
                         break
-                    result["handoff"] = self.transfer(thread_id, turn_id)
-                    break
+                    handoff, retryable = self._attempt_transfer(thread_id, turn_id)
+                    if not retryable:
+                        result["handoff"] = handoff
+                        held_busy = False
+                        break
+                    held_busy = True
+                elif decision != "confirmed":
+                    held_busy = False
                 previous = decision
                 wake = min(deadline, time.monotonic() + interval)
                 while time.monotonic() < wake and not self.stop.exists():
                     time.sleep(min(1, max(0, wake - time.monotonic())))
+            if held_busy and self.active() and (self.stop.exists() or time.monotonic() >= deadline):
+                result["handoff"] = "held"
             return result
         finally:
             try:
@@ -146,6 +156,9 @@ class Monitor:
 
     def transfer(self, thread_id: str, turn_id: str) -> str:
         """One attempt, never a chain of agents. Claim under Baton locks, then run."""
+        return self._attempt_transfer(thread_id, turn_id)[0]
+
+    def _attempt_transfer(self, thread_id: str, turn_id: str) -> tuple[str, bool]:
         from baton.cli import _invoke_commander_cli
         from baton.commander import CommanderSession
         from baton.supervisor.runner import TreeRuntime
@@ -154,44 +167,62 @@ class Monitor:
         rid = self.run_id
         target = ModelKind.ANTIGRAVITY
 
-        def hold(reason: str) -> str:
+        def hold(reason: str, retryable: bool = False) -> tuple[str, bool]:
             self.record("handoff_held", reason=reason)
-            return "held"
+            return "held", retryable
 
         try:
-            with rt._get_buffer_lock(rid, "root"), rt._get_run_lock(rid):
-                root = rt.store.get_node(rid, "root")
-                if not self.active() or not root or root.model != ModelKind.CODEX:
-                    return hold("root_changed")
-                if (root.status != NodeStatus.RUNNING or root.terminating
-                        or rt.store.pending_merges(rid)
-                        or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid))):
-                    return hold("busy")
-                if self.stop.exists() or not load_global_config().antigravity_enabled:
-                    return hold("disabled")
-                checkout = rt.worktrees.buffer_dir(rid, "root")
-                rt.worktrees._assert_worktree_identity(checkout, root.buffer_branch)
-                if rt.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
-                    return hold("dirty_buffer")
-                session = CommanderSession(
-                    rt, rid, available_models=[target], max_failovers=0,
-                    executor_fn=lambda model, effort, prompt: _invoke_commander_cli(
-                        session, model, effort, prompt, timeout_s=300
-                    ),
-                )
-                session._require_available(target)
-                claim = self.directory / f"{turn_id}.claim"
+            if not self.active():
+                return hold("root_changed")
+            if self.stop.exists() or not load_global_config().antigravity_enabled:
+                return hold("disabled")
+            buf_lock = rt._get_buffer_lock(rid, "root")
+            if not buf_lock.acquire(blocking=False):
+                return hold("busy", retryable=True)
+            try:
+                run_lock = rt._get_run_lock(rid)
+                if not run_lock.acquire(blocking=False):
+                    return hold("busy", retryable=True)
                 try:
-                    claim.touch(exist_ok=False)
-                except FileExistsError:
-                    return hold("already_claimed")
-                self.record("handoff_requested", thread_id=thread_id, turn_id=turn_id,
-                            model="agy/gemini-4-neon")
-                _, record = session.swap_commander(
-                    target, EffortLevel.LOW, reason=HandoffReason.QUOTA_EXHAUSTED,
-                    profile_id="agy/gemini-4-neon", note="Confirmed terminal Codex usage limit",
-                )
-                self.record("root_swapped", handoff_id=record.handoff_id)
+                    root = rt.store.get_node(rid, "root")
+                    if not self.active() or not root or root.model != ModelKind.CODEX:
+                        return hold("root_changed")
+                    if root.status != NodeStatus.RUNNING or root.terminating:
+                        return hold("root_not_running")
+                    if self.stop.exists() or not load_global_config().antigravity_enabled:
+                        return hold("disabled")
+                    claim = self.directory / f"{turn_id}.claim"
+                    if claim.exists():
+                        return hold("already_claimed")
+                    if (rt.store.pending_merges(rid)
+                            or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid))):
+                        return hold("busy", retryable=True)
+                    checkout = rt.worktrees.buffer_dir(rid, "root")
+                    rt.worktrees._assert_worktree_identity(checkout, root.buffer_branch)
+                    if rt.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
+                        return hold("dirty_buffer")
+                    session = CommanderSession(
+                        rt, rid, available_models=[target], max_failovers=0,
+                        executor_fn=lambda model, effort, prompt: _invoke_commander_cli(
+                            session, model, effort, prompt, timeout_s=300
+                        ),
+                    )
+                    session._require_available(target)
+                    try:
+                        claim.touch(exist_ok=False)
+                    except FileExistsError:
+                        return hold("already_claimed")
+                    self.record("handoff_requested", thread_id=thread_id, turn_id=turn_id,
+                                model="agy/gemini-4-neon")
+                    _, record = session.swap_commander(
+                        target, EffortLevel.LOW, reason=HandoffReason.QUOTA_EXHAUSTED,
+                        profile_id="agy/gemini-4-neon", note="Confirmed terminal Codex usage limit",
+                    )
+                    self.record("root_swapped", handoff_id=record.handoff_id)
+                finally:
+                    run_lock.release()
+            finally:
+                buf_lock.release()
             # Only the Baton contract and journal are passed, never the host transcript.
             outcome = session.run_turn(
                 "Continue the unfinished Baton task in this root buffer. "
@@ -200,11 +231,11 @@ class Monitor:
             )
             state = "handoff_completed" if outcome.success else "handoff_failed"
             self.record(state, exit_code=outcome.exit_code)
-            return state
+            return state, False
         except Exception as error:
             # Never automatically retry after a possibly successful ownership change.
             self.record("handoff_failed", error_kind=type(error).__name__)
-            return "handoff_failed"
+            return "handoff_failed", False
 
 
 def add_parser(sub) -> None:
