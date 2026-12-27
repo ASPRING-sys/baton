@@ -96,6 +96,23 @@ Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain 
 
 After a successful turn, Commander checks the staged diff and commits direct edits in the isolated Root worktree. Run project tests separately. Review any pre-existing uncommitted changes before continuing.
 
+## Testing existing projects (v0.16)
+
+`baton init-run --goal "Fix regression" --verify-timeout 900` persists a per-command limit for merge and final checks across processes. The default is 600 seconds. The worker deadline uses `spawn --timeout` separately.
+
+When a pytest suite already has failures, add the regression test to the original code and record that baseline. Run the comparison on the patched checkout with the same tests, environment and arguments. Run each command from the corresponding repository root, using a Python environment with both Baton and pytest. Substitute your test ID and an absolute path outside the worktrees.
+
+```sh
+baton pytest-gate --record /tmp/before.json -- -q tests
+baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::test_limit -- -q tests
+```
+
+A successful recording means the suite ran to completion. Existing failures are allowed by ID. New failures, missing tests, passes or failures turning into skips, collection errors and incomplete runs block the comparison. Repeat `--require-red` for each test that must fail on the baseline and pass on the candidate. Check changes in failure reasons manually. Run single-process pytest without fail-fast, parallel plugins or collection-only mode. The comparison command can serve as a worker's `--verify-cmd`.
+
+`finalize` replays merged workers' verification commands in merge order in a separate checkout, running each distinct command once. Add a combined check with `baton finalize --verify-cmd "python -m pytest -q"`. Use repeatable commands with available dependencies and no publishing side effects. Diverging branches require a verification command. Failed checks leave the target branch and task worktrees in place. A fast-forward without configured checks still performs Git checks only.
+
+`baton report` includes each execution attempt and lists unclassified pre-handoff usage separately. Incompatible or incomplete cache counters make the hit rate unavailable. Merged nodes with at least 100 inserted plus deleted lines receive a non-blocking review suggestion. Adjust the threshold with `--review-lines 200`.
+
 ## Quota monitor (v0.15, experimental)
 
 Run from the original repository of an active Codex-led Baton session. Enable the providers you want to observe in Baton. The watcher runs in the foreground, so a supervisor can own its lifetime. It does not install a service.
@@ -152,7 +169,7 @@ If any AI runs out of quota at any point — **including the lead** — Baton sw
 
 **Live "run out of quota mid-task" test:** we started a large job (an in-memory SQL engine) on Codex with only ~10% of a ChatGPT Plus 5-hour quota left. Codex wrote 1,905 lines and 54 tests, then hit its real usage limit. Baton switched to DeepSeek on the spot, kept 1,327 lines of half-finished work, and finished: **13 files, 4,089 lines, 101/101 tests passing**. The test also exposed 3 real bugs in Baton itself, which we fixed.
 
-> These are single runs, not benchmarks. Your mileage will vary — `baton report` shows exactly what each run cost per model.
+> These are single runs, not benchmarks. Your mileage will vary — `baton report` shows recorded usage by model.
 
 ---
 

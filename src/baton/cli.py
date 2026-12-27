@@ -1201,6 +1201,12 @@ def cmd_report(args: argparse.Namespace) -> int:
             f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
         )
     metrics = rt.get_run_metrics(run_id)
+    review_nodes = {
+        rec.node_id: rec.accepted_lines_changed
+        for rec in rt.store.list_telemetry(run_id)
+        if rec.outcome == "ACCEPTED" and not rec.is_root
+        and rec.accepted_lines_changed >= args.review_lines
+    }
     trend = rt.get_version_trend()
 
     # Check unresolved escalations
@@ -1280,6 +1286,7 @@ def cmd_report(args: argparse.Namespace) -> int:
                     "base_branch": base_branch,
                     "commits_ahead": commits_ahead,
                     "ready_to_finalize": ready_to_finalize,
+                    "review_nodes": review_nodes,
                     "active_children": active_children,
                     "pending_escalations": pending_escs,
                     "diff_stat": diff_stat,
@@ -1353,6 +1360,11 @@ def cmd_report(args: argparse.Namespace) -> int:
                 f"- `{m_name}`: `{b.total_tokens:,}` tok ({b.token_share * 100:.1f}%) — "
                 f"in `{b.input_tokens:,}` / out `{b.output_tokens:,}` / wasted `{b.wasted_tokens:,}`"
             )
+
+    if review_nodes:
+        lines.extend(["", "### Review suggested"])
+        for node_id, changed in sorted(review_nodes.items()):
+            lines.append(f"- `{node_id}` changed {changed} lines. Check for unintended behavior changes.")
 
     if diff_stat:
         lines.append("")
@@ -1749,6 +1761,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--repo", type=Path, default=Path.cwd())
     p_rep.add_argument("--run-id", default=None)
     p_rep.add_argument("--json", action="store_true")
+    p_rep.add_argument("--review-lines", type=int, default=100,
+                       help="Flag merged nodes at this many inserted + deleted lines (default 100)")
 
     p_metrics = sub.add_parser("metrics", help="Show passive zero-quota efficiency metrics or version trend")
     p_metrics.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1763,8 +1777,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mcp = sub.add_parser("mcp", help="Start zero-dependency MCP JSON-RPC 2.0 stdio server")
     p_mcp.add_argument("--repo", type=Path, default=Path.cwd())
 
-    from baton import daemon
+    from baton import daemon, pytest_gate
     daemon.add_parser(sub)
+    pytest_gate.configure_parser(sub.add_parser("pytest-gate", help="Record or compare pytest results"))
 
     return parser
 
@@ -1775,6 +1790,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.command:
         print(QUICKSTART_CARD)
         return 0
+    if args.command == "pytest-gate":
+        from baton import pytest_gate
+        return pytest_gate.run(args)
     if args.command == "daemon":
         from baton import daemon
         return daemon.run(args)

@@ -895,6 +895,7 @@ class SQLiteTreeStore:
                 )
             }
             pending = []
+            handed_off = set()
             for nid, kind, raw, created in conn.execute(
                 """SELECT node_id, event_type, payload_json, created_at FROM events
                    WHERE run_id=? AND event_type IN
@@ -906,6 +907,7 @@ class SQLiteTreeStore:
                 attempt, model, effort = cursor[nid]
                 data = json.loads(raw)
                 if kind == "NODE_HANDOFF":
+                    handed_off.add(nid)
                     cursor[nid] = (attempt - 1, data["from_model"], data.get("from_effort"))
                     continue
                 if kind == "NODE_TRANSITION":
@@ -919,7 +921,8 @@ class SQLiteTreeStore:
                 pending.append(NodeTelemetry(
                     run_id=run_id, node_id=nid, attempt=attempt,
                     model=data.get("model", model), effort=data.get("effort", effort),
-                    outcome="IN_PROGRESS", recorded_at=created,
+                    outcome="HANDED_OFF" if nid in handed_off else "IN_PROGRESS",
+                    recorded_at=created,
                     prompt_bytes=data.get("prompt_bytes", 0),
                     context_bytes=data.get("context_bytes", 0),
                     output_bytes=data.get("output_bytes", 0),

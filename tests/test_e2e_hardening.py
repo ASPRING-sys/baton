@@ -110,6 +110,7 @@ def test_e2e_cli_empty_dir_full_lifecycle_and_cleanup(tmp_path: Path) -> None:
     assert "app/calc.py" in report
     assert "### Workflow Efficiency Trend" in report
     assert "Ready" in report
+    assert run.command("report", "--json", "--review-lines", "1")["review_nodes"]["n-calc"] == 2
 
     finalized = run.command("finalize")
     assert set(finalized["cleaned_nodes"]) == {"root", "n-calc"}

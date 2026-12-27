@@ -1403,13 +1403,11 @@ class TreeRuntime:
                 if n.parent_id == node_id and n.status == NodeStatus.COMPLETED
             )
 
-            # Snapshot predecessor's cumulative tokens on this node before switching
-            metrics = self.get_run_metrics(run_id)
-            node_tok = metrics.by_node.get(node_id)
-            from_tokens = (
-                int(node_tok.by_model.get(node.model.value, node_tok.total_tokens))
-                if node_tok is not None
-                else 0
+            # Only this attempt belongs to this handoff, even if a model returns later.
+            from_tokens = sum(
+                rec.effective_input_tokens()[0] + rec.effective_output_tokens()[0]
+                for rec in self.store.list_telemetry(run_id)
+                if rec.node_id == node_id and rec.attempt == node.retry_count + 1
             )
 
             # Build compact structured Handoff Packet (low token overhead for successor)

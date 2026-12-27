@@ -154,3 +154,16 @@ def test_ready_to_merge_attempt_survives_manual_handoff_and_new_runtime(
         ModelKind.CODEX.value: prior_in + prior_out,
         ModelKind.DSH_PRO.value: successor_in + successor_out,
     }
+
+    # Pre-v0.16 databases have no model or attempt fields in execution events.
+    with merge_runtime.store._write_tx() as conn:
+        conn.execute(
+            """UPDATE events SET payload_json=json_remove(payload_json, '$.model', '$.effort', '$.attempt')
+               WHERE run_id=? AND event_type='NODE_EXEC_COMPLETED'""", (rid,)
+        )
+    replayed = TreeRuntime(repo).store.list_telemetry(rid)
+    assert {(r.attempt, r.model, r.outcome) for r in replayed} == {
+        (1, ModelKind.CODEX, "HANDED_OFF"),
+        (2, ModelKind.DSH_PRO, "ACCEPTED"),
+    }
+    assert merge_runtime.get_run_metrics(rid).total_tokens == metrics.total_tokens

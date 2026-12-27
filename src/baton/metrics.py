@@ -69,6 +69,7 @@ TelemetryOutcome = Literal[
     "CANCELLED",
     "ROLLED_BACK",
     "IN_PROGRESS",
+    "HANDED_OFF",
 ]
 
 _KV_INPUT_RE = re.compile(

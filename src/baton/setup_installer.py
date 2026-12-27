@@ -26,6 +26,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`claude`、`qwen`、`kimi`、`gemini`、`mock`）；
    - `disabled_by_config`（在 `~/.baton/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` 或 `claude` — **严禁擅自调用被关闭的模型**，除非用户明确要求通过 `baton config --enable-codex` / `--enable-claude` 开启）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
+   - 按任务复杂度、可用性和推荐路由直接选模型，无需用户点名。推荐 antigravity 时用 `--model antigravity` 调用 agy 的 Gemini，`--model gemini` 对应独立 Gemini CLI。明确的用户选择和已禁用的模型设置优先。
 2. **自动初始化或接管会话**：
    - 运行 `baton session --repo . --json`；
    - 若已有活跃会话，直接接管该 `run_id`；
@@ -49,7 +50,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 
 1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex / Claude 支持 `low|medium|high|xhigh|max`；DSH / DSH-Pro 仅支持 `low|high|max`）。
 2. **派发与交接**：
-   - 派发：`baton spawn --repo . --parent <id> --node-id <id> --role manager|leaf --model <m> --effort <e> ...`；
+   - 派发：`baton spawn --repo . --parent <id> --node-id n-<id> --role manager|leaf --model <m> --effort <e> ...`；
    - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
    - 遇到进程崩溃或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <new_root_model>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）。
 3. **监控、异常与剪枝**：
@@ -57,6 +58,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - 紧急止损/强杀进程树：`baton prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；
    - 遇到 `L3/L4` 异常时停下，在当前对话中向用户说明证据并请求裁决。
 4. **逐级 4 关自动验收**：子节点干净退出后（Runtime 已自动提交改动），调用 `baton merge --repo . --child <child_id>` 合入父节点 Merge Buffer；仅在越界、冲突或 `verify_cmd` 失败时介入。
+   - 对存在历史失败的 pytest 项目，可用 `baton pytest-gate --record` 记录修复前结果，`--baseline` 比较，`--require-red` 要求目标用例从失败转为通过。对报告提示的大改动检查边界行为。验证命令会在最终候选提交上重跑，应可重复执行。
 5. **对话内汇报与人工确认合入 `main`**：
    - 全部子节点收口后，Root 模型**必须**运行 `baton report --repo .`，并在给用户的回复中随任务交付物一并包含**全部**以下内容：
      - **任务交付结果**（改了什么、验证结果）；

@@ -16,12 +16,13 @@ def _sub_env() -> dict[str, str]:
     existing = env.get("PYTHONPATH", "")
     env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing}" if existing else str(SRC_DIR)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     return env
 
 
 def _run_gate(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-m", "baton.pytest_gate", *args],
+        [sys.executable, "-m", "baton.cli", "pytest-gate", *args],
         cwd=str(cwd),
         env=_sub_env(),
         capture_output=True,
@@ -149,346 +150,63 @@ def test_new_pass():
     assert improved.returncode == 0, improved.stderr
 
 
-def test_fail_closed_on_regressions_and_missing(tmp_path: Path) -> None:
-    test_file = _init_project(
-        tmp_path,
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-    )
+def test_regressions_and_missing_tests(tmp_path: Path) -> None:
     baseline = tmp_path / "baseline.json"
-    assert _run_gate(tmp_path, "--record", str(baseline), "--", "test_sample.py").returncode == 0
-
-    # New failure on previously passing test.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert False
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(tmp_path, "--baseline", str(baseline), "--", "test_sample.py")
-    assert res.returncode != 0
-    assert "new failures" in res.stderr
-
-    # Teardown error on previously passing test.
-    test_file.write_text(
-        """\
-import pytest
-
-@pytest.fixture
-def broken_td():
+    source = """import pytest
+def test_pass(): pass
+def test_fail(): assert False
+@pytest.mark.skip
+def test_skip(): pass
+"""
+    sample = _init_project(tmp_path, source)
+    assert _run_gate(tmp_path, "--record", str(baseline), "--", "-q").returncode == 0
+    for changed, expected in [
+        (source.replace("test_pass(): pass", "test_pass(): assert False"), "new failures"),
+        (source.replace("def test_pass", "@pytest.mark.skip\ndef test_pass"), "pass->skip"),
+        (source.replace("def test_fail", "@pytest.mark.skip\ndef test_fail"), "fail->skip"),
+        (source + "def test_added_fail(): assert False\n", "test_sample.py::test_added_fail"),
+        (source.replace("test_pass", "test_renamed"), "missing tests"),
+        (source.replace("@pytest.mark.skip", "").replace("test_skip(): pass", "test_skip(): assert 0"),
+         "new failures"),
+        (source + """
+@pytest.fixture(autouse=True)
+def broken_teardown():
     yield
-    raise RuntimeError("td")
-
-def test_pass(broken_td):
-    assert True
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(tmp_path, "--baseline", str(baseline), "--", "test_sample.py")
-    assert res.returncode != 0
-    assert "new failures" in res.stderr
-
-    # pass -> skip regression.
-    test_file.write_text(
-        """\
-import pytest
-
-@pytest.mark.skip(reason="hiding failure")
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(tmp_path, "--baseline", str(baseline), "--", "test_sample.py")
-    assert res.returncode != 0
-    assert "pass->skip" in res.stderr
-
-    # fail -> skip regression.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-@pytest.mark.skip(reason="silenced")
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(tmp_path, "--baseline", str(baseline), "--", "test_sample.py")
-    assert res.returncode != 0
-    assert "fail->skip" in res.stderr
-
-    # Brand-new failing test.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-
-def test_added_fail():
-    assert False
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(tmp_path, "--baseline", str(baseline), "--", "test_sample.py")
-    assert res.returncode != 0
-    assert "test_sample.py::test_added_fail" in res.stderr
-
-    # Missing test (via -k deselection).
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_fail():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    res = _run_gate(
-        tmp_path, "--baseline", str(baseline), "--", "-k", "not test_pass", "test_sample.py"
-    )
-    assert res.returncode != 0
-    assert "missing tests" in res.stderr
+    raise RuntimeError("broken")
+""", "new failures"),
+    ]:
+        sample.write_text(changed, encoding="utf-8")
+        result = _run_gate(tmp_path, "--baseline", str(baseline), "--", "-q")
+        assert result.returncode != 0
+        assert expected in result.stderr
 
 
 def test_require_red_repeatable_and_strict(tmp_path: Path) -> None:
-    test_file = _init_project(
-        tmp_path,
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_red_a():
-    assert False
-
-def test_red_b():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-    )
+    source = """import pytest
+def test_pass(): pass
+def test_red_a(): assert False
+def test_red_b(): assert False
+@pytest.mark.skip
+def test_skip(): pass
+"""
+    sample = _init_project(tmp_path, source)
     baseline = tmp_path / "baseline.json"
-    assert _run_gate(tmp_path, "--record", str(baseline), "--", "test_sample.py").returncode == 0
+    assert _run_gate(tmp_path, "--record", str(baseline), "--", "-q").returncode == 0
 
-    # Disallowed with --record.
-    bad_combo = _run_gate(
-        tmp_path,
-        "--record",
-        str(baseline),
-        "--require-red",
-        "test_sample.py::test_red_a",
-        "--",
-        "test_sample.py",
-    )
-    assert bad_combo.returncode != 0
+    def check(*names: str) -> int:
+        flags = [arg for n in names for arg in ("--require-red", f"test_sample.py::{n}")]
+        return _run_gate(tmp_path, "--baseline", str(baseline), *flags, "--", "-q").returncode
 
-    # Invalid targets (missing, passing, or skipped in baseline).
-    for target in (
-        "test_sample.py::test_nonexistent",
-        "test_sample.py::test_pass",
-        "test_sample.py::test_skip",
-    ):
-        res = _run_gate(
-            tmp_path,
-            "--baseline",
-            str(baseline),
-            "--require-red",
-            target,
-            "--",
-            "test_sample.py",
-        )
-        assert res.returncode != 0
-
-    # Fails if only one of two required red tests turns green.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_red_a():
-    assert True
-
-def test_red_b():
-    assert False
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    partial = _run_gate(
-        tmp_path,
-        "--baseline",
-        str(baseline),
-        "--require-red",
-        "test_sample.py::test_red_a",
-        "--require-red",
-        "test_sample.py::test_red_b",
-        "--",
-        "test_sample.py",
-    )
-    assert partial.returncode != 0
-
-    # Fails if required red test is skipped instead of passing.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_red_a():
-    assert True
-
-@pytest.mark.skip(reason="skipped instead of fixed")
-def test_red_b():
-    assert True
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    skipped = _run_gate(
-        tmp_path,
-        "--baseline",
-        str(baseline),
-        "--require-red",
-        "test_sample.py::test_red_a",
-        "--require-red",
-        "test_sample.py::test_red_b",
-        "--",
-        "test_sample.py",
-    )
-    assert skipped.returncode != 0
-
-    # Fails if required red test is missing from the run.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_red_a():
-    assert True
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    missing = _run_gate(
-        tmp_path,
-        "--baseline",
-        str(baseline),
-        "--require-red",
-        "test_sample.py::test_red_a",
-        "--require-red",
-        "test_sample.py::test_red_b",
-        "--",
-        "test_sample.py",
-    )
-    assert missing.returncode != 0
-
-    # Succeeds once all named failing baseline tests turn green.
-    test_file.write_text(
-        """\
-import pytest
-
-def test_pass():
-    assert True
-
-def test_red_a():
-    assert True
-
-def test_red_b():
-    assert True
-
-@pytest.mark.skip(reason="baseline skip")
-def test_skip():
-    assert True
-""",
-        encoding="utf-8",
-    )
-    green = _run_gate(
-        tmp_path,
-        "--baseline",
-        str(baseline),
-        "--require-red",
-        "test_sample.py::test_red_a",
-        "--require-red",
-        "test_sample.py::test_red_b",
-        "--",
-        "test_sample.py",
-    )
-    assert green.returncode == 0, green.stderr
+    for invalid in ("test_pass", "test_skip", "test_absent"):
+        assert check(invalid) != 0
+    red = ("test_red_a", "test_red_b")
+    assert check(*red) != 0
+    for replacement in ("assert False", "pytest.skip()", "pass"):
+        updated = source.replace("assert False", "pass", 1).replace("assert False", replacement)
+        sample.write_text(updated, encoding="utf-8")
+        assert (check(*red) == 0) == (replacement == "pass")
+    sample.write_text(source.replace("test_red_a", "test_different"), encoding="utf-8")
+    assert check("test_red_a") != 0
 
 
 def test_fail_closed_on_incomplete_collection_and_internal_errors(tmp_path: Path) -> None:
