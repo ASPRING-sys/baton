@@ -154,6 +154,7 @@ def parse_provider_token_breakdown(
     step_out_total = 0
     step_cache_read_total = 0
     step_count = 0
+    step_cache_count = 0
     for obj in parsed_json_objs:
         if obj.get("type") == "status" and obj.get("phase") == "step_end":
             usage = obj.get("usage")
@@ -161,24 +162,30 @@ def parse_provider_token_breakdown(
                 raw_in = usage.get("inputTokens")
                 raw_out = usage.get("outputTokens")
                 if _is_nonneg_int(raw_in) and _is_nonneg_int(raw_out):
-                    cache_read = usage.get("cacheReadTokens", 0)
-                    cache_write = usage.get("cacheWriteTokens", 0)
+                    cache_read = usage.get("cacheReadTokens")
+                    cache_write = usage.get("cacheWriteTokens")
                     c_read = int(cache_read) if _is_nonneg_int(cache_read) else 0
                     c_write = int(cache_write) if _is_nonneg_int(cache_write) else 0
                     step_in_total += int(raw_in) + c_read + c_write
                     step_out_total += int(raw_out)
-                    step_cache_read_total += c_read
+                    if _is_nonneg_int(cache_read):
+                        step_cache_read_total += c_read
+                        step_cache_count += 1
                     step_count += 1
 
     if step_count > 0:
-        return step_in_total, step_out_total, step_cache_read_total
+        return (
+            step_in_total,
+            step_out_total,
+            step_cache_read_total if step_cache_count == step_count else None,
+        )
 
     # 2. Aggregate Codex CLI --json turn.completed events
     codex_in_total = 0
     codex_out_total = 0
     codex_cached_total = 0
     codex_count = 0
-    codex_has_cached = False
+    codex_cache_count = 0
     for obj in parsed_json_objs:
         if obj.get("type") != "turn.completed":
             continue
@@ -193,13 +200,13 @@ def parse_provider_token_breakdown(
             raw_cached = usage.get("cached_input_tokens")
             if _is_nonneg_int(raw_cached):
                 codex_cached_total += int(raw_cached)
-                codex_has_cached = True
+                codex_cache_count += 1
             codex_count += 1
     if codex_count > 0:
         return (
             codex_in_total,
             codex_out_total,
-            codex_cached_total if codex_has_cached else None,
+            codex_cached_total if codex_cache_count == codex_count else None,
         )
 
     # 3. Gemini CLI / Qwen Code JSON: stats.models.<model>.tokens.{prompt,candidates,cached}
@@ -214,6 +221,7 @@ def parse_provider_token_breakdown(
         gem_out_total = 0
         gem_cached_total = 0
         gem_count = 0
+        gem_cache_count = 0
         for entry in models.values():
             if not isinstance(entry, dict):
                 continue
@@ -228,9 +236,14 @@ def parse_provider_token_breakdown(
                 raw_cached = tokens.get("cached")
                 if _is_nonneg_int(raw_cached):
                     gem_cached_total += int(raw_cached)
+                    gem_cache_count += 1
                 gem_count += 1
         if gem_count > 0:
-            return gem_in_total, gem_out_total, gem_cached_total
+            return (
+                gem_in_total,
+                gem_out_total,
+                gem_cached_total if gem_cache_count == gem_count else None,
+            )
 
     # 4. Claude Code single JSON object with usage dict
     for obj in reversed(parsed_json_objs):
@@ -583,7 +596,8 @@ def compute_run_efficiency(
     wasted_tokens = 0
     total_in_tokens = 0
     cached_in_tokens = 0
-    has_cache_metric = False
+    uncached_in_tokens = 0
+    cache_ratio_valid = total_attempts > 0
     measured_slots = 0
     weighted_cost = 0.0
 
@@ -598,9 +612,14 @@ def compute_run_efficiency(
         node_tok = in_tok + out_tok
         both_measured = in_measured and out_measured
         total_in_tokens += in_tok
-        if rec.measured_cache_read_tokens is not None:
+        if rec.measured_cache_read_tokens is None:
+            cache_ratio_valid = False
+            uncached_in_tokens += in_tok
+        else:
             cached_in_tokens += rec.measured_cache_read_tokens
-            has_cache_metric = True
+            if not in_measured or rec.measured_cache_read_tokens > in_tok:
+                cache_ratio_valid = False
+            uncached_in_tokens += max(0, in_tok - rec.measured_cache_read_tokens)
         total_tokens += node_tok
         if in_measured:
             measured_slots += 1
@@ -711,12 +730,9 @@ def compute_run_efficiency(
     useful_ratio: float | None = (
         round(useful_tokens / total_tokens, 4) if total_tokens > 0 else None
     )
-    uncached_in = (
-        max(0, total_in_tokens - cached_in_tokens) if has_cache_metric else total_in_tokens
-    )
     cache_hit: float | None = (
-        round(min(1.0, cached_in_tokens / total_in_tokens), 4)
-        if has_cache_metric and total_in_tokens > 0
+        round(cached_in_tokens / total_in_tokens, 4)
+        if cache_ratio_valid and total_in_tokens > 0
         else None
     )
 
@@ -748,17 +764,20 @@ def compute_run_efficiency(
 
     baseline_weight = lookup_quota_weight(baseline_model, baseline_effort, weights)
     counterfactual_cost = 0.0
+    counterfactual_uses_repo_bytes = False
     for rec in accepted_non_root:
-        base_in = (
-            estimate_tokens_from_bytes(rec.prompt_bytes + repo_code_bytes)
-            if repo_code_bytes > 0
-            else rec.effective_input_tokens()[0]
-        )
+        if repo_code_bytes > 0:
+            base_in = estimate_tokens_from_bytes(rec.prompt_bytes + repo_code_bytes)
+            counterfactual_uses_repo_bytes = True
+        else:
+            base_in = rec.effective_input_tokens()[0]
         base_out = rec.effective_output_tokens()[0]
         counterfactual_cost += ((base_in + base_out) / 1000.0) * baseline_weight
 
     saving_ratio: float | None = None
-    if counterfactual_cost > 0.0:
+    if counterfactual_cost > 0.0 and not (
+        measured_slots > 0 and counterfactual_uses_repo_bytes
+    ):
         saving_ratio = round(1.0 - (weighted_cost / counterfactual_cost), 4)
 
     cost_per_task: float | None = None
@@ -778,7 +797,7 @@ def compute_run_efficiency(
         wasted_tokens=wasted_tokens,
         useful_token_ratio=useful_ratio,
         cached_input_tokens=cached_in_tokens,
-        uncached_input_tokens=uncached_in,
+        uncached_input_tokens=uncached_in_tokens,
         cache_hit_ratio=cache_hit,
         context_isolation_ratio=context_isolation,
         first_pass_auto_merge_rate=first_pass_rate,
