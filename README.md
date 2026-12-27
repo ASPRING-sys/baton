@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.15.0-orange" alt="Version: 0.15.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.15.1-orange" alt="Version: 0.15.1"></a>
 </p>
 
 # Baton
@@ -90,7 +90,9 @@ Inside `baton chat`:
 | `/pool` | Numbered list of every AI you can use, with live status |
 | `/swap 3` | Switch the lead to row #3 of `/pool` (add `fast` / `balanced` / `deep` / `extreme` to set thinking depth) |
 | `/tree` · `/report` | See progress, files changed, and tokens spent per model |
-| `/finalize` | Apply the verified result to your main branch |
+| `/finalize` | Merge the verified result and clean up this run's merged worktrees and temporary branches |
+
+Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 
 After a successful turn, Commander checks the staged diff and commits direct edits in the isolated Root worktree. Run project tests separately. Review any pre-existing uncommitted changes before continuing.
 

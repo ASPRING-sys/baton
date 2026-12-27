@@ -305,10 +305,13 @@ def test_finalize_run_to_base_merges_buffer_and_blocks_unresolved_escalation(
     assert result["base_branch"] == "main"
     assert result["new_head"] != result["previous_head"]
     assert result["strategy"] in ("ff-only", "no-ff")
+    assert set(result["cleaned_nodes"]) == {"root", "n-fin"}
+    assert not (rt.worktrees.worktrees_root / hs.run_id).exists()
     assert (repo / "src" / "final.py").read_text(encoding="utf-8") == "Z = 7\n"
     assert rt.store.get_node(hs.run_id, "root").status == NodeStatus.COMPLETED
     events = rt.store.list_events(hs.run_id)
     assert any(ev["event_type"] == "RUN_FINALIZED" for ev in events)
+    assert any(ev["event_type"] == "RUN_CLEANED" for ev in events)
 
     rt.escalate(
         EscalationEvent(
@@ -324,6 +327,31 @@ def test_finalize_run_to_base_merges_buffer_and_blocks_unresolved_escalation(
     )
     with pytest.raises(InvariantViolationError, match="unresolved escalation"):
         rt.finalize_run_to_base(hs.run_id)
+
+
+@pytest.mark.parametrize("commit_late_edit", [False, True])
+def test_finalize_preserves_late_child_changes(tmp_path: Path, commit_late_edit: bool) -> None:
+    repo = _init_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    rid = rt.init_run(goal="finalize selectively").run_id
+    node, _ = rt.spawn_and_run(
+        run_id=rid, parent_id="root", node_id="n-late", role=NodeRole.LEAF,
+        model=ModelKind.MOCK,
+        contract=NodeContract(title="feature", goal="add feature", allowed_paths=["feature.py"],
+                              write_mode=WriteMode.WORKTREE_WRITE),
+        prompt=json.dumps({"mode": "write_only", "file": "feature.py", "content": "x=1\n"}),
+    )
+    assert rt.merge_child(run_id=rid, child_node_id=node.node_id).status == "MERGED"
+    work = Path(node.worktree_path)
+    (work / "late.txt").write_text("keep")
+    if commit_late_edit:
+        subprocess.run(["git", "add", "late.txt"], cwd=work, check=True)
+        subprocess.run(["git", "commit", "-m", "late"], cwd=work, check=True)
+    result = rt.finalize_run_to_base(rid)
+    assert (repo / "feature.py").exists()
+    assert result["cleaned_nodes"] == ["root"]
+    assert node.node_id in result["cleanup_warnings"]
+    assert (work / "late.txt").read_text() == "keep"
 
 
 def test_cross_process_merge_preserves_measured_tokens(tmp_path: Path) -> None:

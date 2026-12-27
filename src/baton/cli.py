@@ -1688,7 +1688,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
-    p_fin.add_argument("--cleanup", action="store_true")
+    cleanup = p_fin.add_mutually_exclusive_group()
+    cleanup.add_argument(
+        "--keep-worktrees", dest="cleanup", action="store_false",
+        help="Keep this run's worktrees and temporary branches after merging",
+    )
+    cleanup.add_argument("--cleanup", action="store_true", help=argparse.SUPPRESS)
+    p_fin.set_defaults(cleanup=True)
 
     p_rep = sub.add_parser("report", help="Render compact Chat-First Markdown summary (tree, tokens, diff, finalize status)")
     p_rep.add_argument("--repo", type=Path, default=Path.cwd())

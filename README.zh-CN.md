@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.15.0-orange" alt="Version: 0.15.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.15.1-orange" alt="Version: 0.15.1"></a>
 </p>
 
 # Baton
@@ -90,7 +90,9 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 | `/pool` | 打印带编号的本机可用 AI 列表与实时冷却状态 |
 | `/swap 3` | 直接切到 `/pool` 里的第 3 号模型（后面可加 `fast` / `balanced` / `deep` / `extreme` 调思考深度） |
 | `/tree` · `/report` | 查看任务进度、改了哪些文件、每个模型花了多少 Token |
-| `/finalize` | 确认无误后，把通过测试的成果一次性写入主分支 |
+| `/finalize` | 确认合入主分支后，自动清理本次已合入的工作树和临时分支 |
+
+需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
 
 Commander 直接写入的文件会在成功退出后通过 Git 差异检查，并提交到隔离的 Root 工作树。项目测试需要单独执行。遇到已有的未提交修改，先检查并处理这些文件，再继续。
 

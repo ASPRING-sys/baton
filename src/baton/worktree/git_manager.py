@@ -758,6 +758,7 @@ class GitWorktreeManager:
         node_id: str,
         delete_branch: bool = False,
         include_buffer: bool = False,
+        merged_into: str | None = None,
     ) -> None:
         targets: list[tuple[Path, str]] = [
             (self.work_dir(run_id, node_id), self.work_branch_name(run_id, node_id))
@@ -769,6 +770,24 @@ class GitWorktreeManager:
 
         for wt_dir, branch in targets:
             safe_dir = self._assert_contained_path(wt_dir)
+            if merged_into is not None:
+                # Automatic cleanup must never discard a cancelled node's work
+                # or prune another run's worktrees. Explicit cleanup stays forceful.
+                exists = self._branch_exists(branch)
+                if exists and self._run_git(
+                    ["merge-base", "--is-ancestor", f"refs/heads/{branch}", merged_into],
+                    check=False,
+                ).returncode:
+                    raise GitWorktreeError(f"Kept {branch}: commits outside the finalized history")
+                if safe_dir.exists():
+                    self._assert_worktree_identity(safe_dir, branch)
+                    if self._run_git(["status", "--porcelain"], cwd=safe_dir).stdout:
+                        raise GitWorktreeError(f"Kept {branch}: uncommitted changes")
+                    self._unlink_dependency_links(safe_dir)
+                    self._run_git(["worktree", "remove", str(safe_dir)])
+                if delete_branch and exists:
+                    self._run_git(["branch", "-d", branch])
+                continue
             if safe_dir.exists():
                 self._unlink_dependency_links(safe_dir)
                 proc = self._run_git(["worktree", "remove", "--force", str(safe_dir)], check=False)
@@ -780,6 +799,11 @@ class GitWorktreeManager:
             self._run_git(["worktree", "prune"], check=False)
             if delete_branch and self._branch_exists(branch):
                 self._run_git(["branch", "-D", branch], check=False)
+
+        # Git leaves the empty node and run directories behind.
+        for directory in (self.worktrees_root / run_id / node_id, self.worktrees_root / run_id):
+            if directory.resolve() == directory and directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
 
     def get_worktree_stats(self, worktree_path: str | Path, base_ref: str) -> WorktreeStats:
         wt = self._assert_contained_path(Path(worktree_path))

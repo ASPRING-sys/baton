@@ -34,6 +34,24 @@ def _init_temp_repo(tmp_path: Path) -> Path:
     return repo
 
 
+def test_finalize_api_default_cleanup_and_opt_out(tmp_path: Path) -> None:
+    from baton.supervisor import TreeRuntime
+
+    repo = _init_temp_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    client = TestClient(create_app(repo))
+    for query, keep in [("", False), ("?cleanup=false", True)]:
+        rid = rt.init_run(goal="finalize").run_id
+        buf = rt.worktrees.buffer_dir(rid, "root")
+        url = f"/api/runs/{rid}/finalize"
+        assert client.post(url).status_code == 400
+        assert buf.exists()
+        _git(buf, "commit", "--allow-empty", "-m", "verified")
+        response = client.post(url + query)
+        assert response.status_code == 200, response.text
+        assert buf.exists() == keep
+
+
 def test_gui_static_and_full_rest_ws_lifecycle(tmp_path: Path) -> None:
     repo = _init_temp_repo(tmp_path)
     app = create_app(repo)

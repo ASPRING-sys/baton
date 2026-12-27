@@ -7,6 +7,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from baton import __version__
 from baton.supervisor.adapters import CODEX_STRIP_ENV_VARS, CodexAdapter
 from baton.supervisor.job_windows import ManagedProcessTree
 
@@ -65,7 +66,7 @@ def read_codex_usage(thread_id: str | None = None, timeout_s: float = 20) -> dic
     try:
         proc = tree.proc
         _request(proc, 1, "initialize", {
-            "clientInfo": {"name": "baton_monitor", "version": "0.15.0"},
+            "clientInfo": {"name": "baton_monitor", "version": __version__},
             "capabilities": {"experimentalApi": True},
         })
         proc.stdin.write('{"method":"initialized"}\n')

@@ -72,6 +72,8 @@ class WorktreeManager(Protocol):
         run_id: str,
         node_id: str,
         delete_branch: bool = False,
+        include_buffer: bool = False,
+        merged_into: str | None = None,
     ) -> None: ...
 
 

@@ -111,13 +111,28 @@ def test_e2e_cli_empty_dir_full_lifecycle_and_cleanup(tmp_path: Path) -> None:
     assert "### Workflow Efficiency Trend" in report
     assert "Ready" in report
 
-    finalized = run.command("finalize", "--cleanup")
+    finalized = run.command("finalize")
     assert set(finalized["cleaned_nodes"]) == {"root", "n-calc"}
     assert _git(repo, "branch", "--show-current") == "main"
     assert _git(repo, "show", "main:app/calc.py") == content.strip()
     assert (repo / "app/calc.py").read_text(encoding="utf-8") == content
     assert not work.exists() and not run.buffer.exists()
+    assert not run.buffer.parent.parent.exists()
+    assert not _git(repo, "branch", "--list", f"baton/{run.rid}/*")
     assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+
+
+def test_finalize_keep_worktrees_and_invalid_flags(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    work = run.spawn("n-keep", "feature.py", "value = 7\n")
+    run.merge("n-keep")
+    _cli(run.repo, "finalize", "--keep-worktrees", "--cleanup", code=2)
+    assert not (run.repo / "feature.py").exists()
+    result = run.command("finalize", "--keep-worktrees")
+    assert "cleaned_nodes" not in result
+    assert (run.repo / "feature.py").exists()
+    assert work.is_dir() and run.buffer.is_dir()
+    assert len(_git(run.repo, "branch", "--list", f"baton/{run.rid}/*").splitlines()) == 2
 
 
 def test_e2e_cli_scope_violation_rejected_and_buffer_untouched(tmp_path: Path) -> None:

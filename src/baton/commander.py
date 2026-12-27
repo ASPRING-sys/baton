@@ -959,7 +959,7 @@ class CommanderSession:
                 "  /swap <# | harness/model> [fast|balanced|deep|extreme|<native>]  "
                 "Manually hand off Root to another model\n"
                 "  /report               Show run efficiency report\n"
-                "  /finalize             Merge verified root/buffer onto base branch\n"
+                "  /finalize [--keep-worktrees]  Merge and clean up this run by default\n"
                 "  /exit                 Close the commander REPL"
             )
 
@@ -1096,8 +1096,10 @@ class CommanderSession:
                 return f"Report unavailable: {type(exc).__name__}: {exc}"
 
         if cmd == "/finalize":
+            if args not in ([], ["--cleanup"], ["--keep-worktrees"]):
+                return "Usage: /finalize [--keep-worktrees]"
             try:
-                result = self.rt.finalize_run_to_base(self.run_id)
+                result = self.rt.finalize_run_to_base(self.run_id, cleanup="--keep-worktrees" not in args)
             except Exception as exc:
                 return f"Finalize failed: {type(exc).__name__}: {exc}"
             self.exit_requested = True

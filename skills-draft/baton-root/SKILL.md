@@ -52,4 +52,4 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      - **分模型实测/估算 Token 账单与浪费统计**；
      - **Token 效率指标与跨版本趋势对比**（`Workflow Efficiency Trend`，验证“越用越省”飞轮效果）；
      - 明确询问用户是否确认执行 `baton finalize` 合入主分支。
-   - **仅在用户明确确认后**，执行 `baton finalize --repo .` 将已验收的 `root/buffer` 合入主分支。
+   - **仅在用户明确确认后**，执行 `baton finalize --repo .` 将已验收的 `root/buffer` 合入主分支。成功后默认清理本次已合入的工作树及临时分支。用户要求保留时加 `--keep-worktrees`。如返回 `cleanup_warnings`，说明哪些节点未完全清理。

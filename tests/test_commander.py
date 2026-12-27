@@ -54,6 +54,24 @@ def _quota_failure() -> CommanderExecOutcome:
     )
 
 
+def test_finalize_slash_preserves_only_on_request(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    for keep in (True, False):
+        rid = rt.init_run(goal="finish").run_id
+        buf = rt.worktrees.buffer_dir(rid, "root")
+        _git(buf, "commit", "--allow-empty", "-m", "verified")
+        session = CommanderSession(rt, rid)
+        assert "Usage" in session.handle_slash_command("/finalize --typo")
+        assert not session.exit_requested and buf.is_dir()
+        reply = session.handle_slash_command("/finalize --keep-worktrees" if keep else "/finalize")
+        assert reply.startswith("Finalized:") and session.exit_requested
+        assert buf.exists() == keep
+        if keep:
+            previous = buf
+    assert previous.exists()
+
+
 def test_single_terminal_live_root_failover_swaps_state_and_session(tmp_path: Path) -> None:
     repo = _init_repo(tmp_path)
     rt = TreeRuntime(repo)

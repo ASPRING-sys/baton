@@ -773,7 +773,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         return runtime.get_version_trend()
 
     @app.post("/api/runs/{run_id}/finalize")
-    def api_finalize_run(run_id: str) -> dict[str, Any]:
+    def api_finalize_run(run_id: str, cleanup: bool = True) -> dict[str, Any]:
         rid = _validate_run_id_or_400(run_id)
         if runtime.store.get_run_meta(rid) is None:
             raise HTTPException(status_code=404, detail=f"Run {rid!r} not found")
@@ -784,7 +784,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 detail=f"Cannot finalize run while {len(pending)} pending escalation(s) remain unresolved",
             )
         try:
-            res = runtime.finalize_run_to_base(rid)
+            res = runtime.finalize_run_to_base(rid, cleanup=cleanup)
         except (InvariantViolationError, GitWorktreeError, RuntimeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {

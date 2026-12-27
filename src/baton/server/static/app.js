@@ -1108,7 +1108,7 @@ function initInteractions() {
     }
     const baseBranch = state.tree.base_branch || "main";
     const ok = window.confirm(
-      `确认将 Run ${state.currentRunId} 已验收的 root/buffer 合入主分支 ${baseBranch} 吗？\n（仅在确认 Diff 与自动化测试通过后执行）`
+      `确认将 Run ${state.currentRunId} 已验收的 root/buffer 合入主分支 ${baseBranch} 吗？\n合入成功后将清理本次已合入的工作树和临时分支。需要保留时，请改用 baton finalize --keep-worktrees。`
     );
     if (!ok) return;
     try {
@@ -1116,8 +1116,10 @@ function initInteractions() {
       state.tree = res.tree;
       renderTree();
       const f = res.finalize || {};
+      const leftovers = Object.keys(f.cleanup_warnings || {});
       toast(
-        `✅ 已通过 ${f.strategy || "merge"} 将 root/buffer 合入 ${f.base_branch || baseBranch} (HEAD: ${(f.new_head || "").slice(0, 8)})`
+        `✅ 已通过 ${f.strategy || "merge"} 将 root/buffer 合入 ${f.base_branch || baseBranch} (HEAD: ${(f.new_head || "").slice(0, 8)})` +
+        (leftovers.length ? `，未完全清理的节点：${leftovers.join(", ")}` : "")
       );
       await refreshStatus(state.currentRunId);
     } catch (err) {

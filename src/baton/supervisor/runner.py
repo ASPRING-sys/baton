@@ -62,7 +62,7 @@ from baton.supervisor import ExecutionResult
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
 from baton.supervisor.job_windows import ManagedProcessTree
 from baton.supervisor.locks import FileMutex
-from baton.worktree import GitWorktreeManager, MergeResult
+from baton.worktree import GitWorktreeError, GitWorktreeManager, MergeResult
 from baton.resilience import is_provider_quota_exhausted
 
 
@@ -1860,8 +1860,8 @@ class TreeRuntime:
             timeout_s=timeout_s,
         )
 
-    def finalize_run_to_base(self, run_id: str, *, cleanup: bool = False) -> dict[str, Any]:
-        """Human-confirmed final step: merge verified `root/buffer` onto `base_branch` and mark root COMPLETED."""
+    def finalize_run_to_base(self, run_id: str, *, cleanup: bool = True) -> dict[str, Any]:
+        """Merge the verified buffer, then retire this run's merged worktrees unless opted out."""
         run_lock = self._get_run_lock(run_id)
         with run_lock:
             meta = self.store.get_run_meta(run_id)
@@ -1937,12 +1937,16 @@ class TreeRuntime:
             if hs is not None and hs.run_id == run_id:
                 clear_active_session(self.repo_root)
             if cleanup:
-                cleaned = self.cleanup_run_worktrees(
+                warnings: dict[str, str] = {}
+                result["cleaned_nodes"] = self.cleanup_run_worktrees(
                     run_id,
                     delete_branches=True,
                     force_cancel_active=False,
+                    merged_into=result["new_head"],
+                    warnings=warnings,
                 )
-                result["cleaned_nodes"] = cleaned
+                if warnings:
+                    result["cleanup_warnings"] = warnings
             return result
 
     def get_tree_view(self, run_id: str) -> dict[str, Any]:
@@ -2004,6 +2008,8 @@ class TreeRuntime:
         *,
         delete_branches: bool = True,
         force_cancel_active: bool = True,
+        merged_into: str | None = None,
+        warnings: dict[str, str] | None = None,
     ) -> list[str]:
         """Remove all managed Git worktrees and temporary branches for a Run while preserving telemetry history."""
         run_lock = self._get_run_lock(run_id)
@@ -2031,12 +2037,20 @@ class TreeRuntime:
             # Remove deepest descendants first, root last
             ordered = sorted(nodes.values(), key=lambda n: n.depth, reverse=True)
             for node in ordered:
-                self.worktrees.remove_worktree(
-                    run_id=run_id,
-                    node_id=node.node_id,
-                    delete_branch=delete_branches,
-                    include_buffer=True,
-                )
+                try:
+                    self.worktrees.remove_worktree(
+                        run_id=run_id,
+                        node_id=node.node_id,
+                        delete_branch=delete_branches,
+                        include_buffer=True,
+                        merged_into=merged_into,
+                    )
+                except (GitWorktreeError, OSError, subprocess.SubprocessError) as exc:
+                    if warnings is None:
+                        raise
+                    # The merge already succeeded. Report leftovers without retrying forcibly.
+                    warnings[node.node_id] = str(exc)
+                    continue
                 cleaned.append(node.node_id)
 
             with self.store._write_tx() as conn:
@@ -2045,6 +2059,7 @@ class TreeRuntime:
                     run_id=run_id,
                     node_id="root",
                     event_type="RUN_CLEANED",
-                    payload={"cleaned_nodes": cleaned, "delete_branches": delete_branches},
+                    payload={"cleaned_nodes": cleaned, "delete_branches": delete_branches,
+                             "cleanup_warnings": warnings or {}},
                 )
             return cleaned
