@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.0-orange" alt="Version: 0.16.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.1-orange" alt="Version: 0.16.1"></a>
 </p>
 
 # Baton
@@ -92,6 +92,8 @@ Inside `baton chat`:
 | `/tree` · `/report` | See progress, files changed, and tokens spent per model |
 | `/finalize` | Merge the verified result and clean up this run's merged worktrees and temporary branches |
 
+`/tree` prints a parent-grouped text tree, and its JSON output keeps the node ordering unchanged.
+
 Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 
 After a successful turn, Commander checks the staged diff and commits direct edits in the isolated Root worktree. Run project tests separately. Review any pre-existing uncommitted changes before continuing.
@@ -126,7 +128,7 @@ baton daemon stop
 
 The monitor queries Codex App Server and `agy usage --json` without starting model turns. It records quota windows, reset times, provider availability, turn IDs and decisions in `.baton/daemon/<run-id>/events.jsonl`. It omits transcripts, account IDs and raw errors. Use `--run-id` to inspect past runs. Stop requests take effect between samples.
 
-Automatic takeover requires an explicit opt-in. Bind the active Codex thread and turn using `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover`. Two consecutive samples must show ordinary usage blocked and that exact turn ended with `failed` and `usageLimitExceeded`. Gemini must have quota, Baton must be idle, and the Root buffer must be clean. The monitor then transfers Baton Root and runs one Gemini Neon turn using the Baton task and journal. It cannot replace a desktop chat. Some Desktop builds omit final errors from history. An ambiguous interruption or low percentage never triggers a takeover. No additional model is invoked in observation mode.
+Automatic takeover requires an explicit opt-in. Bind the active Codex thread and turn using `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover`. Two consecutive samples must show ordinary usage blocked and that exact turn ended with `failed` and `usageLimitExceeded`. Gemini must have quota, Baton must be idle, and the Root buffer must be clean. The monitor then transfers Baton Root and runs one Gemini Neon turn using the Baton task and journal. It cannot replace a desktop chat. Some Desktop builds omit final errors from history. An ambiguous interruption or low percentage never triggers a takeover. If pre-claim busy workers, locks or pending merges are present, takeover defers to the next poll within the original deadline; the same bound failed turn and active Codex ownership are rechecked before claiming. A stop request, an expired deadline, a changed turn or owner, a dirty buffer or a post-claim failure cannot trigger an automatic retry, and still only one Gemini turn is run. No additional model is invoked in observation mode.
 
 ## Connect the AIs you already have
 

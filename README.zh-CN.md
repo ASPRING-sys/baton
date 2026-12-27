@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.0-orange" alt="Version: 0.16.0"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.1-orange" alt="Version: 0.16.1"></a>
 </p>
 
 # Baton
@@ -92,6 +92,8 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 | `/tree` · `/report` | 查看任务进度、改了哪些文件、每个模型花了多少 Token |
 | `/finalize` | 确认合入主分支后，自动清理本次已合入的工作树和临时分支 |
 
+`/tree` 以父节点分组的形式打印文本树，其 JSON 输出保持原有节点顺序不变。
+
 需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
 
 Commander 直接写入的文件会在成功退出后通过 Git 差异检查，并提交到隔离的 Root 工作树。项目测试需要单独执行。遇到已有的未提交修改，先检查并处理这些文件，再继续。
@@ -126,7 +128,7 @@ baton daemon stop
 
 通过 Codex App Server 和 `agy usage --json` 读取额度，监控本身不会启动模型推理。额度窗口、重置时间、供应商状态、轮次 ID 和决策记录在 `.baton/daemon/<run-id>/events.jsonl`，不记录对话、账号 ID 或原始错误。指定 `--run-id` 可查历史任务。停止请求在采样间生效。
 
-自动接管需显式开启。用 `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover` 绑定当前 Codex 线程和轮次。连续两次采样都确认常规额度被阻断、该轮已结束且为 `failed` 和 `usageLimitExceeded`，同时 Gemini 有额度、没有活跃执行进程和待合并事务、Root 工作树干净时，才移交 Baton Root 并让 Gemini Neon 根据任务和 Baton 日志继续执行一轮。原桌面聊天不会更换模型。部分 Desktop 版本可能不保存最终错误，此时只记录状态。低额度或单独的 `interrupted` 不会触发交接。
+自动接管需显式开启。用 `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover` 绑定当前 Codex 线程和轮次。连续两次采样都确认常规额度被阻断、该轮已结束且为 `failed` 和 `usageLimitExceeded`，同时 Gemini 有额度、没有活跃执行进程和待合并事务、Root 工作树干净时，才移交 Baton Root 并让 Gemini Neon 根据任务和 Baton 日志继续执行一轮。原桌面聊天不会更换模型。部分 Desktop 版本可能不保存最终错误，此时只记录状态。低额度或单独的 `interrupted` 不会触发交接。若接管前存在忙碌的 worker、锁或待合并事务，会延后到原始截止时间内的下一次采样；接管前会再次核对同一绑定的失败轮次和活跃的 Codex 归属。停止请求、超时、轮次或归属变化、工作树变脏或接管后失败都不会触发自动重试，并且始终只执行一轮 Gemini。
 
 ## 把你已有的 AI 账号连进来
 
