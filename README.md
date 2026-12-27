@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.1-orange" alt="Version: 0.16.1"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.2-orange" alt="Version: 0.16.2"></a>
 </p>
 
 # Baton
@@ -114,6 +114,8 @@ A successful recording means the suite ran to completion. Existing failures are 
 `finalize` replays merged workers' verification commands in merge order in a separate checkout, running each distinct command once. Add a combined check with `baton finalize --verify-cmd "python -m pytest -q"`. Use repeatable commands with available dependencies and no publishing side effects. Diverging branches require a verification command. Failed checks leave the target branch and task worktrees in place. A fast-forward without configured checks still performs Git checks only.
 
 `baton report` includes each execution attempt and lists unclassified pre-handoff usage separately. Incompatible or incomplete cache counters make the hit rate unavailable. Merged nodes with at least 100 inserted plus deleted lines receive a non-blocking review suggestion. Adjust the threshold with `--review-lines 200`.
+
+`baton report` shows per-model cache reads separately from fresh input. You can optionally pass `baton report --rates rates.json` with a JSON rates file such as `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`. These numbers are illustrative USD per million tokens, not built-in prices. Unknown rates or usage incompatible with the cache counters yield no cost estimate.
 
 ## Quota monitor (v0.15, experimental)
 

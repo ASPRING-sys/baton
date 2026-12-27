@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.1-orange" alt="Version: 0.16.1"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.2-orange" alt="Version: 0.16.2"></a>
 </p>
 
 # Baton
@@ -114,6 +114,8 @@ baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::t
 `finalize` 在独立工作树中按合并顺序重跑已合入节点的验证命令，相同命令只运行一次。用 `baton finalize --verify-cmd "python -m pytest -q"` 追加联合验证。确认命令可重复执行、依赖可用，且没有发布等外部副作用。若目标分支已分叉且没有验证命令，Baton 会暂停并要求提供命令。测试失败不会推进目标分支或清理任务树。目标分支可快进且没有配置命令时，仍然只做 Git 检查。
 
 `baton report` 按每次执行计量，单列交接前尚未判定用途的消耗。不同供应商的缓存口径无法对齐时，命中率显示不可用。默认提示审查增删合计至少 100 行的已合入节点，可用 `--review-lines 200` 调整。提示不阻断合并。
+
+`baton report` 会按模型分别列出缓存读取和全新输入。也可以选择传入 `baton report --rates rates.json` 指定费率 JSON，例如 `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`。这些数字只是示意性的每百万 Token 美元单价，并非内置价格。遇到未知费率或与缓存口径不兼容的用量时，不给出费用估算。
 
 ## 额度监控（v0.15 实验功能）
 
