@@ -160,6 +160,11 @@ def _compose_effective_prompt(
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE
         else "This is a READ-ONLY task: do NOT modify any files."
     )
+    budget = node.contract.context_budget
+    context_hint = (
+        f"- DSH tool-step input limit (including cache): {budget} tokens.\n"
+        if budget and node.model in (ModelKind.DSH, ModelKind.DSH_PRO) else ""
+    )
     header = (
         "[BATON NODE CONTRACT]\n"
         f"- run_id: {node.run_id} | node_id: {node.node_id} | role: {node.role.value} | write_mode: {node.contract.write_mode.value}\n"
@@ -169,7 +174,9 @@ def _compose_effective_prompt(
         f"- verify_cmd: {verify_str}\n"
         f"- rule_delegation: {delegation_rule}\n"
         f"- rule_workspace: {write_rule}\n"
+        f"{context_hint}"
         "- Search symbols first, read only relevant ranges and keep results short. "
+        "Avoid whole-file dumps and repeated reads. Narrow searches to the target symbols and tests. "
         "If an environment failure repeats, stop and report the blocker to the parent. "
         "Never change permissions or settings to work around it.\n"
         "[TASK]\n"
@@ -532,7 +539,8 @@ class TreeRuntime:
         with buf_lock, run_lock:
             current = self.store.get_node(rid, "root")
             if (not current or current.status != NodeStatus.RUNNING or current.terminating
-                    or current.model != root.model or self.has_worker(rid, "root")
+                    or current.model != root.model or current.retry_count != root.retry_count
+                    or self.has_worker(rid, "root")
                     or "root" in self.store.pending_merges(rid)):
                 raise InvariantViolationError("Root is busy, inactive or has changed. Reload the session.")
             if Path(current.worktree_path or "").resolve() != checkout.resolve():
@@ -765,7 +773,7 @@ class TreeRuntime:
             node = self.store.get_node(run_id, node_id)
             if (node and node.model in (ModelKind.DSH, ModelKind.DSH_PRO)
                     and tree.suppress_stderr is True):
-                tree.stdout_guard = DshCommandGuard()
+                tree.stdout_guard = DshCommandGuard(context_budget=node.contract.context_budget)
             exit_code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
         except BaseException:
             if tree.is_running():
@@ -786,7 +794,22 @@ class TreeRuntime:
         self, run_id: str, node_id: str, tree: ManagedProcessTree, p_bytes: int,
         duration_ms: int, exit_code: int, stdout: str, stderr: str, timed_out: bool,
     ) -> ExecutionResult:
-        measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
+        node = self.store.get_node(run_id, node_id)
+        issue = None
+        if node and node.model in (ModelKind.DSH, ModelKind.DSH_PRO):
+            from baton.metrics import parse_dsh_usage
+
+            parsed = parse_dsh_usage(stdout)
+            if parsed is not None:
+                measured_in, measured_out, measured_cache_read, issue = parsed
+                if issue:
+                    measured_cache_read = None  # Partial totals cannot support precise cache pricing.
+            else:
+                measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
+                if measured_in is None:
+                    issue = "dsh_usage: unavailable"
+        else:
+            measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
         stopped = getattr(tree, "guard_reason", None)
         if isinstance(stopped, str) and not timed_out:
             exit_code = 125
@@ -795,10 +818,15 @@ class TreeRuntime:
             stopped = None
             clean_stdout = extract_provider_final_text(stdout)
         out_bytes = len(clean_stdout.encode("utf-8"))
-        node = self.store.get_node(run_id, node_id)
         cancelled = node is not None and node.status == NodeStatus.CANCELLED
 
         if node is not None:
+            if issue or (stopped and stopped.startswith("context_budget_exceeded:")):
+                with self.store._write_tx() as conn:
+                    self.store._append_event(
+                        conn, run_id=run_id, node_id=node_id, event_type="WORKER_USAGE_WARNING",
+                        payload={"attempt": node.retry_count + 1, "usage": issue, "guard": stopped},
+                    )
             if node.model == ModelKind.ANTIGRAVITY and exit_code == 0:
                 error = agy_result_error(stdout)
                 if error:
@@ -987,6 +1015,7 @@ class TreeRuntime:
         prompt_bytes: int | None = None,
         output_bytes: int | None = None,
         duration_ms: int | None = None,
+        retry_verify: bool = False,
     ) -> MergeResult:
         """Atomically serialize and run the 4-gate Merge Buffer check for a child node."""
         child = self.store.get_node(run_id, child_node_id)
@@ -1014,8 +1043,12 @@ class TreeRuntime:
             base_commit = child.base_commit
             with run_lock:
                 fresh = self.store.get_node(run_id, child_node_id)
-                if fresh is None or fresh.terminating or fresh.status != NodeStatus.READY_TO_MERGE:
-                    raise InvariantViolationError(f"{child_node_id} is not READY_TO_MERGE")
+                expected = NodeStatus.FAILED if retry_verify else NodeStatus.READY_TO_MERGE
+                if fresh is None or fresh.terminating or fresh.status != expected:
+                    raise InvariantViolationError(f"{child_node_id} is not {expected.value}")
+                if retry_verify and (not (fresh.contract.verify_cmd or "").strip()
+                                     or not self.store.can_retry_verify(run_id, child_node_id)):
+                    raise InvariantViolationError("Only VERIFY_FAILED trials can be retried")
                 if self.has_worker(run_id, child_node_id):
                     raise InvariantViolationError("Cannot merge a live worker")
                 child = fresh
@@ -1033,14 +1066,27 @@ class TreeRuntime:
                 manager = self.worktrees
                 wt = Path(child.worktree_path or "")
                 manager._assert_worktree_identity(wt, child.work_branch)
-                if manager._run_git(["status", "--porcelain"], cwd=wt).stdout:
-                    raise InvariantViolationError("Uncommitted changes in child worktree")
                 buf = manager.buffer_dir(run_id, parent_id)
                 manager._assert_worktree_identity(buf, manager.buffer_branch_name(run_id, parent_id))
                 if manager._run_git(["status", "--porcelain"], cwd=buf).stdout:
                     raise InvariantViolationError("Parent merge buffer is dirty")
                 savepoint = manager._rev_parse("HEAD", cwd=buf)
-                self.store.begin_merge(run_id, parent_id, child_node_id, savepoint)
+                if retry_verify and child.contract.write_mode == WriteMode.WORKTREE_WRITE:
+                    # Validate staged, unstaged and untracked names before checkpointing WIP.
+                    edited = set()
+                    for args in (["ls-files", "-mo", "--exclude-standard", "-z"],
+                                 ["diff", "--cached", "--name-only", "--no-renames", "-z"]):
+                        edited.update(manager._run_git(args, cwd=wt).stdout.split("\0"))
+                    edited.discard("")
+                    bad = check_changed_files_in_scope(
+                        sorted(edited), child.contract.allowed_paths, child.contract.forbidden_paths,
+                    )
+                    if bad:
+                        raise InvariantViolationError(f"Repair outside child scope: {bad}")
+                    self._auto_commit_worktree_if_dirty(child)
+                if manager._run_git(["status", "--porcelain"], cwd=wt).stdout:
+                    raise InvariantViolationError("Uncommitted changes in child worktree")
+                self.store.begin_merge(run_id, parent_id, child_node_id, savepoint, retry_verify=retry_verify)
 
             try:
                 source_branch = child.work_branch
@@ -1128,6 +1174,11 @@ class TreeRuntime:
                     self._abort_trial(run_id, parent_id, child_node_id, savepoint, "interrupted")
                     raise InvariantViolationError(f"Node {child_node_id} interrupted during merge")
 
+                files_changed = lines_changed = 0
+                if res.status == "MERGED" and child.worktree_path:
+                    stats = self.worktrees.get_worktree_stats(child.worktree_path, base_commit)
+                    files_changed = stats.files_changed
+                    lines_changed = stats.insertions + stats.deletions
                 self.store.record_merge(
                     run_id=run_id,
                     parent_node_id=parent_id,
@@ -1137,6 +1188,9 @@ class TreeRuntime:
                     savepoint_commit=res.savepoint_commit,
                     finish_trial=True,
                     details={
+                        "retry_verify": retry_verify,
+                        "files_changed": files_changed,
+                        "lines_changed": lines_changed,
                         "violating_files": list(res.violating_files),
                         "conflict_files": list(res.conflict_files),
                         "verify_exit_code": res.verify_exit_code,
@@ -1145,12 +1199,6 @@ class TreeRuntime:
                 )
 
                 if res.status == "MERGED":
-                    files_changed = 0
-                    lines_changed = 0
-                    if child.worktree_path and Path(child.worktree_path).is_dir():
-                        stats = self.worktrees.get_worktree_stats(child.worktree_path, base_commit)
-                        files_changed = stats.files_changed
-                        lines_changed = stats.insertions + stats.deletions
                     self._record_telemetry_once(
                         NodeTelemetry(
                             run_id=run_id,
@@ -1169,7 +1217,7 @@ class TreeRuntime:
                             measured_cache_read_tokens=cached_mread,
                             accepted_files_changed=files_changed,
                             accepted_lines_changed=lines_changed,
-                            first_pass_auto_merged=(child.retry_count == 0),
+                            first_pass_auto_merged=(child.retry_count == 0 and not retry_verify),
                         )
                     )
                 else:
@@ -1220,6 +1268,21 @@ class TreeRuntime:
         with run_lock:
             nodes = self.store.list_nodes(run_id)
             plan = compute_prune_plan(nodes, target_node_id, action)
+
+            if action in (ControlAction.CANCEL, ControlAction.KILL, ControlAction.REPLAN):
+                for nid in plan.affected_bottom_up:
+                    failed = nodes[nid]
+                    if (failed.status == NodeStatus.FAILED and failed.work_branch and failed.parent_id
+                            and self.store.can_retry_verify(run_id, nid)):
+                        parent = nodes[failed.parent_id].buffer_branch
+                        tip = self.worktrees._run_git(["rev-parse", "--verify", failed.work_branch], check=False)
+                        if (parent and tip.returncode == 0 and tip.stdout.strip() != failed.base_commit
+                                and not self.worktrees._run_git(
+                                    ["merge-base", "--is-ancestor", failed.work_branch, parent], check=False,
+                                ).returncode):
+                            raise InvariantViolationError(
+                                f"{nid} already appears in the parent. Use merge --child {nid} --retry-verify"
+                            )
 
             affected = self.store.apply_control_action(
                 run_id,
@@ -1389,6 +1452,8 @@ class TreeRuntime:
             if node.terminating or node.status in TERMINAL_STATUSES:
                 raise InvariantViolationError(f"Cannot hand off terminal or terminating node {node_id!r}")
 
+            if node_id == "root":
+                self._check_active_run(run_id)
             if to_model != node.model or (resume_with_adapter and node.status == NodeStatus.FAILED):
                 self._enforce_parallel_quota(run_id, to_model)
 
@@ -1462,6 +1527,8 @@ class TreeRuntime:
                 from_tokens=from_tokens,
             )
             updated_node = self.store.record_handoff(record)
+            if node_id == "root":
+                self._sync_root_owner(updated_node, switched=True)
 
             exec_res: ExecutionResult | None = None
             resume_prompt = None
@@ -1519,11 +1586,59 @@ class TreeRuntime:
 
         return updated_node, record, exec_res
 
+    def _check_active_run(self, run_id: str) -> None:
+        session = load_active_session(self.repo_root)
+        if session and session.run_id != run_id:
+            raise InvariantViolationError(f"Different active run: {session.run_id}")
+
+    def _sync_root_owner(self, root: AgentNode, *, switched: bool = False) -> None:
+        """Repair both host-facing snapshots from SQLite under the run mutex."""
+        from baton.commander import default_profile_for_provider, load_journal, save_journal
+
+        agent = ModelKind.HUMAN if root.model == ModelKind.MOCK else root.model
+        session = load_active_session(self.repo_root)
+        if session is None:
+            meta = self.store.get_run_meta(root.run_id)
+            session = SessionHandshake(
+                run_id=root.run_id, repo_root=str(self.repo_root), db_path=str(self.db_path),
+                base_branch=meta["base_branch"], base_commit=meta["base_commit"],
+                policy=meta["policy"], root_agent=agent,
+            )
+        else:
+            session = session.model_copy(update={"root_agent": agent})
+        write_active_session(self.repo_root, session)
+        journal = load_journal(self.repo_root, root.run_id)
+        if switched or journal.commander_model != root.model:
+            profile = default_profile_for_provider(root.model)
+            journal.commander_model = root.model
+            journal.commander_effort = root.effort
+            journal.commander_profile_id = profile.profile_id if profile else None
+            save_journal(self.repo_root, journal)
+
+    def recovery_actions(self, run_id: str) -> list[dict[str, Any]]:
+        """Only advertise a gated repair when the latest trial actually failed verification."""
+        nodes = self.store.list_nodes(run_id)
+        owner = nodes["root"].model
+        target = owner.value if owner not in (ModelKind.HUMAN, ModelKind.MOCK) else "<model>"
+        return [
+            {"node_id": nid, "worktree": node.worktree_path, "verify_cmd": node.contract.verify_cmd,
+             "allowed_paths": node.contract.allowed_paths, "forbidden_paths": node.contract.forbidden_paths,
+             "delegate_repair": (
+                 f"baton handoff --repo . --run-id {run_id} --node {nid} --to-model {target} "
+                 '--reason MANUAL_HANDOFF --keep-wip --resume --note "Fix the failed verification in scope"'
+             ),
+             "after_repair": f"baton merge --repo . --run-id {run_id} --child {nid} --retry-verify"}
+            for nid, node in nodes.items()
+            if node.status == NodeStatus.FAILED and self.store.can_retry_verify(run_id, nid)
+        ]
+
     def resume_run(
         self,
         run_id: str,
         *,
         new_root_agent: ModelKind | None = None,
+        expect_root: ModelKind | None = None,
+        reason: HandoffReason = HandoffReason.QUOTA_EXHAUSTED,
         clean_locks: bool = True,
     ) -> dict[str, Any]:
         """Recover interrupted work without restarting agents or replaying completed subtrees."""
@@ -1533,6 +1648,17 @@ class TreeRuntime:
                 raise RuntimeError(f"Run {run_id!r} not found")
             nodes = self.store.list_nodes(run_id)
             root = nodes.get("root")
+            # Reject stale requests before any crash recovery, lock cleanup or Git operation.
+            if expect_root is not None and new_root_agent is None:
+                raise InvariantViolationError("--expect-root requires --root-agent")
+            if new_root_agent is not None:
+                self._check_active_run(run_id)
+                if root is None or root.terminating or root.status in TERMINAL_STATUSES:
+                    raise InvariantViolationError("Root is inactive")
+                if expect_root is not None and root.model not in (expect_root, new_root_agent):
+                    raise InvariantViolationError(f"Root changed to {root.model.value}. Reload the session.")
+                if root.model != new_root_agent and self.has_worker(run_id, "root"):
+                    raise InvariantViolationError("Wait for the live Root worker before takeover")
             completed = {nid for nid, n in nodes.items() if n.status == NodeStatus.COMPLETED}
             live = {nid for nid in nodes if self.has_worker(run_id, nid)}
             pending = self.store.pending_merges(run_id)
@@ -1582,31 +1708,15 @@ class TreeRuntime:
                 self.store.transition_node(run_id, nid, target, reason="crash_recovery_preserved")
                 recovered.append(nid)
 
-            if root is not None and new_root_agent is not None and root.model != new_root_agent:
-                session = load_active_session(self.repo_root)
-                if session is None or session.run_id != run_id:
-                    session = SessionHandshake(
-                        run_id=run_id,
-                        repo_root=str(self.repo_root),
-                        base_branch=meta["base_branch"],
-                        base_commit=meta["base_commit"],
-                        db_path=str(self.db_path),
-                        policy=meta["policy"],
-                        root_agent=new_root_agent,
+            if root is not None and new_root_agent is not None:
+                if root.model != new_root_agent:
+                    root, _, _ = self.handoff_node(
+                        run_id=run_id, node_id="root", to_model=new_root_agent,
+                        reason=reason, note="Root takeover via baton resume", clean_rollback=False,
                     )
                 else:
-                    session = SessionHandshake.model_validate(
-                        {**session.model_dump(), "root_agent": new_root_agent}
-                    )
-                root, _, _ = self.handoff_node(
-                    run_id=run_id,
-                    node_id="root",
-                    to_model=new_root_agent,
-                    reason=HandoffReason.QUOTA_EXHAUSTED,
-                    note="Root failover via baton resume",
-                    clean_rollback=False,
-                )
-                write_active_session(self.repo_root, session)
+                    # A crash between DB commit and snapshot writes must be recoverable.
+                    self._sync_root_owner(root)
 
             return {
                 "run_id": run_id,
@@ -1680,7 +1790,9 @@ class TreeRuntime:
         node = self.store.get_node(run_id, node_id)
         if (not meta or not node or node.status != NodeStatus.FAILED or node.model == ModelKind.MOCK
                 or exec_res.cancelled or exec_res.timed_out
-                or (exec_res.exit_code == 125 and exec_res.stdout_tail.startswith("repeated_environment_error:"))):
+                or (exec_res.exit_code == 125 and exec_res.stdout_tail.startswith(
+                    ("repeated_environment_error:", "context_budget_exceeded:")
+                ))):
             return None
         kind = classify_provider_error(
             node.model, exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail,

@@ -134,6 +134,7 @@ def test_parse_dsh_usage_ignores_prose_unrelated_json_and_never_leaks_raw_conten
                 ),
             }
         ),
+        json.dumps({"type": "status", "phase": []}),
         json.dumps({"type": "other", "phase": "step_end", "usage": {"inputTokens":7000, "outputTokens":700}}),
         json.dumps({"usage": {"inputTokens": 6000, "outputTokens": 600}}),
     ]

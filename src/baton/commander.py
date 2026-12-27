@@ -29,14 +29,13 @@ from baton.catalog import (
     resolve_profile,
     translate_effort,
 )
-from baton.handshake import load_active_session, write_active_session
+from baton.store import InvariantViolationError
 from baton.models import (
     EffortLevel,
     HandoffReason,
     HandoffRecord,
     ModelKind,
     NodeRole,
-    SessionHandshake,
     utc_now,
     validate_run_id_str,
 )
@@ -248,6 +247,18 @@ def build_commander_prompt(
     else:
         lines.append("- (no nodes)")
 
+    if any(n.get("status") == "FAILED" for n in tree.get("nodes", [])):
+        for repair in rt.recovery_actions(run_id):
+            lines.extend([
+                "[VERIFY_FAILED] Fix only the child checkout. Never merge manually or cancel to accept.",
+                f"- child: {repair['node_id']} | checkout: {repair['worktree']}",
+                f"- allowed: {repair['allowed_paths']} | forbidden: {repair['forbidden_paths']}",
+                f"- gate: {repair['verify_cmd']}",
+                f"- after repair, run from {rt.repo_root}: {repair['after_repair']}",
+                "- If this host cannot edit the child, ask the operator to run from the repo:",
+                f"  {repair['delegate_repair']} and then merge normally once READY_TO_MERGE.",
+            ])
+
     recent_turns = journal.turns[-8:]
     lines.append("")
     lines.append("[RECENT CONVERSATION]")
@@ -431,6 +442,7 @@ class CommanderSession:
         root = self.rt.store.get_node(self.run_id, "root")
         if root is None:
             raise RuntimeError(f"Root node not found for run {self.run_id!r}")
+        self._owner_generation = root.retry_count
         model = root.model
         profile = default_profile_for_provider(model)
         effort = root.effort or self.default_effort
@@ -444,11 +456,18 @@ class CommanderSession:
         self.commander_profile_id = profile.profile_id if profile else None
         return model, effort
 
+    def _assert_owner(self) -> None:
+        root = self.rt.store.get_node(self.run_id, "root")
+        if not root or root.model != self.commander_model or root.retry_count != self._owner_generation:
+            raise InvariantViolationError("Root changed. Reload the Commander session.")
+
     def persist_commander_state(self) -> None:
-        self.journal.commander_model = self.commander_model
-        self.journal.commander_effort = self.commander_effort
-        self.journal.commander_profile_id = self.commander_profile_id
-        save_journal(self.repo_root, self.journal)
+        with self.rt._get_run_lock(self.run_id):
+            self._assert_owner()
+            self.journal.commander_model = self.commander_model
+            self.journal.commander_effort = self.commander_effort
+            self.journal.commander_profile_id = self.commander_profile_id
+            save_journal(self.repo_root, self.journal)
 
     def _require_available(self, model: ModelKind) -> None:
         if model == ModelKind.MOCK:
@@ -486,47 +505,32 @@ class CommanderSession:
         if profile_id and (profile is None or profile.provider != target_model):
             raise ValueError(f"Invalid Commander profile {profile_id!r}")
 
-        updated_node, record, _ = self.rt.handoff_node(
-            run_id=self.run_id,
-            node_id="root",
-            to_model=target_model,
-            to_effort=target_effort,
-            reason=reason,
-            note=note,
-            clean_rollback=False,
-            resume_with_adapter=False,
-        )
-
-        # A successful wake-up can supersede a run-local cooldown.
-        if reason != HandoffReason.MANUAL_HANDOFF:
-            with self.rt.store._write_tx() as conn:
-                conn.execute(
-                    "DELETE FROM model_cooldowns WHERE run_id=? AND model=?",
-                    (self.run_id, target_model.value),
-                )
-
-        # The handshake requires a valid root agent. Mock has no live adapter.
-        agent = ModelKind.HUMAN if target_model == ModelKind.MOCK else target_model
-        session = load_active_session(self.repo_root)
-        if session is None or session.run_id != self.run_id:
-            meta = self.rt.store.get_run_meta(self.run_id)
-            session = SessionHandshake(
+        with self.rt._get_run_lock(self.run_id):
+            self._assert_owner()
+            updated_node, record, _ = self.rt.handoff_node(
                 run_id=self.run_id,
-                repo_root=str(self.repo_root),
-                base_branch=str(meta["base_branch"]),
-                base_commit=str(meta["base_commit"]),
-                root_agent=agent,
-                db_path=str(self.rt.db_path),
-                policy=meta["policy"],
+                node_id="root",
+                to_model=target_model,
+                to_effort=target_effort,
+                reason=reason,
+                note=note,
+                clean_rollback=False,
+                resume_with_adapter=False,
             )
-        else:
-            session = session.model_copy(update={"root_agent": agent})
-        write_active_session(self.repo_root, session)
 
-        self.commander_model = target_model
-        self.commander_effort = target_effort
-        self.commander_profile_id = profile.profile_id if profile is not None else None
-        self.persist_commander_state()
+            # A successful wake-up can supersede a run-local cooldown.
+            if reason != HandoffReason.MANUAL_HANDOFF:
+                with self.rt.store._write_tx() as conn:
+                    conn.execute(
+                        "DELETE FROM model_cooldowns WHERE run_id=? AND model=?",
+                        (self.run_id, target_model.value),
+                    )
+
+            self._owner_generation = updated_node.retry_count
+            self.commander_model = target_model
+            self.commander_effort = target_effort
+            self.commander_profile_id = profile.profile_id if profile is not None else None
+            self.persist_commander_state()
         return updated_node, record
 
     # -- pool helpers -------------------------------------------------------
@@ -656,6 +660,7 @@ class CommanderSession:
         max_failovers: int | None = None,
         on_event: Callable[[str], Any] | None = None,
     ) -> CommanderTurnResult:
+        self._assert_owner()
         self._require_available(self.commander_model)
         turn_index = (self.journal.turns[-1].turn_index + 1) if self.journal.turns else 1
         max_swaps = self.max_failovers if max_failovers is None else max(1, int(max_failovers))
@@ -688,6 +693,7 @@ class CommanderSession:
                     success=False, exit_code=outcome.exit_code or 1, error=message,
                     summary=message, failovers=turn_failovers,
                 )
+            self._assert_owner()
             if outcome.ok:
                 from baton.metrics import extract_provider_final_text
 
@@ -711,7 +717,7 @@ class CommanderSession:
                     exit_code=0,
                 )
                 self.journal.append_turn(turn)
-                save_journal(self.repo_root, self.journal)
+                self.persist_commander_state()
                 return CommanderTurnResult(
                     turn_index=turn_index,
                     user_message=user_message,
@@ -737,6 +743,26 @@ class CommanderSession:
                 (outcome.stderr or outcome.stdout).strip()[:500]
                 or ("timed out" if outcome.timed_out else f"exit={outcome.exit_code}")
             )
+
+            if (failed_model == ModelKind.ANTIGRAVITY and kind == "TASK_ERROR"
+                    and "permission that headless mode cannot prompt for" in reason_text.lower()):
+                # Changing model cannot grant the current host access to a sibling checkout.
+                summary = (
+                    "Antigravity denied a tool in headless mode. Root retained. "
+                    "For a failed verification, use the child-local handoff in baton report --json."
+                )
+                self.journal.append_turn(CommanderTurn(
+                    turn_index=turn_index, user_message=user_message, assistant_message=summary,
+                    commander_model=failed_model, commander_effort=failed_effort,
+                    success=False, exit_code=outcome.exit_code,
+                ))
+                self.persist_commander_state()
+                return CommanderTurnResult(
+                    turn_index=turn_index, user_message=user_message, assistant_message=summary,
+                    commander_model=failed_model, commander_effort=failed_effort,
+                    success=False, exit_code=outcome.exit_code, error=summary,
+                    summary=summary, failovers=turn_failovers,
+                )
 
             if kind in ("QUOTA_COOLDOWN", "MODEL_DEPRECATED"):
                 try:
@@ -790,7 +816,7 @@ class CommanderSession:
                         exit_code=outcome.exit_code,
                     )
                 )
-                save_journal(self.repo_root, self.journal)
+                self.persist_commander_state()
                 return CommanderTurnResult(
                     turn_index=turn_index,
                     user_message=user_message,
@@ -858,7 +884,7 @@ class CommanderSession:
                         exit_code=outcome.exit_code,
                     )
                 )
-                save_journal(self.repo_root, self.journal)
+                self.persist_commander_state()
                 return CommanderTurnResult(
                     turn_index=turn_index,
                     user_message=user_message,
@@ -1099,7 +1125,9 @@ class CommanderSession:
             if args not in ([], ["--cleanup"], ["--keep-worktrees"]):
                 return "Usage: /finalize [--keep-worktrees]"
             try:
-                result = self.rt.finalize_run_to_base(self.run_id, cleanup="--keep-worktrees" not in args)
+                with self.rt._get_run_lock(self.run_id):
+                    self._assert_owner()
+                    result = self.rt.finalize_run_to_base(self.run_id, cleanup="--keep-worktrees" not in args)
             except Exception as exc:
                 return f"Finalize failed: {type(exc).__name__}: {exc}"
             self.exit_requested = True

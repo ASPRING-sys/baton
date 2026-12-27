@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.2-orange" alt="Version: 0.16.2"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.3-orange" alt="Version: 0.16.3"></a>
 </p>
 
 # Baton
@@ -305,6 +305,9 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 
 - `--keep-wip` commits unfinished edits as a savepoint during handoff; `--clean-rollback` discards them; `--timeout` bounds the wait.
 - `baton resume` recovers crashed runs: skips live workers, preserves interrupted files, rolls back unfinished merge trials, cleans stale locks; `--root-agent` swaps the lead.
+- To continue in a different host, check `root_agent` in `baton report --repo . --json`. From the incoming host run `baton resume --repo . --run-id <id> --root-agent antigravity --expect-root codex` to transfer the existing tree to agy Gemini. The default is `MANUAL_HANDOFF`. Use `--reason QUOTA_EXHAUSTED` for a confirmed quota failure. Opening another chat alone does not change ownership.
+- For `VERIFY_FAILED`, use `repairs` to fix only the scoped child checkout. From the repo run `baton merge --repo . --child <id> --retry-verify` to checkpoint edits and rerun all gates, counting the execution once. If the host cannot edit that checkout, use `delegate_repair` to start a new attempt inside the child and merge normally after `READY_TO_MERGE`. Both executions remain metered.
+- DSH and DSH-Pro accept `spawn --context-budget 24000`. A tool step exceeding this input limit including cache stops the worker and preserves its checkout. The default is unlimited. Check `usage_warnings` in `report --json` for missing steps, conflicting usage and guard stops before using totals for billing.
 - Transient network errors retry on the same model with jitter; quota/deprecated-model errors trigger failover.
 - Windows: Job Object process-tree termination, short worktree paths for `MAX_PATH`, safe junction cleanup, UTF-8 everywhere, `GIT_TERMINAL_PROMPT=0` so no agent hangs on a Git prompt.
 

@@ -223,6 +223,7 @@ class NodeContract(BaseModel):
     allowed_paths: list[str] = Field(default_factory=list)
     forbidden_paths: list[str] = Field(default_factory=list)
     verify_cmd: str | None = None
+    context_budget: int | None = Field(default=None, gt=0, strict=True)
     write_mode: WriteMode = WriteMode.WORKTREE_WRITE
     max_retries: int = Field(default=1, ge=0, le=5)
     budget_hint: str | None = None

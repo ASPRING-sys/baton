@@ -407,6 +407,9 @@ class _FakeStore:
             ),
         }
 
+    def usage_warnings(self, _run_id: str) -> list[dict]:
+        return []
+
     def list_handoffs(self, _run_id: str) -> list[object]:
         return []
 
@@ -427,6 +430,9 @@ class _FakeRuntime:
         self._run_id = run_id
         self._records = records
         self.store = _FakeStore(run_id, records)
+
+    def recovery_actions(self, _run_id: str) -> list[dict]:
+        return []
 
     def get_run_metrics(self, run_id: str):
         return compute_run_efficiency(self._records, run_id=run_id)

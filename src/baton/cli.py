@@ -49,6 +49,7 @@ from baton.models import (
     WriteMode,
     validate_node_id_str,
 )
+from baton.store import InvariantViolationError
 from baton.supervisor.runner import TreeRuntime
 from baton.setup_installer import install_root_skill
 from baton.worktree import GitWorktreeError, GitWorktreeManager
@@ -170,6 +171,7 @@ def _invoke_commander_cli(
             return CommanderExecOutcome(
                 exit_code=1, stderr=f"Root node missing for run {session.run_id}"
             )
+        session._assert_owner()
         worktree = Path(root.worktree_path) if root.worktree_path else session.repo_root
         exec_node = root.model_copy(
             update={"model": model, "effort": effort, "role": NodeRole.ROOT}
@@ -988,12 +990,16 @@ def cmd_init_run(args: argparse.Namespace) -> int:
 def cmd_spawn(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
+    budget = getattr(args, "context_budget", None)
+    if budget is not None and budget <= 0:
+        raise SystemExit("--context-budget must be a positive number of tokens")
     contract = NodeContract(
         title=args.title,
         goal=args.goal,
         allowed_paths=args.allow or [],
         forbidden_paths=args.forbid or [],
         verify_cmd=args.verify_cmd,
+        context_budget=budget,
         write_mode=WriteMode(args.write_mode),
         max_retries=args.max_retries,
     )
@@ -1130,7 +1136,11 @@ def cmd_escalate(args: argparse.Namespace) -> int:
 def cmd_merge(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
-    res = rt.merge_child(run_id=run_id, child_node_id=args.child)
+    try:
+        res = rt.merge_child(run_id=run_id, child_node_id=args.child,
+                             retry_verify=getattr(args, "retry_verify", False))
+    except InvariantViolationError as exc:
+        raise SystemExit(str(exc)) from exc
     print(
         json.dumps(
             {
@@ -1205,11 +1215,19 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
-    result = rt.resume_run(
-        _resolve_run_id(args.repo, args.run_id),
-        new_root_agent=ModelKind(args.root_agent) if args.root_agent else None,
-        clean_locks=not args.no_clean_locks,
-    )
+    run_id = _resolve_run_id(args.repo, args.run_id)
+    expected = getattr(args, "expect_root", None)
+    try:
+        result = rt.resume_run(
+            run_id,
+            new_root_agent=ModelKind(args.root_agent) if args.root_agent else None,
+            expect_root=ModelKind(expected) if expected else None,
+            reason=HandoffReason(getattr(args, "reason", "MANUAL_HANDOFF")),
+            clean_locks=not args.no_clean_locks,
+        )
+    except InvariantViolationError as exc:
+        raise SystemExit(str(exc)) from exc
+    result["repairs"] = rt.recovery_actions(run_id)
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 0
 
@@ -1336,6 +1354,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         and not rt.store.pending_merges(run_id)
     )
 
+    warnings = rt.store.usage_warnings(run_id)
+    repairs = rt.recovery_actions(run_id)
     if args.json:
         report_payload: dict[str, object] = {
             "run_id": run_id,
@@ -1343,6 +1363,9 @@ def cmd_report(args: argparse.Namespace) -> int:
             "base_branch": base_branch,
             "commits_ahead": commits_ahead,
             "ready_to_finalize": ready_to_finalize,
+            "root_agent": root_node.model.value if root_node else None,
+            "repairs": repairs,
+            "usage_warnings": warnings,
             "review_nodes": review_nodes,
             "active_children": active_children,
             "pending_escalations": pending_escs,
@@ -1368,6 +1391,15 @@ def cmd_report(args: argparse.Namespace) -> int:
         "- Root usage is absent. Totals cover recorded workers only." if "root" not in metrics.by_node else "- Root usage recorded.",
         f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
     ]
+    if root_node:
+        lines.append(f"- Current Root: `{root_node.model.value}`")
+    for repair in repairs:
+        lines.append(f"- Failed verification ({repair['node_id']}). After repair: `{repair['after_repair']}`")
+    for warning in warnings:
+        details = " ".join(filter(None, (warning["usage"], warning["guard"])))
+        lines.append(f"- Usage warning ({warning['node_id']} attempt {warning['attempt']}): {details}")
+    if any(w["usage"] for w in warnings):
+        lines.append("- Incomplete provider data. Token totals and cost estimates may be inaccurate.")
     unclassified_tokens = (
         metrics.total_tokens - metrics.useful_tokens - metrics.wasted_tokens
     )
@@ -1774,6 +1806,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--allow", action="append", default=[])
     p_spawn.add_argument("--forbid", action="append", default=[])
     p_spawn.add_argument("--verify-cmd", default=None)
+    p_spawn.add_argument("--context-budget", type=int, help="DSH tool-step input limit including cache")
     p_spawn.add_argument("--write-mode", default="worktree-write", choices=["read-only", "worktree-write"])
     p_spawn.add_argument("--max-retries", type=int, default=1)
     p_spawn.add_argument("--can-escalate-root", action="store_true")
@@ -1807,6 +1840,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_merge.add_argument("--repo", type=Path, default=Path.cwd())
     p_merge.add_argument("--run-id", default=None)
     p_merge.add_argument("--child", required=True)
+    p_merge.add_argument("--retry-verify", action="store_true",
+                         help="Checkpoint a scoped repair and rerun all gates after VERIFY_FAILED")
 
     p_prune = sub.add_parser("prune", help="Send PAUSE/CANCEL/REPLAN/KILL to a subtree")
     p_prune.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1844,6 +1879,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["antigravity", "codex", "claude", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
         default=None,
     )
+    p_resume.add_argument("--expect-root", choices=[m.value for m in ModelKind],
+                          help="Reject a takeover from an unexpected owner")
+    p_resume.add_argument("--reason", choices=["MANUAL_HANDOFF", "QUOTA_EXHAUSTED"], default="MANUAL_HANDOFF")
     p_resume.add_argument("--no-clean-locks", action="store_true")
 
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")

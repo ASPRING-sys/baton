@@ -180,6 +180,7 @@ class BatonMCPServer:
                         "items": {"type": "string"},
                         "description": "Allowed repo-relative path patterns.",
                     },
+                    "context_budget": {"type": "integer", "minimum": 1},
                     "verify_cmd": {
                         "type": "string",
                         "description": "Optional verification command for merge gate.",
@@ -210,6 +211,7 @@ class BatonMCPServer:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "retry_verify": {"type": "boolean"},
                     "child_node_id": {"type": "string", "description": "Child node ID."},
                     "run_id": {
                         "type": "string",
@@ -285,6 +287,8 @@ class BatonMCPServer:
                         "type": "string",
                         "description": "Run ID (defaults to active session).",
                     },
+                    "expect_root": {"type": "string"},
+                    "reason": {"enum": ["MANUAL_HANDOFF", "QUOTA_EXHAUSTED"]},
                     "root_agent": {
                         "type": "string",
                         "description": "Optional new Root agent model for failover.",
@@ -443,6 +447,7 @@ class BatonMCPServer:
             allowed_paths=_as_list(args.get("allowed_paths")),
             forbidden_paths=_as_list(args.get("forbidden_paths")),
             verify_cmd=args.get("verify_cmd"),
+            context_budget=args.get("context_budget"),
             write_mode=WriteMode(str(args.get("write_mode") or "worktree-write")),
         )
         effort = args.get("effort")
@@ -476,7 +481,8 @@ class BatonMCPServer:
             raise ValueError("'child_node_id' is required")
         rt = TreeRuntime(self.repo_root)
         run_id = self._resolve_run_id(args.get("run_id"))
-        res = rt.merge_child(run_id=run_id, child_node_id=str(child_node_id))
+        res = rt.merge_child(run_id=run_id, child_node_id=str(child_node_id),
+                             retry_verify=args.get("retry_verify") is True)
         return {
             "run_id": run_id,
             "child_node_id": str(child_node_id),
@@ -527,8 +533,11 @@ class BatonMCPServer:
         result = rt.resume_run(
             run_id,
             new_root_agent=ModelKind(str(root_agent)) if root_agent else None,
+            expect_root=ModelKind(str(args["expect_root"])) if args.get("expect_root") else None,
+            reason=HandoffReason(args.get("reason", "MANUAL_HANDOFF")),
             clean_locks=True,
         )
+        result["repairs"] = rt.recovery_actions(run_id)
         return result
 
     def _tool_report(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -613,6 +622,9 @@ class BatonMCPServer:
             "base_branch": base_branch,
             "commits_ahead": commits_ahead,
             "ready_to_finalize": ready_to_finalize,
+            "root_agent": root_node.model.value if root_node else None,
+            "repairs": rt.recovery_actions(run_id),
+            "usage_warnings": rt.store.usage_warnings(run_id),
             "active_children": active_children,
             "pending_escalations": pending_escs,
             "diff_stat": diff_stat,

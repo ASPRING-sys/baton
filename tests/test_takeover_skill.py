@@ -15,3 +15,6 @@ def test_generated_root_skill_guidance_for_existing_run_switch() -> None:
     assert "baton report" in text
     assert "agy Gemini" in text
     assert "antigravity" in text
+    assert "baton merge --repo . --child <id> --retry-verify" in text
+    assert "delegate_repair" in text
+    assert "--reason QUOTA_EXHAUSTED" in text

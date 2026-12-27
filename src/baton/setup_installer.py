@@ -52,13 +52,16 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 2. **派发与交接**：
    - 派发：`baton spawn --repo . --parent <id> --node-id n-<id> --role manager|leaf --model <m> --effort <e> ...`；
    - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
-   - 遇到进程崩溃、用户要求切换 Root 模型或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <actual_cli> --expect-root <previous_cli>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）；恢复后用 `baton tree` 与 `baton report` 核对状态。
+   - 遇到进程崩溃、用户要求切换 Root 模型或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <actual_cli> --expect-root <previous_cli>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）；确认因额度耗尽换帅时加 `--reason QUOTA_EXHAUSTED`，恢复后用 `baton tree` 与 `baton report` 核对状态。
 3. **监控、异常与剪枝**：
    - 局部纠偏/重规划：`baton prune --repo . --node <id> --action REPLAN`；
    - 紧急止损/强杀进程树：`baton prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；
    - 遇到 `L3/L4` 异常时停下，在当前对话中向用户说明证据并请求裁决。
+   - DSH / DSH-Pro 按需用 `baton spawn --context-budget <tokens>` 限制单步输入（含缓存）。发现 `usage_warnings` 时先核实缺步或超限原因，缩小上下文后再继续。
 4. **逐级 4 关自动验收**：子节点干净退出后（Runtime 已自动提交改动），调用 `baton merge --repo . --child <child_id>` 合入父节点 Merge Buffer；仅在越界、冲突或 `verify_cmd` 失败时介入。
    - 对存在历史失败的 pytest 项目，可用 `baton pytest-gate --record` 记录修复前结果，`--baseline` 比较，`--require-red` 要求目标用例从失败转为通过。对报告提示的大改动检查边界行为。验证命令会在最终候选提交上重跑，应可重复执行。
+   - `VERIFY_FAILED` 后，先按 `repairs` 在失败子节点工作树内仅修改契约允许的文件。回到仓库根目录执行 `baton merge --repo . --child <id> --retry-verify`，运行时会保存修改并重跑全部门禁。禁止手动合并到父分支、通过取消冒充成功或修改数据库。
+   - 当前宿主不能直接写子工作树时，查看 `baton report --repo . --json` 的 `repairs[].delegate_repair`，在仓库根目录用 `baton handoff --keep-wip --resume` 派发到原节点自身的工作树。新执行到达 READY_TO_MERGE 后用普通 merge，无需 --retry-verify。
 5. **对话内汇报与人工确认合入 `main`**：
    - 全部子节点收口后，Root 模型**必须**运行 `baton report --repo .`，并在给用户的回复中随任务交付物一并包含**全部**以下内容：
      - **任务交付结果**（改了什么、验证结果）；

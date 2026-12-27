@@ -734,19 +734,43 @@ class SQLiteTreeStore:
             rows = conn.execute("SELECT * FROM pending_merges WHERE run_id = ?", (run_id,))
             return {row["parent_node_id"]: (row["child_node_id"], row["savepoint_commit"]) for row in rows}
 
-    def begin_merge(self, run_id: str, parent: str, child: str, savepoint: str) -> None:
+    @staticmethod
+    def _verify_failed(conn: sqlite3.Connection, run_id: str, child: str) -> bool:
+        row = conn.execute(
+            """SELECT event_type, payload_json FROM events WHERE run_id=? AND node_id=?
+               AND event_type IN ('NODE_TRANSITION','NODE_HANDOFF','NODE_EXEC_COMPLETED')
+               ORDER BY seq DESC LIMIT 1""", (run_id, child),
+        ).fetchone()
+        if not row or row[0] != "NODE_TRANSITION":
+            return False
+        event = json.loads(row[1])
+        return (event.get("from"), event.get("to"), event.get("reason")) == (
+            "MERGING", "FAILED", "VERIFY_FAILED"
+        )
+
+    def can_retry_verify(self, run_id: str, child: str) -> bool:
+        with self._read_conn() as conn:
+            return self._verify_failed(conn, run_id, child)
+
+    def begin_merge(
+        self, run_id: str, parent: str, child: str, savepoint: str, *, retry_verify: bool = False,
+    ) -> None:
+        previous = "FAILED" if retry_verify else "READY_TO_MERGE"
         with self._write_tx() as conn:
+            if retry_verify and not self._verify_failed(conn, run_id, child):
+                raise InvariantViolationError("Only VERIFY_FAILED trials can be retried")
             changed = conn.execute(
                 """UPDATE nodes SET status='MERGING', updated_at=?
-                   WHERE run_id=? AND node_id=? AND parent_id=? AND status='READY_TO_MERGE'
-                   AND terminating=0""", (_utc_iso(), run_id, child, parent),
+                   WHERE run_id=? AND node_id=? AND parent_id=? AND status=?
+                   AND terminating=0""", (_utc_iso(), run_id, child, parent, previous),
             )
             if not changed.rowcount:
                 raise InvariantViolationError(f"{child} is not ready to merge")
             conn.execute("INSERT INTO pending_merges VALUES (?, ?, ?, ?)", (run_id, parent, child, savepoint))
             self._append_event(
                 conn, run_id=run_id, node_id=child, event_type="NODE_TRANSITION",
-                payload={"from": "READY_TO_MERGE", "to": "MERGING", "savepoint_commit": savepoint},
+                payload={"from": previous, "to": "MERGING", "savepoint_commit": savepoint,
+                         "retry_verify": retry_verify},
             )
 
     def record_merge(
@@ -801,6 +825,17 @@ class SQLiteTreeStore:
                         conn, run_id=run_id, node_id=child_node_id, event_type="NODE_TRANSITION",
                         payload={"from": current.value, "to": target.value, "reason": status},
                     )
+                    if status == "MERGED" and details and details.get("retry_verify"):
+                        # The provider ran once. Keep its metered usage and both trial records.
+                        conn.execute(
+                            """UPDATE telemetry SET payload_json=json_set(payload_json,
+                               '$.outcome','ACCEPTED', '$.first_pass_auto_merged',json('false'),
+                               '$.accepted_files_changed', ?, '$.accepted_lines_changed', ?)
+                               WHERE run_id=? AND node_id=? AND attempt=?
+                               AND json_extract(payload_json,'$.outcome')='ROLLED_BACK'""",
+                            (details["files_changed"], details["lines_changed"], run_id,
+                             child_node_id, nodes[child_node_id].retry_count + 1),
+                        )
                 elif status == "MERGED":
                     raise InvariantViolationError(f"Cannot accept merge from {current.value}")
             cur = conn.execute(
@@ -1027,6 +1062,14 @@ class SQLiteTreeStore:
                     (run_id,),
                 ).fetchall()
             return [HandoffRecord.model_validate_json(r["payload_json"]) for r in rows]
+
+    def usage_warnings(self, run_id: str) -> list[dict[str, Any]]:
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                """SELECT node_id, payload_json FROM events WHERE run_id=?
+                   AND event_type='WORKER_USAGE_WARNING' ORDER BY seq""", (run_id,),
+            )
+            return [{"node_id": row[0], **json.loads(row[1])} for row in rows]
 
     def list_events(
         self,

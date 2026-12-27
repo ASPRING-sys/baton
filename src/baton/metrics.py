@@ -186,7 +186,7 @@ def parse_dsh_usage(
         if obj.get("type") != "status":
             continue
         phase = obj.get("phase")
-        if phase not in {"step_start", "step_end"}:
+        if phase not in ("step_start", "step_end"):
             continue
 
         raw_turn = obj.get("turn")

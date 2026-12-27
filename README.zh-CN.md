@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.2-orange" alt="Version: 0.16.2"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.16.3-orange" alt="Version: 0.16.3"></a>
 </p>
 
 # Baton
@@ -305,6 +305,9 @@ flowchart TB
 
 - `--keep-wip` 在交接时自动将未完成改动存为保存点；`--clean-rollback` 丢弃未完成改动；`--timeout` 限制单次等待时长。
 - `baton resume` 用于崩溃恢复：跳过仍在运行的节点、保留中断文件、按父保存点回滚未完成合并、清理陈旧锁；`--root-agent` 可直接更换总负责人。
+- 跨宿主接手已有任务时，先用 `baton report --repo . --json` 核对 `root_agent`。在新宿主执行 `baton resume --repo . --run-id <id> --root-agent antigravity --expect-root codex`，将同一棵树交给 agy 的 Gemini。手动切换默认记录为 `MANUAL_HANDOFF`，确认额度耗尽时可加 `--reason QUOTA_EXHAUSTED`。打开另一个聊天窗口不会自动转移所有权。
+- 遇到 `VERIFY_FAILED`，按 `repairs` 在子工作树契约范围内修复，然后从仓库根目录运行 `baton merge --repo . --child <id> --retry-verify`。它会保存修改并重跑全部门禁，成功后原执行只计一次。若宿主不能直接写子工作树，改用 `delegate_repair` 命令在原节点启动新执行，等到 `READY_TO_MERGE` 后正常合并。两次独立执行分别计量。
+- DSH 和 DSH-Pro 可加 `spawn --context-budget 24000`。单步输入（含缓存）超过限额且仍有工具调用时停止，保留现场。默认不限额。`report --json` 的 `usage_warnings` 会提示缺步、用量冲突或超限，缺失用量不作精确账单。
 - 临时网络波动会在同模型上带抖动短重试；额度耗尽或模型不可用则触发换帅/切池。
 - Windows 原生优化：Job Object 进程树清理、`BATON_WORKTREES_ROOT` 短路径防 `MAX_PATH`、安全的 `mklink /J` 目录联接清理、全链路 UTF-8、`GIT_TERMINAL_PROMPT=0` 防交互卡死。
 
