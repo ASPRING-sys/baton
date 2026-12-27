@@ -31,6 +31,7 @@ from baton.config import (
 )
 from baton.discovery import register_antigravity_mcp
 from baton.handshake import load_active_session
+from baton.metrics import estimate_run_costs, load_token_rates
 from baton.models import (
     ControlAction,
     EffortLevel,
@@ -1228,8 +1229,22 @@ def _fmt_pct(val: float | None) -> str:
     return "N/A" if val is None else f"{val * 100:.1f}%"
 
 
+def _fmt_usd(val: float) -> str:
+    if val == 0.0 or val >= 0.0001:
+        return f"${val:.4f}"
+    return f"${val:.6f}"
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     """Render a compact Chat-First Markdown summary (tree, real tokens, diff stat, finalize status)."""
+    rates = None
+    rates_path = getattr(args, "rates", None)
+    if rates_path is not None:
+        try:
+            rates = load_token_rates(rates_path)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
     meta = rt.store.get_run_meta(run_id)
@@ -1244,6 +1259,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
         )
     metrics = rt.get_run_metrics(run_id)
+    cost_estimate = estimate_run_costs(metrics, rates) if rates is not None else None
     review_nodes = {
         rec.node_id: rec.accepted_lines_changed
         for rec in rt.store.list_telemetry(run_id)
@@ -1321,22 +1337,25 @@ def cmd_report(args: argparse.Namespace) -> int:
     )
 
     if args.json:
+        report_payload: dict[str, object] = {
+            "run_id": run_id,
+            "workflow_version": meta["workflow_version"],
+            "base_branch": base_branch,
+            "commits_ahead": commits_ahead,
+            "ready_to_finalize": ready_to_finalize,
+            "review_nodes": review_nodes,
+            "active_children": active_children,
+            "pending_escalations": pending_escs,
+            "diff_stat": diff_stat,
+            "root_usage_recorded": "root" in metrics.by_node,
+            "metrics": metrics.model_dump(mode="json"),
+            "version_trend": trend,
+        }
+        if cost_estimate is not None:
+            report_payload["cost_estimate"] = cost_estimate.model_dump(mode="json")
         print(
             json.dumps(
-                {
-                    "run_id": run_id,
-                    "workflow_version": meta["workflow_version"],
-                    "base_branch": base_branch,
-                    "commits_ahead": commits_ahead,
-                    "ready_to_finalize": ready_to_finalize,
-                    "review_nodes": review_nodes,
-                    "active_children": active_children,
-                    "pending_escalations": pending_escs,
-                    "diff_stat": diff_stat,
-                    "root_usage_recorded": "root" in metrics.by_node,
-                    "metrics": metrics.model_dump(mode="json"),
-                    "version_trend": trend,
-                },
+                report_payload,
                 indent=2,
                 ensure_ascii=False,
             )
@@ -1399,10 +1418,49 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines.append("")
         lines.append("### Per-Model Spend")
         for m_name, b in metrics.by_model.items():
+            if b.cached_input_tokens is not None and b.uncached_input_tokens is not None:
+                hit_part = (
+                    f", hit `{_fmt_pct(b.cache_hit_ratio)}`"
+                    if b.cache_hit_ratio is not None
+                    else ""
+                )
+                in_part = (
+                    f"in `{b.input_tokens:,}` "
+                    f"(cached `{b.cached_input_tokens:,}`, fresh `{b.uncached_input_tokens:,}`{hit_part})"
+                )
+            else:
+                in_part = f"in `{b.input_tokens:,}` (cache split unavailable)"
+            cost_part = ""
+            if cost_estimate is not None:
+                mc = cost_estimate.by_model.get(m_name)
+                if mc is not None:
+                    cost_part = (
+                        f" | est. cost `{_fmt_usd(mc.total_usd)}` "
+                        f"(fresh `{_fmt_usd(mc.uncached_input_usd)}`, "
+                        f"cached `{_fmt_usd(mc.cached_input_usd)}`, "
+                        f"out `{_fmt_usd(mc.output_usd)}`)"
+                    )
+                else:
+                    reason = cost_estimate.unpriced_models.get(m_name, "unavailable")
+                    cost_part = f" | est. cost unavailable ({reason})"
             lines.append(
                 f"- `{m_name}`: `{b.total_tokens:,}` tok ({b.token_share * 100:.1f}%) — "
-                f"in `{b.input_tokens:,}` / out `{b.output_tokens:,}` / wasted `{b.wasted_tokens:,}`"
+                f"{in_part} / out `{b.output_tokens:,}` / wasted `{b.wasted_tokens:,}`{cost_part}"
             )
+        if cost_estimate is not None:
+            if cost_estimate.total_usd is not None:
+                lines.append(
+                    f"- **Estimated USD Total** (from `--rates`, separate from weighted quota): "
+                    f"`{_fmt_usd(cost_estimate.total_usd)}`"
+                )
+            elif cost_estimate.by_model:
+                lines.append(
+                    "- **Estimated USD Total**: Unavailable (some models unpriced; see per-model lines above)"
+                )
+            else:
+                lines.append(
+                    "- **Estimated USD Total**: Unavailable (no valid measured matching model rows)"
+                )
 
     if review_nodes:
         lines.extend(["", "### Review suggested"])
@@ -1806,6 +1864,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--json", action="store_true")
     p_rep.add_argument("--review-lines", type=int, default=100,
                        help="Flag merged nodes at this many inserted + deleted lines (default 100)")
+    p_rep.add_argument(
+        "--rates",
+        type=Path,
+        default=None,
+        help="Optional JSON file mapping model keys to {input, cached_input, output} USD per 1M tokens",
+    )
 
     p_metrics = sub.add_parser("metrics", help="Show passive zero-quota efficiency metrics or version trend")
     p_metrics.add_argument("--repo", type=Path, default=Path.cwd())

@@ -18,6 +18,7 @@ import re
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -518,6 +519,157 @@ class ModelTokenBreakdown(BaseModel):
     token_share: float = Field(ge=0.0, le=1.0)
     weighted_quota_cost: float = Field(ge=0.0)
     measured_attempts: int = Field(ge=0)
+    cached_input_tokens: int | None = Field(default=None, ge=0)
+    uncached_input_tokens: int | None = Field(default=None, ge=0)
+    cache_hit_ratio: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class ModelTokenRate(BaseModel):
+    """Explicit USD pricing per 1,000,000 tokens for a single model key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input: float = Field(ge=0.0)
+    cached_input: float = Field(ge=0.0)
+    output: float = Field(ge=0.0)
+
+
+class ModelCostEstimate(BaseModel):
+    """Per-model USD cost estimate derived strictly from measured tokens and explicit rates."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: ModelKind
+    uncached_input_usd: float = Field(ge=0.0)
+    cached_input_usd: float = Field(ge=0.0)
+    output_usd: float = Field(ge=0.0)
+    total_usd: float = Field(ge=0.0)
+
+
+class RunCostEstimate(BaseModel):
+    """Run-level USD cost estimates, strictly separated from relative weighted quota cost."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    by_model: dict[str, ModelCostEstimate] = Field(default_factory=dict)
+    unpriced_models: dict[str, str] = Field(default_factory=dict)
+    total_usd: float | None = Field(default=None, ge=0.0)
+
+
+_RATE_FIELDS: frozenset[str] = frozenset({"input", "cached_input", "output"})
+
+
+def _reject_nonfinite_json_constant(token: str) -> None:
+    raise ValueError(f"Non-finite JSON number {token!r} is not allowed in rates")
+
+
+def parse_token_rates(raw: object, *, source: str = "<rates>") -> dict[str, ModelTokenRate]:
+    """Strictly validate a parsed JSON mapping of model key -> {input, cached_input, output} USD/1M."""
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Rates in {source} must be a JSON object mapping model keys to "
+            f"{{input, cached_input, output}} rate objects, got {type(raw).__name__}"
+        )
+
+    rates: dict[str, ModelTokenRate] = {}
+    for model_key, entry in raw.items():
+        if not isinstance(model_key, str) or not model_key.strip() or model_key != model_key.strip():
+            raise ValueError(
+                f"Invalid model key {model_key!r} in {source}: must be a non-empty string without surrounding whitespace"
+            )
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"Rate entry for model {model_key!r} in {source} must be a JSON object "
+                f"with keys input, cached_input, output; got {type(entry).__name__}"
+            )
+        entry_keys = set(entry.keys())
+        missing = sorted(_RATE_FIELDS - entry_keys)
+        if missing:
+            raise ValueError(
+                f"Rate entry for model {model_key!r} in {source} is missing required field(s): "
+                f"{', '.join(missing)}"
+            )
+        extra = sorted(entry_keys - _RATE_FIELDS)
+        if extra:
+            raise ValueError(
+                f"Rate entry for model {model_key!r} in {source} has unexpected field(s): "
+                f"{', '.join(extra)} (expected only input, cached_input, output)"
+            )
+        parsed_fields: dict[str, float] = {}
+        for field_name in ("input", "cached_input", "output"):
+            val = entry[field_name]
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(
+                    f"Rate field '{model_key}.{field_name}' in {source} must be a finite nonnegative "
+                    f"number (USD per 1M tokens), got {type(val).__name__}"
+                )
+            fval = float(val)
+            if not math.isfinite(fval) or fval < 0.0:
+                raise ValueError(
+                    f"Rate field '{model_key}.{field_name}' in {source} must be a finite nonnegative "
+                    f"number (USD per 1M tokens), got {val!r}"
+                )
+            parsed_fields[field_name] = fval
+        rates[model_key] = ModelTokenRate(**parsed_fields)
+    return rates
+
+
+def load_token_rates(path: str | Path) -> dict[str, ModelTokenRate]:
+    """Load and strictly validate a JSON rates file mapping model keys to USD/1M token rates."""
+    rate_path = Path(path)
+    try:
+        raw_text = rate_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(f"Failed to read rates file {rate_path}: {exc}") from exc
+    try:
+        parsed = json.loads(raw_text, parse_constant=_reject_nonfinite_json_constant)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in rates file {rate_path}: {exc}") from exc
+    except ValueError as exc:
+        raise ValueError(f"Invalid rates file {rate_path}: {exc}") from exc
+    return parse_token_rates(parsed, source=str(rate_path))
+
+
+def estimate_run_costs(
+    report: RunEfficiencyReport,
+    rates: Mapping[str, ModelTokenRate],
+) -> RunCostEstimate:
+    """Estimate per-model USD costs only for valid, fully measured, cache-compatible matching rows."""
+    by_model: dict[str, ModelCostEstimate] = {}
+    unpriced_models: dict[str, str] = {}
+    raw_total = 0.0
+
+    for m_name, breakdown in report.by_model.items():
+        rate = rates.get(m_name)
+        if rate is None:
+            unpriced_models[m_name] = "no rate configured"
+            continue
+        if breakdown.attempts <= 0 or breakdown.measured_attempts != breakdown.attempts:
+            unpriced_models[m_name] = "contains estimated (unmeasured) tokens"
+            continue
+        if breakdown.cached_input_tokens is None or breakdown.uncached_input_tokens is None:
+            unpriced_models[m_name] = "missing or incompatible cache counters"
+            continue
+
+        uncached_usd = (breakdown.uncached_input_tokens / 1_000_000.0) * rate.input
+        cached_usd = (breakdown.cached_input_tokens / 1_000_000.0) * rate.cached_input
+        output_usd = (breakdown.output_tokens / 1_000_000.0) * rate.output
+        model_total = uncached_usd + cached_usd + output_usd
+        raw_total += model_total
+        by_model[m_name] = ModelCostEstimate(
+            model=breakdown.model,
+            uncached_input_usd=round(uncached_usd, 6),
+            cached_input_usd=round(cached_usd, 6),
+            output_usd=round(output_usd, 6),
+            total_usd=round(model_total, 6),
+        )
+
+    total_usd = round(raw_total, 6) if by_model and not unpriced_models else None
+    return RunCostEstimate(
+        by_model=by_model,
+        unpriced_models=unpriced_models,
+        total_usd=total_usd,
+    )
 
 
 class NodeTokenSummary(BaseModel):
@@ -603,7 +755,7 @@ def compute_run_efficiency(
     weighted_cost = 0.0
 
     # Per-model accumulators
-    model_acc: dict[ModelKind, dict[str, float | int]] = {}
+    model_acc: dict[ModelKind, dict[str, float | int | bool]] = {}
     # Per-node accumulators
     node_acc: dict[str, dict[str, int | bool]] = {}
 
@@ -650,6 +802,9 @@ def compute_run_efficiency(
                 "wasted": 0,
                 "cost": 0.0,
                 "measured": 0,
+                "cached_in": 0,
+                "uncached_in": 0,
+                "cache_valid": True,
             },
         )
         m_bucket["attempts"] = int(m_bucket["attempts"]) + 1
@@ -664,6 +819,17 @@ def compute_run_efficiency(
         m_bucket["cost"] = float(m_bucket["cost"]) + rec_cost
         if both_measured:
             m_bucket["measured"] = int(m_bucket["measured"]) + 1
+        if (
+            in_measured
+            and rec.measured_cache_read_tokens is not None
+            and rec.measured_cache_read_tokens <= in_tok
+        ):
+            m_bucket["cached_in"] = int(m_bucket["cached_in"]) + rec.measured_cache_read_tokens
+            m_bucket["uncached_in"] = int(m_bucket["uncached_in"]) + (
+                in_tok - rec.measured_cache_read_tokens
+            )
+        else:
+            m_bucket["cache_valid"] = False
 
         n_bucket = node_acc.setdefault(
             rec.node_id,
@@ -692,21 +858,34 @@ def compute_run_efficiency(
 
     by_model: dict[str, ModelTokenBreakdown] = {}
     for m_kind, mb in sorted(model_acc.items(), key=lambda kv: kv[0].value):
-        m_total = int(mb["in_tok"]) + int(mb["out_tok"])
+        m_in_tok = int(mb["in_tok"])
+        m_out_tok = int(mb["out_tok"])
+        m_total = m_in_tok + m_out_tok
         share = round(m_total / total_tokens, 4) if total_tokens > 0 else 0.0
+        m_cache_valid = bool(mb["cache_valid"]) and int(mb["attempts"]) > 0
+        m_cached_in: int | None = int(mb["cached_in"]) if m_cache_valid else None
+        m_uncached_in: int | None = int(mb["uncached_in"]) if m_cache_valid else None
+        m_cache_hit: float | None = (
+            round(m_cached_in / m_in_tok, 4)
+            if m_cache_valid and m_cached_in is not None and m_in_tok > 0
+            else None
+        )
         by_model[m_kind.value] = ModelTokenBreakdown(
             model=m_kind,
             attempts=int(mb["attempts"]),
             accepted_attempts=int(mb["accepted"]),
             rework_attempts=int(mb["rework"]),
-            input_tokens=int(mb["in_tok"]),
-            output_tokens=int(mb["out_tok"]),
+            input_tokens=m_in_tok,
+            output_tokens=m_out_tok,
             total_tokens=m_total,
             useful_tokens=int(mb["useful"]),
             wasted_tokens=int(mb["wasted"]),
             token_share=share,
             weighted_quota_cost=round(float(mb["cost"]), 4),
             measured_attempts=int(mb["measured"]),
+            cached_input_tokens=m_cached_in,
+            uncached_input_tokens=m_uncached_in,
+            cache_hit_ratio=m_cache_hit,
         )
 
     by_node: dict[str, NodeTokenSummary] = {}
