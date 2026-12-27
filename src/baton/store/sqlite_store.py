@@ -873,12 +873,62 @@ class SQLiteTreeStore:
             return int(cur.lastrowid or 0)
 
     def list_telemetry(self, run_id: str) -> list[NodeTelemetry]:
+        """Include completed work awaiting a verdict, even across CLI handoffs.
+
+        Merge/cancellation telemetry supersedes the execution event for that attempt.
+        Older execution events lack attribution. Rewind the node's handoffs to
+        recover it without rewriting an existing database or its audit log.
+        """
         with self._read_conn() as conn:
-            rows = conn.execute(
-                "SELECT payload_json FROM telemetry WHERE run_id = ? ORDER BY id ASC",
+            conn.execute("BEGIN")
+            records = [
+                NodeTelemetry.model_validate_json(row[0])
+                for row in conn.execute(
+                    "SELECT payload_json FROM telemetry WHERE run_id=? ORDER BY id", (run_id,)
+                )
+            ]
+            known = {(rec.node_id, rec.attempt) for rec in records}
+            cursor = {
+                row[0]: (row[1] + 1, row[2], row[3])
+                for row in conn.execute(
+                    "SELECT node_id, retry_count, model, effort FROM nodes WHERE run_id=?", (run_id,)
+                )
+            }
+            pending = []
+            for nid, kind, raw, created in conn.execute(
+                """SELECT node_id, event_type, payload_json, created_at FROM events
+                   WHERE run_id=? AND event_type IN
+                   ('NODE_EXEC_COMPLETED','NODE_HANDOFF','NODE_TRANSITION') ORDER BY seq DESC""",
                 (run_id,),
-            ).fetchall()
-            return [NodeTelemetry.model_validate_json(r["payload_json"]) for r in rows]
+            ):
+                if nid not in cursor:
+                    continue
+                attempt, model, effort = cursor[nid]
+                data = json.loads(raw)
+                if kind == "NODE_HANDOFF":
+                    cursor[nid] = (attempt - 1, data["from_model"], data.get("from_effort"))
+                    continue
+                if kind == "NODE_TRANSITION":
+                    if "retry_count" in data:
+                        cursor[nid] = (data["retry_count"] + 1, model, effort)
+                    continue
+                attempt = data.get("attempt", attempt)
+                if (nid, attempt) in known:
+                    continue
+                known.add((nid, attempt))
+                pending.append(NodeTelemetry(
+                    run_id=run_id, node_id=nid, attempt=attempt,
+                    model=data.get("model", model), effort=data.get("effort", effort),
+                    outcome="IN_PROGRESS", recorded_at=created,
+                    prompt_bytes=data.get("prompt_bytes", 0),
+                    context_bytes=data.get("context_bytes", 0),
+                    output_bytes=data.get("output_bytes", 0),
+                    duration_ms=data.get("duration_ms", 0),
+                    measured_input_tokens=data.get("measured_input_tokens"),
+                    measured_output_tokens=data.get("measured_output_tokens"),
+                    measured_cache_read_tokens=data.get("measured_cache_read_tokens"),
+                ))
+            return records + pending[::-1]
 
     def record_handoff(self, record: HandoffRecord) -> AgentNode:
         """Atomically switch a node's active model/effort in-place and audit the handoff."""

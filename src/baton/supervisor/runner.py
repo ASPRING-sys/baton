@@ -193,9 +193,6 @@ class TreeRuntime:
         self._lock = threading.Lock()
         self._live_trees: dict[tuple[str, str], ManagedProcessTree] = {}
         self._prompt_bytes: dict[tuple[str, str], int] = {}
-        self._last_exec_stats: dict[
-            tuple[str, str], tuple[int, int, int, int | None, int | None, int | None]
-        ] = {}
         self._telemetry_recorded: set[tuple[str, str, int]] = set()
         self._locks: dict[Path, FileMutex] = {}
         self._bg_threads: dict[tuple[str, str], threading.Thread] = {}
@@ -782,16 +779,6 @@ class TreeRuntime:
         measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
         clean_stdout = extract_provider_final_text(stdout)
         out_bytes = len(clean_stdout.encode("utf-8"))
-        with self._lock:
-            self._last_exec_stats[(run_id, node_id)] = (
-                p_bytes,
-                out_bytes,
-                duration_ms,
-                measured_in,
-                measured_out,
-                measured_cache_read,
-            )
-
         node = self.store.get_node(run_id, node_id)
         cancelled = node is not None and node.status == NodeStatus.CANCELLED
 
@@ -877,6 +864,10 @@ class TreeRuntime:
                         node_id=node_id,
                         event_type="NODE_EXEC_COMPLETED",
                         payload={
+                            "attempt": node.retry_count + 1,
+                            "model": node.model.value,
+                            "effort": node.effort.value if node.effort else None,
+                            "context_bytes": ctx_bytes,
                             "prompt_bytes": p_bytes,
                             "output_bytes": out_bytes,
                             "duration_ms": duration_ms,
@@ -996,10 +987,8 @@ class TreeRuntime:
         buf_lock = self._get_buffer_lock(run_id, parent_id)
         run_lock = self._get_run_lock(run_id)
 
-        with self._lock:
-            stats = self._last_exec_stats.get((run_id, child_node_id))
-        if stats is None:
-            stats = self._load_persisted_exec_stats(run_id, child_node_id)
+        # A different CLI process may have resumed and completed the same node.
+        stats = self._load_persisted_exec_stats(run_id, child_node_id)
         cached_p, cached_o, cached_d, cached_min, cached_mout, cached_mread = stats
         p_bytes = cached_p if prompt_bytes is None else prompt_bytes
         o_bytes = cached_o if output_bytes is None else output_bytes
