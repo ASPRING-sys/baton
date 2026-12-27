@@ -101,8 +101,23 @@ def test_compute_run_efficiency_separates_measured_and_counterfactual() -> None:
     assert report.first_pass_auto_merge_rate == round(2 / 3, 4)
     assert report.dsh_offload_ratio == 0.5  # 1 of 2 non-root accepted tasks
     assert report.flat_codex_counterfactual_cost > report.weighted_quota_cost
-    assert report.estimated_quota_saving_ratio is not None
-    assert report.estimated_quota_saving_ratio > 0.5
+    # Measured attempts must not report a quota saving ratio inferred solely from full repo bytes
+    assert report.estimated_quota_saving_ratio is None
+
+    # Estimate-only runs retain the full-repo-bytes counterfactual saving ratio
+    estimate_only = [
+        r.model_copy(update={"measured_input_tokens": None, "measured_output_tokens": None})
+        for r in records
+    ]
+    est_report = compute_run_efficiency(
+        estimate_only,
+        run_id="run-20261225-000001",
+        workflow_version="v0.1-kernel",
+        repo_code_bytes=70000,
+    )
+    assert est_report.measured_token_coverage == 0.0
+    assert est_report.estimated_quota_saving_ratio is not None
+    assert est_report.estimated_quota_saving_ratio > 0.5
 
 
 def test_dsh_audit_regressions_in_metrics() -> None:
@@ -292,3 +307,152 @@ def test_extract_provider_final_text_preserves_plain_and_dsh() -> None:
         ]
     )
     assert extract_provider_final_text(dsh_stdout) == "final answer"
+
+
+def test_cache_aggregation_agy_exceeding_input_not_clamped() -> None:
+    stream = (
+        '{"event":"step_update","step_update":{"usage":'
+        '{"input_tokens":1000,"output_tokens":100,"cache_read_tokens":500}}}\n'
+        '{"event":"result","result":{"status":"SUCCESS","response":"done","usage":'
+        '{"input_tokens":58240,"output_tokens":8858,"cache_read_tokens":191937}}}\n'
+    )
+    in_tok, out_tok, cache_tok = parse_provider_token_breakdown(stream)
+    assert (in_tok, out_tok, cache_tok) == (58240, 8858, 191937)
+
+    report = compute_run_efficiency(
+        [
+            NodeTelemetry(
+                run_id="run-20261227-000001",
+                node_id="n-agy1",
+                model=ModelKind.ANTIGRAVITY,
+                outcome="ACCEPTED",
+                measured_input_tokens=in_tok,
+                measured_output_tokens=out_tok,
+                measured_cache_read_tokens=cache_tok,
+            )
+        ],
+        run_id="run-20261227-000001",
+        repo_code_bytes=70000,
+    )
+    assert report.total_tokens == 58240 + 8858
+    assert report.by_model["antigravity"].input_tokens == 58240
+    assert report.by_model["antigravity"].output_tokens == 8858
+    assert report.cached_input_tokens == 191937
+    assert report.uncached_input_tokens == 0
+    assert report.cache_hit_ratio is None
+    assert report.estimated_quota_saving_ratio is None
+
+
+def test_cache_aggregation_mixed_providers_and_missing_dsh_cache() -> None:
+    dsh_missing_cache = "\n".join(
+        [
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 1200, "outputTokens": 300}}',
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 800, "outputTokens": 200}}',
+        ]
+    )
+    assert parse_provider_token_breakdown(dsh_missing_cache) == (2000, 500, None)
+
+    dsh_partial_cache = "\n".join(
+        [
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 1200, "outputTokens": 300, "cacheReadTokens": 400}}',
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 800, "outputTokens": 200}}',
+        ]
+    )
+    assert parse_provider_token_breakdown(dsh_partial_cache) == (2400, 500, None)
+
+    dsh_full_cache = "\n".join(
+        [
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 1000, "outputTokens": 200, "cacheReadTokens": 500, "cacheWriteTokens": 100}}',
+            '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 400, "outputTokens": 100, "cacheReadTokens": 0}}',
+        ]
+    )
+    assert parse_provider_token_breakdown(dsh_full_cache) == (2000, 300, 500)
+
+    # Mixed Codex (known cache) + DSH (missing cache) -> aggregate cache_hit_ratio is None
+    mixed_missing = compute_run_efficiency(
+        [
+            NodeTelemetry(
+                run_id="run-20261227-000002",
+                node_id="n-codex",
+                model=ModelKind.CODEX,
+                outcome="ACCEPTED",
+                measured_input_tokens=1000,
+                measured_output_tokens=200,
+                measured_cache_read_tokens=400,
+            ),
+            NodeTelemetry(
+                run_id="run-20261227-000002",
+                node_id="n-dsh",
+                model=ModelKind.DSH,
+                outcome="ACCEPTED",
+                measured_input_tokens=2000,
+                measured_output_tokens=500,
+                measured_cache_read_tokens=None,
+            ),
+        ],
+        run_id="run-20261227-000002",
+    )
+    assert mixed_missing.total_tokens == 3700
+    assert mixed_missing.cached_input_tokens == 400
+    assert mixed_missing.uncached_input_tokens == 2600
+    assert mixed_missing.cache_hit_ratio is None
+    # With repo_code_bytes=0, counterfactual uses measured tokens (not full repo bytes)
+    assert mixed_missing.estimated_quota_saving_ratio is not None
+
+    # Mixed agy (cache > input) + Codex (valid cache) where sum(cache) <= sum(input) -> still None
+    mixed_impossible = compute_run_efficiency(
+        [
+            NodeTelemetry(
+                run_id="run-20261227-000003",
+                node_id="n-agy",
+                model=ModelKind.ANTIGRAVITY,
+                outcome="ACCEPTED",
+                measured_input_tokens=1000,
+                measured_output_tokens=100,
+                measured_cache_read_tokens=3000,
+            ),
+            NodeTelemetry(
+                run_id="run-20261227-000003",
+                node_id="n-codex",
+                model=ModelKind.CODEX,
+                outcome="ACCEPTED",
+                measured_input_tokens=10000,
+                measured_output_tokens=500,
+                measured_cache_read_tokens=2000,
+            ),
+        ],
+        run_id="run-20261227-000003",
+    )
+    assert mixed_impossible.total_tokens == 11600
+    assert mixed_impossible.cached_input_tokens == 5000
+    assert mixed_impossible.uncached_input_tokens == 8000
+    assert mixed_impossible.cache_hit_ratio is None
+
+    # Mixed valid providers (Codex + Claude) -> honest aggregate cache_hit_ratio
+    mixed_valid = compute_run_efficiency(
+        [
+            NodeTelemetry(
+                run_id="run-20261227-000004",
+                node_id="n-codex",
+                model=ModelKind.CODEX,
+                outcome="ACCEPTED",
+                measured_input_tokens=1000,
+                measured_output_tokens=200,
+                measured_cache_read_tokens=400,
+            ),
+            NodeTelemetry(
+                run_id="run-20261227-000004",
+                node_id="n-claude",
+                model=ModelKind.CLAUDE,
+                outcome="ACCEPTED",
+                measured_input_tokens=1000,
+                measured_output_tokens=100,
+                measured_cache_read_tokens=700,
+            ),
+        ],
+        run_id="run-20261227-000004",
+    )
+    assert mixed_valid.total_tokens == 2300
+    assert mixed_valid.cached_input_tokens == 1100
+    assert mixed_valid.uncached_input_tokens == 900
+    assert mixed_valid.cache_hit_ratio == 0.55
