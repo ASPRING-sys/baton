@@ -82,6 +82,17 @@ _KV_OUTPUT_RE = re.compile(
 _PAREN_USAGE_RE = re.compile(
     r"input\s*[:=]\s*([0-9][0-9,]*)\s*,\s*output\s*[:=]\s*([0-9][0-9,]*)", re.IGNORECASE
 )
+_LINE_SPLIT_RE = re.compile(r"\r\n|\n|\r")
+_LOG_PREFIX_RE = re.compile(
+    r"^(?:"
+    r"(?:\[[^\[\]{}\r\n]{1,64}\]\s*)+(?:(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b\s*)?(?:[A-Za-z0-9_./-]{1,32}\s*)?[:|>-]?"
+    r"|(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?|\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)"
+    r"(?:\s+(?:\[[^\[\]{}\r\n]{1,64}\]|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b|[A-Za-z0-9_./-]{1,32}))*\s*[:|>-]?"
+    r"|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b(?:\s+(?:\[[^\[\]{}\r\n]{1,64}\]|[A-Za-z0-9_./-]{1,32}))*\s*[:|>-]?"
+    r"|[A-Za-z0-9_.-]{1,24}(?:\s*[:|>]|\s+-)"
+    r")$",
+    re.IGNORECASE,
+)
 
 
 def _utc_now() -> datetime:
@@ -94,6 +105,224 @@ def _parse_int_token(raw: str) -> int:
 
 def _is_nonneg_int(val: object) -> bool:
     return isinstance(val, int) and not isinstance(val, bool) and val >= 0
+
+
+def _is_log_prefix(prefix: str) -> bool:
+    if not prefix or prefix.isspace():
+        return True
+    if any(ch in prefix for ch in ('{', '}', '"', "`")):
+        return False
+    if not (prefix[-1].isspace() or prefix[-1] in ":|>]"):
+        return False
+    return bool(_LOG_PREFIX_RE.match(prefix.strip()))
+
+
+def _extract_dsh_json_objects(stdout: str) -> list[dict[str, object]]:
+    decoder = json.JSONDecoder()
+    objs: list[dict[str, object]] = []
+    for line in _LINE_SPLIT_RE.split(stdout):
+        if not line or "{" not in line:
+            continue
+        pos = line.find("{")
+        if not _is_log_prefix(line[:pos]):
+            continue
+        line_objs: list[dict[str, object]] = []
+        valid_line = True
+        line_len = len(line)
+        while pos < line_len:
+            while pos < line_len and line[pos].isspace():
+                pos += 1
+            if pos >= line_len:
+                break
+            if line[pos] != "{":
+                valid_line = False
+                break
+            try:
+                obj, end = decoder.raw_decode(line, pos)
+            except json.JSONDecodeError:
+                valid_line = False
+                break
+            if not isinstance(obj, dict):
+                valid_line = False
+                break
+            line_objs.append(obj)
+            pos = end
+        if valid_line and line_objs:
+            objs.extend(line_objs)
+    return objs
+
+
+def parse_dsh_usage(
+    stdout: str,
+) -> tuple[int, int, int | None, str | None] | None:
+    """Parse and validate DSH NEXT NDJSON step_start/step_end usage events.
+
+    Returns (input_tokens, output_tokens, cache_read_tokens, diagnostic) or None
+    when no valid DSH step_end usage events are present.
+    """
+    if not stdout:
+        return None
+
+    objs = _extract_dsh_json_objects(stdout)
+    if not objs:
+        return None
+
+    started_steps: set[tuple[int, int]] = set()
+    ended_steps: set[tuple[int, int]] = set()
+    identified_usage: dict[
+        tuple[int, int],
+        tuple[int, int, int | None, int | None, int | None],
+    ] = {}
+    unidentified_usage: list[tuple[int, int, int | None]] = []
+
+    unidentified_starts = 0
+    unidentified_ends = 0
+    missing_usage_count = 0
+    inconsistent_usage_count = 0
+    conflict_count = 0
+    invalid_id_count = 0
+
+    for obj in objs:
+        if obj.get("type") != "status":
+            continue
+        phase = obj.get("phase")
+        if phase not in {"step_start", "step_end"}:
+            continue
+
+        raw_turn = obj.get("turn")
+        raw_step = obj.get("step")
+        step_key: tuple[int, int] | None = None
+        if raw_turn is None and raw_step is None:
+            step_key = None
+        elif _is_nonneg_int(raw_turn) and _is_nonneg_int(raw_step):
+            step_key = (int(raw_turn), int(raw_step))
+        else:
+            invalid_id_count += 1
+
+        if phase == "step_start":
+            if step_key is not None:
+                started_steps.add(step_key)
+            else:
+                unidentified_starts += 1
+            continue
+
+        if step_key is not None:
+            ended_steps.add(step_key)
+        else:
+            unidentified_ends += 1
+
+        usage = obj.get("usage")
+        if not isinstance(usage, dict):
+            missing_usage_count += 1
+            continue
+
+        raw_in = usage.get("inputTokens")
+        raw_out = usage.get("outputTokens")
+        if not (_is_nonneg_int(raw_in) and _is_nonneg_int(raw_out)):
+            missing_usage_count += 1
+            continue
+
+        raw_cache_read = usage.get("cacheReadTokens")
+        raw_cache_write = usage.get("cacheWriteTokens")
+        raw_total = usage.get("totalTokens")
+
+        usage_inconsistent = False
+        if raw_cache_read is None:
+            cache_read_opt: int | None = None
+        elif _is_nonneg_int(raw_cache_read):
+            cache_read_opt = int(raw_cache_read)
+        else:
+            cache_read_opt = None
+            usage_inconsistent = True
+
+        if raw_cache_write is None:
+            cache_write_opt: int | None = None
+        elif _is_nonneg_int(raw_cache_write):
+            cache_write_opt = int(raw_cache_write)
+        else:
+            cache_write_opt = None
+            usage_inconsistent = True
+
+        step_in = int(raw_in) + (cache_read_opt or 0) + (cache_write_opt or 0)
+        step_out = int(raw_out)
+
+        if raw_total is None:
+            total_opt: int | None = None
+        elif _is_nonneg_int(raw_total):
+            total_opt = int(raw_total)
+            if total_opt != step_in + step_out:
+                usage_inconsistent = True
+        else:
+            total_opt = None
+            usage_inconsistent = True
+
+        if step_key is not None:
+            sig = (int(raw_in), step_out, cache_read_opt, cache_write_opt, total_opt)
+            existing = identified_usage.get(step_key)
+            if existing is None:
+                identified_usage[step_key] = sig
+                if usage_inconsistent:
+                    inconsistent_usage_count += 1
+            elif existing != sig:
+                conflict_count += 1
+        else:
+            unidentified_usage.append((step_in, step_out, cache_read_opt))
+            if usage_inconsistent:
+                inconsistent_usage_count += 1
+
+    total_steps = len(identified_usage) + len(unidentified_usage)
+    if total_steps == 0:
+        return None
+
+    step_in_total = 0
+    step_out_total = 0
+    step_cache_read_total = 0
+    step_cache_count = 0
+
+    for raw_in_v, out_v, c_read_v, c_write_v, _ in identified_usage.values():
+        step_in_total += raw_in_v + (c_read_v or 0) + (c_write_v or 0)
+        step_out_total += out_v
+        if c_read_v is not None:
+            step_cache_read_total += c_read_v
+            step_cache_count += 1
+
+    for in_v, out_v, c_read_v in unidentified_usage:
+        step_in_total += in_v
+        step_out_total += out_v
+        if c_read_v is not None:
+            step_cache_read_total += c_read_v
+            step_cache_count += 1
+
+    missing_steps_count = len(started_steps - ended_steps)
+    all_steps = started_steps | ended_steps
+    if all_steps:
+        steps_by_turn: dict[int, set[int]] = defaultdict(set)
+        for t, s in all_steps:
+            steps_by_turn[t].add(s)
+        turns = set(steps_by_turn.keys())
+        start_turn = 0 if 0 in turns else 1
+        missing_steps_count += (max(turns) - start_turn + 1) - len(turns)
+        for steps in steps_by_turn.values():
+            start_step = 0 if 0 in steps else 1
+            missing_steps_count += (max(steps) - start_step + 1) - len(steps)
+    if unidentified_starts > unidentified_ends:
+        missing_steps_count += unidentified_starts - unidentified_ends
+
+    issues: list[str] = []
+    if missing_steps_count > 0:
+        issues.append(f"missing_steps={missing_steps_count}")
+    if missing_usage_count > 0:
+        issues.append(f"missing_usage={missing_usage_count}")
+    if inconsistent_usage_count > 0:
+        issues.append(f"inconsistent_usage={inconsistent_usage_count}")
+    if conflict_count > 0:
+        issues.append(f"conflicting_duplicates={conflict_count}")
+    if invalid_id_count > 0:
+        issues.append(f"invalid_step_id={invalid_id_count}")
+
+    diagnostic = f"dsh_usage: {'; '.join(issues)}" if issues else None
+    cache_out = step_cache_read_total if step_cache_count == total_steps else None
+    return step_in_total, step_out_total, cache_out, diagnostic
 
 
 def parse_provider_token_breakdown(
@@ -152,35 +381,9 @@ def parse_provider_token_breakdown(
                 return inputs, outputs, cache if _is_nonneg_int(cache) else None
 
     # 1. Aggregate DSH NEXT --json NDJSON step_end events (each step emits its own usage)
-    step_in_total = 0
-    step_out_total = 0
-    step_cache_read_total = 0
-    step_count = 0
-    step_cache_count = 0
-    for obj in parsed_json_objs:
-        if obj.get("type") == "status" and obj.get("phase") == "step_end":
-            usage = obj.get("usage")
-            if isinstance(usage, dict):
-                raw_in = usage.get("inputTokens")
-                raw_out = usage.get("outputTokens")
-                if _is_nonneg_int(raw_in) and _is_nonneg_int(raw_out):
-                    cache_read = usage.get("cacheReadTokens")
-                    cache_write = usage.get("cacheWriteTokens")
-                    c_read = int(cache_read) if _is_nonneg_int(cache_read) else 0
-                    c_write = int(cache_write) if _is_nonneg_int(cache_write) else 0
-                    step_in_total += int(raw_in) + c_read + c_write
-                    step_out_total += int(raw_out)
-                    if _is_nonneg_int(cache_read):
-                        step_cache_read_total += c_read
-                        step_cache_count += 1
-                    step_count += 1
-
-    if step_count > 0:
-        return (
-            step_in_total,
-            step_out_total,
-            step_cache_read_total if step_cache_count == step_count else None,
-        )
+    dsh_usage = parse_dsh_usage(stdout)
+    if dsh_usage is not None:
+        return dsh_usage[0], dsh_usage[1], dsh_usage[2]
 
     # 2. Aggregate Codex CLI --json turn.completed events
     codex_in_total = 0
