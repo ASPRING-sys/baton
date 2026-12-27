@@ -117,7 +117,7 @@ class Monitor:
                 if takeover and decision == previous == "confirmed":
                     if self.stop.exists() or not self.active() or time.monotonic() >= deadline:
                         break
-                    handoff, retryable = self._attempt_transfer(thread_id, turn_id)
+                    handoff, retryable = self._attempt_transfer(thread_id, turn_id, deadline)
                     if not retryable:
                         result["handoff"] = handoff
                         held_busy = False
@@ -158,7 +158,10 @@ class Monitor:
         """One attempt, never a chain of agents. Claim under Baton locks, then run."""
         return self._attempt_transfer(thread_id, turn_id)[0]
 
-    def _attempt_transfer(self, thread_id: str, turn_id: str) -> tuple[str, bool]:
+    def _attempt_transfer(
+        self, thread_id: str, turn_id: str, deadline: float | None = None,
+    ) -> tuple[str, bool]:
+        """Return the public handoff result and whether another poll is safe."""
         from baton.cli import _invoke_commander_cli
         from baton.commander import CommanderSession
         from baton.supervisor.runner import TreeRuntime
@@ -208,6 +211,11 @@ class Monitor:
                         ),
                     )
                     session._require_available(target)
+                    # Git and provider checks can outlive the watch or a stop request.
+                    if self.stop.exists() or not self.active():
+                        return hold("stopped" if self.stop.exists() else "root_changed")
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return hold("expired")
                     try:
                         claim.touch(exist_ok=False)
                     except FileExistsError:

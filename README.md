@@ -92,7 +92,7 @@ Inside `baton chat`:
 | `/tree` · `/report` | See progress, files changed, and tokens spent per model |
 | `/finalize` | Merge the verified result and clean up this run's merged worktrees and temporary branches |
 
-`/tree` prints a parent-grouped text tree, and its JSON output keeps the node ordering unchanged.
+`baton tree` groups children under each parent. Both `baton tree --json` and the chat command `/tree` retain the original JSON order.
 
 Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 

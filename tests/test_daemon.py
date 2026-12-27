@@ -1,4 +1,4 @@
-"""Offline v0.15 daemon tests. Use real Git and Baton, never provider credentials."""
+"""Offline daemon tests. Use real Git and Baton, never provider credentials."""
 import json
 import subprocess
 from types import SimpleNamespace
@@ -145,8 +145,7 @@ def fake_clock(monkeypatch, on_sleep=None):
         if on_sleep:
             on_sleep(now[0])
 
-    monkeypatch.setattr(daemon.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(daemon.time, "sleep", sleep)
+    monkeypatch.setattr(daemon, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
     return now
 
 
@@ -269,3 +268,44 @@ def test_failed_handoff_never_retried(active, monkeypatch):
     assert execute.call_count == 1
     assert now[0] == 30.0
     assert monitor.transfer(THREAD, TURN) == "held"
+
+
+@pytest.mark.parametrize("reason", ["stopped", "expired"])
+def test_cancel_during_preflight_never_claims(active, monkeypatch, reason):
+    from baton.commander import CommanderSession
+
+    monitor, rt = active
+    now = fake_clock(monkeypatch)
+
+    def delay_available(session, target):
+        if reason == "stopped":
+            monitor.stop.touch()
+        else:
+            now[0] = 60
+
+    monkeypatch.setattr(CommanderSession, "_require_available", delay_available)
+    execute = Mock()
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    result = monitor.watch(THREAD, TURN, True, 30, 60)
+    assert result["handoff"] == "held"
+    assert not (monitor.directory / f"{TURN}.claim").exists()
+    assert not rt.store.list_handoffs(monitor.run_id)
+    execute.assert_not_called()
+
+
+def test_pending_merge_defers_until_settled(active, monkeypatch):
+    monitor, rt = active
+    now = fake_clock(monkeypatch)
+    original = type(rt.store).pending_merges
+
+    def pending(store, run_id):
+        if now[0] < 60:
+            return {"root": ("leaf", "savepoint")}
+        return original(store, run_id)
+
+    monkeypatch.setattr(type(rt.store), "pending_merges", pending)
+    execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    assert monitor.watch(THREAD, TURN, True, 30, 120)["handoff"] == "handoff_completed"
+    assert now[0] == 60
+    execute.assert_called_once()

@@ -92,7 +92,7 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 | `/tree` · `/report` | 查看任务进度、改了哪些文件、每个模型花了多少 Token |
 | `/finalize` | 确认合入主分支后，自动清理本次已合入的工作树和临时分支 |
 
-`/tree` 以父节点分组的形式打印文本树，其 JSON 输出保持原有节点顺序不变。
+`baton tree` 按父节点分组显示子任务。`baton tree --json` 和对话中的 `/tree` 保留原有 JSON 顺序。
 
 需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
 
