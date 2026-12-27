@@ -46,6 +46,7 @@ from baton.models import (
     RunPolicy,
     SeverityLevel,
     WriteMode,
+    validate_node_id_str,
 )
 from baton.supervisor.runner import TreeRuntime
 from baton.setup_installer import install_root_skill
@@ -1021,6 +1022,21 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     return 0 if res.exit_code == 0 else 1
 
 
+def _validate_spawn_node_id(value: str) -> str:
+    try:
+        node_id = validate_node_id_str(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{exc}; expected a child node id like 'n-foo'"
+        ) from exc
+    if node_id == "root":
+        raise argparse.ArgumentTypeError(
+            "Invalid node_id 'root': root cannot be spawned; "
+            "expected a child node id like 'n-foo'"
+        )
+    return node_id
+
+
 def cmd_tree(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
@@ -1272,19 +1288,33 @@ def cmd_report(args: argparse.Namespace) -> int:
         "- Root usage is absent. Totals cover recorded workers only." if "root" not in metrics.by_node else "- Root usage recorded.",
         f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
     ]
+    unclassified_tokens = (
+        metrics.total_tokens - metrics.useful_tokens - metrics.wasted_tokens
+    )
+    if unclassified_tokens > 0:
+        lines.append(
+            f"- **Unclassified Tokens**: `{unclassified_tokens:,}` tok (Total - Useful - Wasted)"
+        )
     if metrics.cache_hit_ratio is not None:
         lines.append(
             f"- **Cache Efficiency**: Hit `{_fmt_pct(metrics.cache_hit_ratio)}` "
             f"(Cached `{metrics.cached_input_tokens:,}` / New Input `{metrics.uncached_input_tokens:,}`)"
         )
+    else:
+        lines.append("- **Cache Efficiency**: Unavailable (no cache usage recorded)")
+    efficiency_parts = [
+        f"Useful `{_fmt_pct(metrics.useful_token_ratio)}`",
+        f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}`",
+        f"First-Pass Merge `{_fmt_pct(metrics.first_pass_auto_merge_rate)}`",
+    ]
+    if metrics.estimated_quota_saving_ratio is not None:
+        efficiency_parts.append(
+            "Quota Saving (heuristic estimate, not actual savings) "
+            f"`{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
+        )
+    lines.append("- **Token Efficiency**: " + " | ".join(efficiency_parts))
     lines.extend(
         [
-            (
-                f"- **Token Efficiency**: Useful `{_fmt_pct(metrics.useful_token_ratio)}` | "
-                f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}` | "
-                f"First-Pass Merge `{_fmt_pct(metrics.first_pass_auto_merge_rate)}` | "
-                f"Est. Quota Saving `{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
-            ),
             "",
             "### Nodes",
             "| Node | Role | Model | Status | Handoffs | Tokens |",
@@ -1589,7 +1619,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--repo", type=Path, default=Path.cwd())
     p_spawn.add_argument("--run-id", default=None)
     p_spawn.add_argument("--parent", default="root")
-    p_spawn.add_argument("--node-id", required=True)
+    p_spawn.add_argument(
+        "--node-id",
+        required=True,
+        type=_validate_spawn_node_id,
+        help="Child node id in n-foo format (e.g. n-foo); 'root' is not allowed",
+    )
     p_spawn.add_argument("--role", default="leaf", choices=["manager", "leaf"])
     p_spawn.add_argument(
         "--model",
