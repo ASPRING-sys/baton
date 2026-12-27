@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-原生支持（无需%20tmux%2FWSL）-0078D6?logo=windows&logoColor=white" alt="Windows 原生支持"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-已支持-purple" alt="MCP 已支持"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.3-orange" alt="Version: 0.16.3"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.17.0-orange" alt="Version: 0.17.0"></a>
 </p>
 
 # Baton
@@ -117,20 +117,30 @@ baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::t
 
 `baton report` 会按模型分别列出缓存读取和全新输入。也可以选择传入 `baton report --rates rates.json` 指定费率 JSON，例如 `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`。这些数字只是示意性的每百万 Token 美元单价，并非内置价格。遇到未知费率或与缓存口径不兼容的用量时，不给出费用估算。
 
-## 额度监控（v0.15 实验功能）
+## 跨宿主后台接管（v0.17）
 
-在已由 Codex 担任 Root 的 Baton 项目原目录运行，按需启用要观察的供应商。监控进程前台运行，可由宿主托管，不安装系统服务。
+在当前宿主里发起任务时，宿主本身就是 Root。需要无人值守接力时，在原仓库选择下面一种启动方式。后台进程只负责观察，不会再启动一份当前 Root 做推理。
 
-```sh
-baton daemon once
-baton daemon watch --interval 120 --duration 3600
+```powershell
+# 新任务，Codex 环境提供 CODEX_THREAD_ID
+baton init-run --root-agent codex --goal "修复失败的导入测试" --daemon
+
+# 已有任务，限制接班顺序
+baton daemon start --takeover --targets antigravity,dsh_pro
 baton daemon status
 baton daemon stop
 ```
 
-通过 Codex App Server 和 `agy usage --json` 读取额度，监控本身不会启动模型推理。额度窗口、重置时间、供应商状态、轮次 ID 和决策记录在 `.baton/daemon/<run-id>/events.jsonl`，不记录对话、账号 ID 或原始错误。指定 `--run-id` 可查历史任务。停止请求在采样间生效。
+- Codex 模式自动绑定当前线程的活跃轮次。也可指定 `--thread-id <UUID> --turn-id <UUID>`。连续两次确认常规额度受阻，且同一轮已结束、状态为 `failed`、原因为 `usageLimitExceeded`，才会触发。低额度、未知状态、单独的 `interrupted` 均不会触发。部分 Desktop 版本缺少最终错误，遇到这种情况可手动接手。完成或换轮后，需为新轮次重新启动观察。
+- 若要在关闭宿主后继续，在启动命令上加 `--host-pid <PID>`，绑定真实的长生命周期宿主进程。只传 PID 时按进程身份监控，不自动绑定环境中的 Codex 线程。需要同时监控时显式传入线程和 PID。不要绑定临时 shell 或启动命令本身。**正常退出也代表授权接手**，有意中止时先执行 `baton daemon stop`。
+- 其他宿主可用 PID 模式。若宿主有可靠的终止钩子，仅在原模型已经因额度失败停止时，才让钩子调用 `baton daemon notify --instance <service.instance> --event quota_exhausted`。仅接受本次启用接管的纯 PID 监控实例。不会自动安装钩子。
+- 同一任务只运行一个观察进程。重复 start 返回现有实例，不覆盖绑定。更改绑定先 stop，等待 status 的 `running` 变为 false。默认监控 24 小时，纯 PID 间隔 5 秒，线程监控间隔 30 秒，可配置 `--duration`、`--interval`（秒）。stop 在采样或模型轮次之间生效。关闭系统、注销或平台强制终止进程组时不保证存活，不安装系统服务。
 
-自动接管需显式开启。用 `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover` 绑定当前 Codex 线程和轮次。连续两次采样都确认常规额度被阻断、该轮已结束且为 `failed` 和 `usageLimitExceeded`，同时 Gemini 有额度、没有活跃执行进程和待合并事务、Root 工作树干净时，才移交 Baton Root 并让 Gemini Neon 根据任务和 Baton 日志继续执行一轮。原桌面聊天不会更换模型。部分 Desktop 版本可能不保存最终错误，此时只记录状态。低额度或单独的 `interrupted` 不会触发交接。若接管前存在忙碌的 worker、锁或待合并事务，会延后到原始截止时间内的下一次采样；接管前会再次核对同一绑定的失败轮次和活跃的 Codex 归属。停止请求、超时、轮次或归属变化、工作树变脏或接管后失败都不会触发自动重试，并且始终只执行一轮 Gemini。
+默认按 `antigravity,dsh_pro,codex,dsh` 顺序选择已启用、已安装且不在冷却期的模型。跳过已尝试的模型及其同族，接班模型再遇额度失败时可继续顺序移交。没有可用接班人、工作进程忙或合并未完成时，首次接管会等待。Root 工作树有未提交内容时停止并保留现场。已认领的交接不会在崩溃后自动重放。
+
+接班人使用原任务树、工作区和 Baton 日志，不读取桌面聊天全文。每位接班人默认最多执行三轮（`--max-turns 1..10`）。只有提交发生变化，且回复以单独一行 `[BATON_CONTINUE]` 结束才会继续。查看 `daemon status` 的 `root_agent`、`last_action`、`journal` 和 `events` 了解结果，合入仍由用户确认。原聊天窗口不会自动切换模型。
+
+只观察可用 `baton daemon start`，前台模式仍可用 `baton daemon once`、`baton daemon watch`。前台 `watch --thread-id <UUID> --turn-id <UUID> --takeover` 保留原有 Codex 到 agy Gemini 单轮接管行为。额度查询使用 Codex App Server 和 `agy usage --json`，不发模型探测请求。事件日志不保存提示词、账号 ID 或原始错误。
 
 ## 把你已有的 AI 账号连进来
 

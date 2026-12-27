@@ -158,6 +158,7 @@ def test_codex_requires_ok_and_strict_ordinary_allowed_true(codex_entry):
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": "bad"}]},
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": ["bad"]}]},
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": [{}]}]},
+        {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 10**1000}]}]},
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 0}]}]},
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": [{"remaining_fraction": 0.5}, {"remaining_fraction": 0.0}]}]},
         {"state": "ok", "groups": [{"name": "Gemini Models", "buckets": [{"remaining_fraction": -0.1}]}]},

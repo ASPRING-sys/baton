@@ -416,7 +416,7 @@ class CommanderSession:
         self.pool: ComputePoolProtocol = pool if pool is not None else _default_pool()
         self.probe_fn = probe_fn
         self.default_effort = default_effort
-        self.max_failovers = max(1, int(max_failovers))
+        self.max_failovers = max(0, int(max_failovers))
         self.journal = journal if journal is not None else load_journal(self.repo_root, self.run_id)
         self.exit_requested = False
         self.commander_profile_id: str | None = None
@@ -457,6 +457,7 @@ class CommanderSession:
         return model, effort
 
     def _assert_owner(self) -> None:
+        self.rt._check_commander_lease(self.run_id)
         root = self.rt.store.get_node(self.run_id, "root")
         if not root or root.model != self.commander_model or root.retry_count != self._owner_generation:
             raise InvariantViolationError("Root changed. Reload the Commander session.")
@@ -663,7 +664,7 @@ class CommanderSession:
         self._assert_owner()
         self._require_available(self.commander_model)
         turn_index = (self.journal.turns[-1].turn_index + 1) if self.journal.turns else 1
-        max_swaps = self.max_failovers if max_failovers is None else max(1, int(max_failovers))
+        max_swaps = self.max_failovers if max_failovers is None else max(0, int(max_failovers))
         turn_failovers: list[CommanderFailoverEvent] = []
         failover_banner: str | None = None
         last_outcome = CommanderExecOutcome(exit_code=1, stderr="turn did not execute")
@@ -793,6 +794,8 @@ class CommanderSession:
                     "are cooling down or exhausted. The run is safely paused on the current root; "
                     "wait for quota reset, use `/swap <model>[:<effort>]`, or finalize after recovery."
                 )
+                if max_swaps == 0:
+                    summary = f"Commander stopped ({kind}). Automatic retries disabled for this turn."
                 event = CommanderFailoverEvent(
                     turn_index=turn_index,
                     from_model=failed_model,
@@ -801,7 +804,7 @@ class CommanderSession:
                     to_effort=None,
                     error_kind=kind,
                     reason=reason_text,
-                    all_exhausted=True,
+                    all_exhausted=max_swaps != 0,
                 )
                 self.journal.append_failover(event)
                 turn_failovers.append(event)
@@ -824,7 +827,7 @@ class CommanderSession:
                     commander_model=self.commander_model,
                     commander_effort=self.commander_effort,
                     success=False,
-                    all_exhausted=True,
+                    all_exhausted=max_swaps != 0,
                     exit_code=outcome.exit_code,
                     error=reason_text,
                     summary=summary,

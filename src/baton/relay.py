@@ -1,0 +1,256 @@
+"""Run-scoped succession. Evidence, ownership and inference are separate steps."""
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+import uuid
+
+from baton import daemon
+from baton.commander import CommanderSession
+from baton.config import detect_local_adapters, load_global_config
+from baton.daemon_routing import candidate_models
+from baton.handshake import load_active_session
+from baton.host_process import host_exited, process_token
+from baton.models import EffortLevel, HandoffReason, ModelKind, NodeStatus
+from baton.supervisor.runner import TreeRuntime
+
+
+def bind(monitor: daemon.Monitor, args) -> dict:
+    """Resolve one specific owner before detachment. Never infer a PID from a short-lived shell."""
+    session = load_active_session(monitor.repo)
+    rt = TreeRuntime(monitor.repo)
+    root = rt.store.get_node(monitor.run_id, "root")
+    if (not session or session.run_id != monitor.run_id or not root or root.terminating
+            or root.status != NodeStatus.RUNNING or session.root_agent != root.model):
+        raise ValueError("An active run with a matching, running Root is required")
+    targets = [ModelKind(item.strip()) for item in args.targets.split(",")]
+    if any(m in (ModelKind.HUMAN, ModelKind.MOCK) for m in targets):
+        raise ValueError("Use real provider names in --targets")
+    pid = args.host_pid
+    token = None
+    if pid is not None:
+        if pid <= 1 or pid == os.getpid():
+            raise ValueError("Specify the long-lived host PID")
+        token = process_token(pid)
+        if not token:
+            raise ValueError("Host process is not running")
+    thread = args.thread_id
+    if root.model == ModelKind.CODEX and (not pid or args.turn_id):
+        thread = thread or os.getenv("CODEX_THREAD_ID")
+    if thread and root.model != ModelKind.CODEX:
+        raise ValueError("A Codex thread can only be bound to a Codex Root")
+    thread = str(uuid.UUID(thread)) if thread else None
+    turn = str(uuid.UUID(args.turn_id)) if args.turn_id else None
+    if turn and not thread:
+        raise ValueError("--turn-id needs --thread-id or CODEX_THREAD_ID")
+    if args.takeover and thread and not turn:
+        current = daemon.read_codex_usage(thread).get("turn", {})
+        # A secondary app-server may call a live Desktop turn 'interrupted'.
+        # Binding is safe; this state alone never authorizes inference.
+        if (not current.get("id") or current.get("ended") is not False
+                or current.get("state") not in ("inProgress", "interrupted")):
+            raise ValueError("No active Codex turn to bind. Provide explicit thread and turn IDs.")
+        turn = str(uuid.UUID(current["id"]))
+    if args.takeover and not (turn or token):
+        raise ValueError("Bind a Codex turn or use --host-pid for a long-lived host")
+    return dict(owner=root.model.value, generation=root.retry_count, host_pid=pid, host_token=token,
+                thread_id=thread, turn_id=turn, targets=[m.value for m in targets],
+                takeover=args.takeover, duration=args.duration, interval=args.interval,
+                max_turns=args.max_turns)
+
+
+def _eligible(rt, rid, current, targets, snapshot, attempted):
+    info = detect_local_adapters(load_global_config())
+    return candidate_models(
+        current, targets, snapshot=snapshot, excluded=attempted,
+        available={ModelKind(m) for m in info["available_models"]},
+        blocked=rt.get_cooled_down_models(rid) | {ModelKind(m) for m in info["cooling_models"]},
+    )
+
+
+class Relay:
+    def __init__(self, monitor: daemon.Monitor, options: dict):
+        self.m = monitor
+        self.opts = options
+        self.rt = TreeRuntime(monitor.repo)
+        self.rid = monitor.run_id
+        self.owner = ModelKind(options["owner"])
+        self.generation = options["generation"]
+        self.deadline = time.monotonic() + options["duration"]
+        self.attempted = {self.owner}
+        self.targets = [ModelKind(x) for x in options["targets"]]
+
+    def current(self) -> bool:
+        if self.m.stop.exists() or time.monotonic() >= self.deadline:
+            return False
+        session = load_active_session(self.m.repo)
+        root = self.rt.store.get_node(self.rid, "root")
+        return bool(session and session.run_id == self.rid and session.root_agent == self.owner
+                    and root and root.model == self.owner and root.retry_count == self.generation
+                    and root.status == NodeStatus.RUNNING and not root.terminating)
+
+    def _snapshot(self, thread: str | None) -> dict:
+        providers = set()
+        if thread or (ModelKind.CODEX in self.targets and ModelKind.CODEX not in self.attempted):
+            providers.add("codex")
+        if ModelKind.ANTIGRAVITY in self.targets and ModelKind.ANTIGRAVITY not in self.attempted:
+            providers.add("agy")
+        return daemon.sample(thread, providers=providers)
+
+    def observe(self) -> tuple[str, dict]:
+        opt = self.opts
+        if (opt["host_pid"] and not opt["turn_id"] and opt.get("instance")
+                and (self.m.directory / f"{opt['instance']}.quota").exists()):
+            return "quota_exhausted", self._snapshot(None)
+        exited = opt["host_pid"] and host_exited(opt["host_pid"], opt["host_token"])
+        if not opt["thread_id"] and opt["host_pid"] and not exited:
+            return "host_alive", {}
+        if not opt["takeover"]:
+            return "observing", daemon.sample(opt["thread_id"])
+        snapshot = self._snapshot(opt["thread_id"])
+        if opt["turn_id"]:
+            decision = daemon.decide(snapshot, opt["turn_id"])
+            if decision in ("finished", "turn_changed"):
+                return decision, snapshot
+            if decision in ("confirmed", "gemini_unavailable"):
+                return "quota_exhausted", snapshot
+            if not exited or decision == "unknown":
+                return decision, snapshot
+        return ("host_exited" if exited else "observing"), snapshot
+
+    def watch(self) -> None:
+        previous = None
+        while self.current():
+            decision, snapshot = self.observe()
+            if not self.current():
+                return
+            self.m.record("sample", decision=decision, **snapshot)
+            if decision in ("finished", "turn_changed"):
+                return
+            if self.opts["takeover"] and decision in ("host_exited", "quota_exhausted"):
+                # Host exit is kernel evidence. A quota failure needs consecutive observations.
+                if decision == "host_exited" or not self.opts["turn_id"] or previous == decision:
+                    lock = self.rt._commander_lease(self.rid)
+                    if lock.acquire(blocking=False):
+                        try:
+                            if self.takeover(decision, snapshot) != "retry":
+                                return
+                        finally:
+                            lock.release()
+            previous = decision
+            wake = min(self.deadline, time.monotonic() + self.opts["interval"])
+            while time.monotonic() < wake and not self.m.stop.exists():
+                time.sleep(min(1, max(0, wake - time.monotonic())))
+
+    def _claim(self, reason: str, session: CommanderSession, target: ModelKind) -> str:
+        """Check out-of-process workers under the same lock order as normal merges."""
+        rt, rid = self.rt, self.rid
+        buf, run = rt._get_buffer_lock(rid, "root"), rt._get_run_lock(rid)
+        if not buf.acquire(blocking=False):
+            return "busy"
+        try:
+            if not run.acquire(blocking=False):
+                return "busy"
+            try:
+                if not self.current():
+                    return "inactive"
+                if rt.store.pending_merges(rid) or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid)):
+                    return "busy"
+                root = rt.store.get_node(rid, "root")
+                checkout = rt.worktrees.buffer_dir(rid, "root")
+                rt.worktrees._assert_worktree_identity(checkout, root.buffer_branch)
+                if rt.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
+                    return "dirty_buffer"
+                session._require_available(target)
+                if not self.current():
+                    return "inactive"
+                if self.generation == self.opts["generation"] and self.opts["turn_id"]:
+                    # Same claim as foreground watch, including across daemon restarts.
+                    key = self.opts["turn_id"]
+                else:
+                    ident = f"{self.generation}:{self.owner.value}:{self.opts['host_token']}"
+                    key = hashlib.sha256(ident.encode()).hexdigest()
+                try:
+                    (self.m.directory / f"{key}.claim").touch(exist_ok=False)
+                except FileExistsError:
+                    return "already_claimed"
+                self.m.record("handoff_requested", source=self.owner.value, target=target.value,
+                              generation=self.generation, reason=reason)
+                node, record = session.swap_commander(
+                    target, EffortLevel.LOW,
+                    reason=(HandoffReason.HOST_EXITED if reason == "host_exited"
+                            else HandoffReason.QUOTA_EXHAUSTED),
+                    note=f"Detached Baton daemon: {reason}",
+                )
+                self.owner, self.generation = target, node.retry_count
+                self.attempted.add(target)
+                self.m.record("root_swapped", handoff_id=record.handoff_id, target=target.value)
+                # The dead host may have left worker records without a live process.
+                recovered = rt.resume_run(rid, clean_locks=False)["recovered_nodes"]
+                if recovered:
+                    self.m.record("workers_recovered", nodes=recovered)
+                return "claimed"
+            finally:
+                run.release()
+        finally:
+            buf.release()
+
+    def takeover(self, reason: str, snapshot: dict) -> str:
+        from baton.cli import _invoke_commander_cli
+
+        # The daemon alone controls the fallback list. No wake-up probes or implicit retries.
+        def execute(model, effort, prompt):
+            return _invoke_commander_cli(session, model, effort, prompt, timeout_s=300)
+
+        while self.current():
+            choices = _eligible(self.rt, self.rid, self.owner, self.targets, snapshot, self.attempted)
+            if not choices:
+                self.m.record("handoff_held", reason="no_successor")
+                return "retry" if len(self.attempted) == 1 else "held"
+            session = CommanderSession(self.rt, self.rid, available_models=choices, max_failovers=0,
+                                       executor_fn=execute)
+            claim = self._claim(reason, session, choices[0])
+            if claim != "claimed":
+                self.m.record("handoff_held", reason=claim)
+                return "retry" if claim == "busy" and len(self.attempted) == 1 else "held"
+            result = self._continue(session)
+            if result != "quota_exhausted":
+                return result
+            reason = result
+            snapshot = self._snapshot(None)
+        return "inactive"
+
+    def _continue(self, session: CommanderSession) -> str:
+        root = self.rt.store.get_node(self.rid, "root")
+        prompt = (
+            f"Continue this existing Baton run in the Root buffer. Repo: {self.m.repo}. "
+            "Inspect existing work before editing. Do not repeat completed work, start another Root, "
+            "change permissions, publish or finalize. Use Baton only for delegation. "
+            "Give a short progress report. Only if more work is needed after concrete progress, "
+            "end with a separate line [BATON_CONTINUE]. Task: " + root.contract.goal
+        )
+        checkout = self.rt.worktrees.buffer_dir(self.rid, "root")
+        for number in range(1, self.opts["max_turns"] + 1):
+            if not self.current():
+                return "inactive"
+            before = self.rt.worktrees._rev_parse("HEAD", cwd=checkout)
+            self.m.record("successor_turn", model=self.owner.value, number=number)
+            outcome = session.run_turn(prompt)
+            if not outcome.success:
+                self.m.record("handoff_failed", exit_code=outcome.exit_code)
+                if outcome.failovers and outcome.failovers[-1].error_kind == "QUOTA_COOLDOWN":
+                    return "quota_exhausted"
+                return "failed"
+            if outcome.assistant_message.rstrip().split("\n")[-1].strip() != "[BATON_CONTINUE]":
+                self.m.record("handoff_completed", model=self.owner.value, turns=number)
+                return "done"
+            if before == self.rt.worktrees._rev_parse("HEAD", cwd=checkout):
+                self.m.record("handoff_held", reason="no_progress")
+                return "held"
+            prompt = (
+                "Continue from the committed progress. Do not publish, finalize, start another Root "
+                "or change permissions. End with [BATON_CONTINUE] only if needed."
+            )
+        self.m.record("handoff_held", reason="turn_limit")
+        return "held"

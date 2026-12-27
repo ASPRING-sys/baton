@@ -1,8 +1,6 @@
 """Passive, deterministic successor model selector for daemon handoffs."""
 from __future__ import annotations
 
-import math
-
 from baton.models import ModelKind
 
 _SKIPPED_MODELS: frozenset[ModelKind] = frozenset({ModelKind.HUMAN, ModelKind.MOCK})
@@ -65,8 +63,7 @@ def _antigravity_eligible(snapshot: dict) -> bool:
         remaining = bucket.get("remaining_fraction")
         if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
             return False
-        fraction = float(remaining)
-        if not math.isfinite(fraction) or fraction <= 0.0 or fraction > 1.0:
+        if not (0 < remaining <= 1):
             return False
 
     return True

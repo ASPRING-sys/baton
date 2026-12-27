@@ -983,7 +983,22 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         policy=policy,
         workflow_version=args.workflow_version,
     )
-    print(hs.model_dump_json(indent=2))
+    if getattr(args, "daemon", False):
+        from baton.daemon import Monitor, start_service
+
+        args.takeover = True
+        payload = hs.model_dump(mode="json")
+        try:
+            payload["daemon"] = start_service(Monitor(args.repo, hs.run_id), args)
+        except (OSError, ValueError, RuntimeError) as exc:
+            # The run already exists. Never create a second one when repairing a binding.
+            payload["daemon_error"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            payload["recovery"] = "Run created. Retry baton daemon start --takeover with a valid binding."
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+            return 1
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(hs.model_dump_json(indent=2))
     return 0
 
 
@@ -1588,6 +1603,7 @@ Baton - Chat-First Multi-Agent Worktree Runtime
 Quickstart:
   baton chat                                  Start an interactive Commander session
   baton run --commander <model> "<task>"      Run one Commander turn
+  baton daemon start --takeover               Detach a run-scoped successor monitor
   baton daemon watch                          Record provider quota changes
   baton pool                                  Show the zero-token global compute pool
   baton setup                                 Configure Baton and install the root skill
@@ -1763,7 +1779,12 @@ def build_parser() -> argparse.ArgumentParser:
         default="antigravity",
         choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
     )
+    from baton.daemon import add_binding_options
+
     p_init.add_argument("--run-id", default=None)
+    p_init.add_argument("--daemon", action="store_true",
+                        help="Arm detached takeover for this host without invoking another Root")
+    add_binding_options(p_init)
     p_init.add_argument("--workflow-version", default=f"v{__version__}")
     p_init.add_argument("--verify-timeout", type=_positive_seconds, metavar="SECONDS",
                         help="Per-command timeout for merge and final checks (default 600)")

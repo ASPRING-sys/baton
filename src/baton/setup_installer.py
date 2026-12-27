@@ -36,6 +36,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      ```
      （若当前目录是新建空文件夹尚未 `git init`，`baton init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
 3. **自主续跑（仅在用户明确要求无人值守/自动续跑时启用）**：
+   - 若一开始就要无人值守，优先在上述 init-run 命令附加 `--daemon`（非 Codex 另传真实宿主 `--host-pid`）。仅绑定失败时重试 daemon start，不要重复 init-run。
    - 执行 `baton init-run` 后当前 Harness 即为 Root。若用户要求自主续跑，使用分离式守护进程（detached daemon）在后台观察并接管，不要前台阻塞：
      - Codex 宿主：运行 `baton daemon start --repo . --takeover`；默认读取环境变量 `CODEX_THREAD_ID` 绑定当前线程，并自动绑定最近一个活跃轮次，也可显式传入 `--turn-id <UUID>` 绑定指定 turn。
      - 其他宿主：必须附加 `--host-pid <actual long-lived host PID>`，仅在该真实长生命周期宿主进程确认退出后才授权接管；严禁绑定临时 shell 进程或猜测 PID。

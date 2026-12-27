@@ -6,7 +6,7 @@
   <a href="#"><img src="https://img.shields.io/badge/Windows-native%20(no%20tmux%2FWSL)-0078D6?logo=windows&logoColor=white" alt="Windows native"></a>
   <a href="#"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey" alt="Platform: Windows | macOS | Linux"></a>
   <a href="#native-mcp-server-integration"><img src="https://img.shields.io/badge/MCP-supported-purple" alt="MCP supported"></a>
-  <a href="#"><img src="https://img.shields.io/badge/version-0.16.3-orange" alt="Version: 0.16.3"></a>
+  <a href="#"><img src="https://img.shields.io/badge/version-0.17.0-orange" alt="Version: 0.17.0"></a>
 </p>
 
 # Baton
@@ -117,20 +117,30 @@ A successful recording means the suite ran to completion. Existing failures are 
 
 `baton report` shows per-model cache reads separately from fresh input. You can optionally pass `baton report --rates rates.json` with a JSON rates file such as `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`. These numbers are illustrative USD per million tokens, not built-in prices. Unknown rates or usage incompatible with the cache counters yield no cost estimate.
 
-## Quota monitor (v0.15, experimental)
+## Detached cross-harness takeover (v0.17)
 
-Run from the original repository of an active Codex-led Baton session. Enable the providers you want to observe in Baton. The watcher runs in the foreground, so a supervisor can own its lifetime. It does not install a service.
+The host that starts a task is already its Root. To opt into unattended succession, choose one of these entry points in the original repository. The observer does not start a second inference session for that Root.
 
 ```sh
-baton daemon once
-baton daemon watch --interval 120 --duration 3600
+# New run inside Codex with CODEX_THREAD_ID
+baton init-run --root-agent codex --goal "Fix the failing import tests" --daemon
+
+# Existing run with explicit successor order
+baton daemon start --takeover --targets antigravity,dsh_pro
 baton daemon status
 baton daemon stop
 ```
 
-The monitor queries Codex App Server and `agy usage --json` without starting model turns. It records quota windows, reset times, provider availability, turn IDs and decisions in `.baton/daemon/<run-id>/events.jsonl`. It omits transcripts, account IDs and raw errors. Use `--run-id` to inspect past runs. Stop requests take effect between samples.
+- Codex automatically binds the current thread's active turn, or specify `--thread-id <UUID> --turn-id <UUID>`. Two consecutive samples must show blocked ordinary usage and the same ended, failed turn with `usageLimitExceeded`. Low quota, unknown state and an isolated `interrupted` do not qualify. Some Desktop versions omit terminal errors. Use manual takeover if necessary. Arm again after a completed or changed turn.
+- To continue on host exit, pass `--host-pid <PID>` for the long-lived host process. PID alone ignores ambient Codex threads. Supply both PID and thread explicitly to monitor both. Never bind a temporary launcher shell. **Normal process exit also authorizes takeover.** Stop the daemon before intentionally abandoning a task.
+- Other hosts can use PID mode. A trusted terminal hook may issue `baton daemon notify --instance <service.instance> --event quota_exhausted` only after the original model has stopped on quota failure. Only the current PID-only takeover instance accepts this event. No hooks are installed automatically.
+- Each run has one observer. A repeated start returns the existing instance without replacing its binding. Stop it and wait for `running: false` before rebinding. Defaults are 24 hours, 5 seconds between PID-only checks and 30 seconds for thread monitoring. Configure seconds with `--duration` and `--interval`. Stop takes effect between observations or model turns. No system service is installed. Logoff, shutdown or a platform killing the process group can terminate the monitor.
 
-Automatic takeover requires an explicit opt-in. Bind the active Codex thread and turn using `baton daemon watch --thread-id <UUID> --turn-id <UUID> --takeover`. Two consecutive samples must show ordinary usage blocked and that exact turn ended with `failed` and `usageLimitExceeded`. Gemini must have quota, Baton must be idle, and the Root buffer must be clean. The monitor then transfers Baton Root and runs one Gemini Neon turn using the Baton task and journal. It cannot replace a desktop chat. Some Desktop builds omit final errors from history. An ambiguous interruption or low percentage never triggers a takeover. If pre-claim busy workers, locks or pending merges are present, takeover defers to the next poll within the original deadline; the same bound failed turn and active Codex ownership are rechecked before claiming. A stop request, an expired deadline, a changed turn or owner, a dirty buffer or a post-claim failure cannot trigger an automatic retry, and still only one Gemini turn is run. No additional model is invoked in observation mode.
+The default order is `antigravity,dsh_pro,codex,dsh`. Only installed, enabled providers outside cooldown are eligible. A successor hitting quota can transfer to a different family. Already attempted families are excluded. Initial takeover waits for an eligible candidate, idle workers and settled merges. A dirty Root checkout stops takeover and preserves edits. Claimed transfers are never automatically replayed after a crash.
+
+Successors get the existing tree, checkout and Baton journal, without importing the desktop transcript. Each successor gets up to three turns by default (`--max-turns 1..10`). Another turn requires both a changed commit and a final line of `[BATON_CONTINUE]`. Inspect `root_agent`, `last_action`, `journal` and `events` in `daemon status`. Finalization still requires human confirmation. This does not replace the desktop chat model.
+
+For observation only use `baton daemon start`, or foreground `baton daemon once` and `baton daemon watch`. Foreground `watch --thread-id <UUID> --turn-id <UUID> --takeover` retains the original single Codex to agy Gemini turn. Codex App Server and `agy usage --json` provide passive usage checks without inference probes. Event logs omit prompts, account IDs and raw errors.
 
 ## Connect the AIs you already have
 

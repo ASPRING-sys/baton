@@ -261,6 +261,17 @@ class TreeRuntime:
                 self._locks[path] = FileMutex(path)
             return self._locks[path]
 
+    def _commander_lease(self, run_id: str) -> FileMutex:
+        return self._mutex(run_id, "commander.lease")
+
+    def _check_commander_lease(self, run_id: str) -> None:
+        # The detached relay holds this across the gap between swap and worker start.
+        # Reentrant for its own runtime. Never wait while holding run/buffer locks.
+        lease = self._commander_lease(run_id)
+        if not lease.acquire(blocking=False):
+            raise InvariantViolationError("Root takeover in progress. Check baton daemon status.")
+        lease.release()
+
     def _get_run_lock(self, run_id: str) -> FileMutex:
         return self._mutex(run_id, "run.lock")
 
@@ -537,6 +548,7 @@ class TreeRuntime:
         buf_lock = self._get_buffer_lock(rid, "root")
         run_lock = self._get_run_lock(rid)
         with buf_lock, run_lock:
+            self._check_commander_lease(rid)
             current = self.store.get_node(rid, "root")
             if (not current or current.status != NodeStatus.RUNNING or current.terminating
                     or current.model != root.model or current.retry_count != root.retry_count
@@ -1587,6 +1599,7 @@ class TreeRuntime:
         return updated_node, record, exec_res
 
     def _check_active_run(self, run_id: str) -> None:
+        self._check_commander_lease(run_id)
         session = load_active_session(self.repo_root)
         if session and session.run_id != run_id:
             raise InvariantViolationError(f"Different active run: {session.run_id}")
@@ -1990,6 +2003,7 @@ class TreeRuntime:
             if meta is None:
                 raise RuntimeError(f"Run {run_id!r} not found")
             nodes = self.store.list_nodes(run_id)
+            self._check_commander_lease(run_id)
             if self.store.pending_merges(run_id):
                 raise InvariantViolationError("Recover pending merge trials before finalizing")
             active_children = [

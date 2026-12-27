@@ -22,7 +22,7 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def sample(thread_id: str | None) -> dict:
+def sample(thread_id: str | None, *, providers: set[str] | None = None) -> dict:
     """A provider outage must not discard the other provider's data."""
     cfg = load_global_config()
     result = {}
@@ -30,6 +30,9 @@ def sample(thread_id: str | None) -> dict:
         ("codex", cfg.codex_enabled, lambda: read_codex_usage(thread_id)),
         ("agy", cfg.antigravity_enabled, lambda: read_agy_usage(str(AgyCliAdapter().agy_cmd))),
     ):
+        if providers is not None and name not in providers:
+            result[name] = {"state": "skipped"}
+            continue
         if not enabled:
             result[name] = {"state": "disabled"}
             continue
@@ -99,6 +102,7 @@ class Monitor:
             raise ValueError("Monitor already running")
         try:
             self.stop.unlink(missing_ok=True)
+            (self.directory / "service.json").unlink(missing_ok=True)
             deadline = time.monotonic() + duration
             self.record("started", thread_id=thread_id, turn_id=turn_id, takeover=takeover)
             previous = None
@@ -139,8 +143,11 @@ class Monitor:
                 self.lock.release()
 
     def status(self) -> dict:
+        from baton.detached import state
+
         latest = {}
         last = {}
+        action = {}
         if self.events.exists():
             with self.events.open(encoding="utf-8") as f:
                 for line in f:
@@ -149,9 +156,21 @@ class Monitor:
                     except ValueError:
                         continue
                     last = event
-                    if event.get("event") == "sample":
+                    if event.get("event") == "started":
+                        action = {}
+                        latest = {}
+                    elif event.get("event") == "sample":
                         latest = event
+                    elif event.get("event") != "stopped":
+                        action = event
+        service = state(self)
+        session = load_active_session(self.repo)
+        from baton.commander import commander_journal_path
+
         return {"running": self.lock.locked(), "latest": latest, "last": last,
+                "journal": str(commander_journal_path(self.repo, self.run_id)),
+                "service": service, "last_action": action, "stop_requested": self.stop.exists(),
+                "root_agent": session.root_agent.value if session and session.run_id == self.run_id else None,
                 "events": str(self.events)}
 
     def transfer(self, thread_id: str, turn_id: str) -> str:
@@ -246,17 +265,40 @@ class Monitor:
             return "handoff_failed", False
 
 
-def add_parser(sub) -> None:
-    parser = sub.add_parser("daemon", help="Monitor Codex and agy quotas for a Baton run")
-    parser.add_argument("action", choices=("once", "watch", "status", "stop"))
-    parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--run-id")
+def add_binding_options(parser) -> None:
     parser.add_argument("--thread-id", help="Codex thread UUID (defaults to CODEX_THREAD_ID)")
     parser.add_argument("--turn-id", help="Bind to one Codex turn UUID")
-    parser.add_argument("--interval", type=int, default=120, help="Polling interval in seconds (min 30)")
-    parser.add_argument("--duration", type=int, default=3600, help="Watch lifetime in seconds")
+    parser.add_argument("--interval", type=int, help="Seconds between observations (default: start 30, watch 120)")
+    parser.add_argument("--host-pid", type=int, help="Authorize takeover after this long-lived host exits")
+    parser.add_argument("--targets", default="antigravity,dsh_pro,codex,dsh",
+                        help="Ordered successor allow-list for detached takeover")
+    parser.add_argument("--max-turns", type=int, default=3, help="Progress turns per successor (1 to 10)")
+    parser.add_argument("--duration", type=int, help="Lifetime in seconds (default: start 86400, watch 3600)")
+
+
+def start_service(monitor: Monitor, args: argparse.Namespace) -> dict:
+    from baton.detached import start
+
+    pid_only = args.host_pid is not None and not args.thread_id and not args.turn_id
+    if args.interval is None:
+        args.interval = 5 if pid_only else 30
+    if args.duration is None:
+        args.duration = 86400
+    if args.interval < (1 if pid_only else 30) or args.duration <= 0 or not 1 <= args.max_turns <= 10:
+        raise ValueError("Use a positive duration, interval >=30 (PID only >=1), max-turns 1..10")
+    return start(monitor, args)
+
+
+def add_parser(sub) -> None:
+    parser = sub.add_parser("daemon", help="Monitor Codex and agy quotas for a Baton run")
+    parser.add_argument("action", choices=("once", "watch", "start", "status", "stop", "notify"))
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--run-id")
+    parser.add_argument("--instance", help="Detached instance UUID for a trusted terminal failure hook")
+    parser.add_argument("--event", choices=["quota_exhausted"], help="Confirmed terminal failure only")
+    add_binding_options(parser)
     parser.add_argument("--takeover", action="store_true",
-                        help="Allow one Gemini Root turn after confirmed terminal quota failure")
+                        help="Enable confirmed takeover (watch: one Gemini turn; start: detached succession)")
 
 
 def run(args: argparse.Namespace) -> int:
@@ -266,13 +308,24 @@ def run(args: argparse.Namespace) -> int:
         if not rid:
             raise ValueError("Pass --run-id or start a Baton run")
         monitor = Monitor(args.repo, rid)
-        if args.action == "stop":
-            if monitor.lock.locked():
-                monitor.stop.touch()
-            result = {"stop_requested": monitor.stop.exists()}
+        if args.action == "notify":
+            from baton.detached import notify
+
+            result = notify(monitor, args.instance, args.event)
+        elif args.action == "start":
+            result = start_service(monitor, args)
+        elif args.action == "stop":
+            with FileMutex(monitor.directory / "start.lock"):
+                if monitor.lock.locked():
+                    monitor.stop.touch()
+                result = {"stop_requested": monitor.stop.exists()}
         elif args.action == "status":
             result = monitor.status()
         else:
+            if args.host_pid is not None:
+                raise ValueError("--host-pid requires daemon start")
+            args.interval = 120 if args.interval is None else args.interval
+            args.duration = 3600 if args.duration is None else args.duration
             if args.interval < 30 or args.duration <= 0:
                 raise ValueError("Use --interval >= 30 and a positive --duration")
             thread = args.thread_id or os.getenv("CODEX_THREAD_ID")
