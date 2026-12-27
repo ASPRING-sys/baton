@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from baton import __version__
 from baton.handshake import clear_active_session, load_active_session, write_active_session
 from baton.metrics import (
     NodeTelemetry,
@@ -179,7 +180,7 @@ class TreeRuntime:
         repo_root: str | Path,
         *,
         db_path: str | Path | None = None,
-        verify_timeout_s: int = 120,
+        verify_timeout_s: int = 600,
     ) -> None:
         self.repo_root = Path(repo_root).resolve()
         self.db_path = (
@@ -336,7 +337,7 @@ class TreeRuntime:
         root_agent: ModelKind = ModelKind.ANTIGRAVITY,
         run_id: str | None = None,
         policy: RunPolicy | None = None,
-        workflow_version: str = "v0.1",
+        workflow_version: str = f"v{__version__}",
         runtime_url: str = "http://127.0.0.1:18731",
         write_handshake: bool = True,
     ) -> SessionHandshake:
@@ -1011,6 +1012,9 @@ class TreeRuntime:
                 pending = self.store.pending_merges(run_id)
                 if parent_id in pending or child_node_id in pending:
                     raise InvariantViolationError("Recover incomplete merge with resume first")
+                meta = self.store.get_run_meta(run_id)
+                if meta is None:
+                    raise RuntimeError(f"Run {run_id!r} not found")
                 manager = self.worktrees
                 wt = Path(child.worktree_path or "")
                 manager._assert_worktree_identity(wt, child.work_branch)
@@ -1090,6 +1094,7 @@ class TreeRuntime:
                     child_branch=source_branch,
                     child_base_commit=base_commit,
                     contract=child.contract,
+                    verify_timeout_s=meta["policy"].verify_timeout_s,
                 )
             except Exception as exc:
                 with run_lock:
@@ -1849,7 +1854,9 @@ class TreeRuntime:
             timeout_s=timeout_s,
         )
 
-    def finalize_run_to_base(self, run_id: str, *, cleanup: bool = True) -> dict[str, Any]:
+    def finalize_run_to_base(
+        self, run_id: str, *, cleanup: bool = True, verify_cmd: str | None = None,
+    ) -> dict[str, Any]:
         """Merge the verified buffer, then retire this run's merged worktrees unless opted out."""
         run_lock = self._get_run_lock(run_id)
         with run_lock:
@@ -1905,9 +1912,20 @@ class TreeRuntime:
             root = nodes.get("root")
             if not root or root.status != NodeStatus.RUNNING or root.terminating or self.has_worker(run_id, "root"):
                 raise InvariantViolationError("Root must be RUNNING and idle before finalizing")
+            # Replay successful gates in merge order, including nested managers.
+            with self.store._read_conn() as conn:
+                merged = conn.execute(
+                    "SELECT child_node_id FROM merges WHERE run_id=? AND status='MERGED' ORDER BY id",
+                    (run_id,),
+                ).fetchall()
+            commands = [nodes[row[0]].contract.verify_cmd for row in merged]
+            if verify_cmd:
+                commands.append(verify_cmd)
             result = self.worktrees.finalize_root_buffer_to_base(
                 run_id=run_id,
                 base_branch=str(meta["base_branch"]),
+                verify_commands=[cmd for cmd in commands if cmd],
+                verify_timeout_s=meta["policy"].verify_timeout_s,
             )
             root_node = nodes.get("root")
             if root_node is not None and root_node.status != NodeStatus.COMPLETED:

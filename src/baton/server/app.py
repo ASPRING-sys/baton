@@ -65,7 +65,8 @@ class CreateRunRequest(BaseModel):
 
     goal: str = Field(min_length=1, max_length=2000)
     root_agent: Literal["antigravity", "codex", "dsh", "dsh_pro", "human"] = "antigravity"
-    workflow_version: str = Field(default="v0.4-bootstrap", min_length=1, max_length=40)
+    workflow_version: str = Field(default=f"v{__version__}", min_length=1, max_length=40)
+    verify_timeout_s: int | None = Field(default=None, gt=0)
     max_depth: int = Field(default=3, ge=1, le=8)
     max_parallel_codex: int = Field(default=2, ge=0, le=16)
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
@@ -444,6 +445,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     def api_create_run(req: CreateRunRequest) -> dict[str, Any]:
         policy = RunPolicy(
             max_depth=req.max_depth,
+            verify_timeout_s=req.verify_timeout_s,
             max_parallel_codex=req.max_parallel_codex,
             max_parallel_dsh=req.max_parallel_dsh,
             human_gate_levels=req.human_gate_levels,

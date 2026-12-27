@@ -50,7 +50,7 @@ from baton.models import (
 )
 from baton.supervisor.runner import TreeRuntime
 from baton.setup_installer import install_root_skill
-from baton.worktree import GitWorktreeManager
+from baton.worktree import GitWorktreeError, GitWorktreeManager
 
 _ORIGINAL_REGISTER_ANTIGRAVITY_MCP = register_antigravity_mcp
 
@@ -971,6 +971,7 @@ def cmd_init_run(args: argparse.Namespace) -> int:
         max_parallel_codex=args.max_parallel_codex,
         max_parallel_dsh=args.max_parallel_dsh,
         max_parallel_dsh_pro=args.max_parallel_dsh_pro,
+        verify_timeout_s=args.verify_timeout,
     )
     hs = rt.init_run(
         goal=args.goal,
@@ -1020,6 +1021,13 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     }
     print(json.dumps(payload, indent=2, ensure_ascii=False))
     return 0 if res.exit_code == 0 else 1
+
+
+def _positive_seconds(value: str) -> int:
+    seconds = int(value)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError("verification timeout must be positive")
+    return seconds
 
 
 def _validate_spawn_node_id(value: str) -> str:
@@ -1165,7 +1173,10 @@ def cmd_resume(args: argparse.Namespace) -> int:
 def cmd_finalize(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
-    res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup)
+    try:
+        res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
+    except GitWorktreeError as exc:
+        raise SystemExit(str(exc)) from exc
     print(json.dumps({"run_id": run_id, **res}, indent=2, ensure_ascii=False))
     return 0
 
@@ -1301,7 +1312,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             f"(Cached `{metrics.cached_input_tokens:,}` / New Input `{metrics.uncached_input_tokens:,}`)"
         )
     else:
-        lines.append("- **Cache Efficiency**: Unavailable (no cache usage recorded)")
+        lines.append("- **Cache Efficiency**: Unavailable (incomplete or incompatible cache counters)")
     efficiency_parts = [
         f"Useful `{_fmt_pct(metrics.useful_token_ratio)}`",
         f"Context Isolation `{_fmt_pct(metrics.context_isolation_ratio)}`",
@@ -1309,7 +1320,7 @@ def cmd_report(args: argparse.Namespace) -> int:
     ]
     if metrics.estimated_quota_saving_ratio is not None:
         efficiency_parts.append(
-            "Quota Saving (heuristic estimate, not actual savings) "
+            "Quota Saving (heuristic estimate) "
             f"`{_fmt_pct(metrics.estimated_quota_saving_ratio)}`"
         )
     lines.append("- **Token Efficiency**: " + " | ".join(efficiency_parts))
@@ -1459,7 +1470,7 @@ Multimodal Assets:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="baton",
-        description="Baton local runtime CLI (v0.1-kernel).",
+        description="Baton local runtime CLI.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=HELP_EPILOG,
     )
@@ -1608,7 +1619,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
     )
     p_init.add_argument("--run-id", default=None)
-    p_init.add_argument("--workflow-version", default="v0.5-chat-first")
+    p_init.add_argument("--workflow-version", default=f"v{__version__}")
+    p_init.add_argument("--verify-timeout", type=_positive_seconds, metavar="SECONDS",
+                        help="Per-command timeout for merge and final checks (default 600)")
     p_init.add_argument("--max-depth", type=int, default=None)
     p_init.add_argument("--max-parallel-codex", type=int, default=None)
     p_init.add_argument("--max-parallel-dsh", type=int, default=None)
@@ -1723,6 +1736,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
+    p_fin.add_argument("--verify-cmd", help="Additional test command for the final combined commit")
     cleanup = p_fin.add_mutually_exclusive_group()
     cleanup.add_argument(
         "--keep-worktrees", dest="cleanup", action="store_false",

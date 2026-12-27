@@ -328,6 +328,7 @@ class RunPolicy(BaseModel):
     human_gate_levels: list[Literal["L1", "L2", "L3", "L4"]] = Field(
         default_factory=lambda: ["L3", "L4"]
     )
+    verify_timeout_s: int | None = Field(default=None, gt=0)
     auto_merge_on_clean_pass: bool = True
     auto_handoff_codex_to_dsh_pro: bool = True
 

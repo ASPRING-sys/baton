@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -160,7 +161,7 @@ class GitWorktreeManager:
         self,
         repo_root: str | Path,
         *,
-        verify_timeout_s: int = 120,
+        verify_timeout_s: int = 600,
         git_timeout_s: int = 60,
         worktrees_root: str | Path | None = None,
     ) -> None:
@@ -467,6 +468,7 @@ class GitWorktreeManager:
         child_branch: str,
         child_base_commit: str,
         contract: NodeContract,
+        verify_timeout_s: int | None = None,
     ) -> MergeResult:
         allowed_branches = {
             self.work_branch_name(run_id, child_node_id),
@@ -560,14 +562,15 @@ class GitWorktreeManager:
             if contract.verify_cmd:
                 from baton.supervisor.job_windows import run_managed_command
 
+                limit = verify_timeout_s or self.verify_timeout_s
                 out = run_managed_command(
                     contract.verify_cmd,
                     cwd=buf_dir,
-                    timeout_s=float(self.verify_timeout_s),
+                    timeout_s=float(limit),
                     shell=True,
                 )
                 if out.timed_out:
-                    combined_tail = f"Verification timed out after {self.verify_timeout_s}s"
+                    combined_tail = f"Verification timed out after {limit}s"
                 else:
                     combined_tail = (out.stdout + "\n" + out.stderr).strip()[-2000:]
                 exit_code = out.exit_code
@@ -675,11 +678,47 @@ class GitWorktreeManager:
         self._run_git(["reset", "--hard", savepoint_commit], cwd=buf_dir)
         self._run_git(["clean", "-fdx"], cwd=buf_dir)
 
+    def _verified_candidate(
+        self, run_id: str, base: str, buffer: str, diverged: bool,
+        commands: Sequence[str], timeout: int,
+    ) -> str:
+        """Test the exact integration commit without touching either live checkout."""
+        from baton.supervisor.job_windows import run_managed_command
+
+        parent = self._assert_contained_path(self.worktrees_root / run_id)
+        with tempfile.TemporaryDirectory(dir=parent, prefix="verify-") as tmp:
+            checkout = self._assert_contained_path(Path(tmp) / "candidate")
+            self._run_git(["worktree", "add", "--detach", str(checkout), base if diverged else buffer])
+            try:
+                if diverged:
+                    self._run_git(
+                        ["merge", "--no-ff", "--no-edit", "-m",
+                         f"baton({run_id}): finalize root/buffer", buffer],
+                        cwd=checkout,
+                    )
+                candidate = self._rev_parse("HEAD", cwd=checkout)
+                for cmd in commands:
+                    result = run_managed_command(cmd, cwd=checkout, shell=True, timeout_s=timeout)
+                    if result.timed_out:
+                        raise GitWorktreeError(f"Final verification timed out after {timeout}s")
+                    if result.exit_code:
+                        tail = (result.stdout + "\n" + result.stderr).strip()[-2000:]
+                        raise GitWorktreeError(f"Final verification failed ({result.exit_code}): {tail}")
+                    if (self._rev_parse("HEAD", cwd=checkout) != candidate
+                            or self._run_git(["status", "--porcelain", "-uno"], cwd=checkout).stdout
+                            or self._run_git(["symbolic-ref", "-q", "HEAD"], cwd=checkout, check=False).returncode == 0):
+                        raise GitWorktreeError("Final verification modified the candidate checkout")
+                return candidate
+            finally:
+                self._run_git(["worktree", "remove", "--force", str(checkout)])
+
     def finalize_root_buffer_to_base(
         self,
         *,
         run_id: str,
         base_branch: str,
+        verify_commands: Sequence[str] = (),
+        verify_timeout_s: int | None = None,
     ) -> dict[str, str]:
         """Merge verified `root/buffer` onto `base_branch` after explicit human confirmation."""
         buf_branch = self.buffer_branch_name(run_id, "root")
@@ -702,46 +741,39 @@ class GitWorktreeManager:
                 f"Main repository working tree is dirty; commit or stash before finalizing:\n{main_dirty}"
             )
 
-        ahead_raw = self._run_git(
-            ["rev-list", "--count", f"{base_branch}..{buf_branch}"]
-        ).stdout.strip()
-        if int(ahead_raw or "0") == 0:
+        prev_head = self._rev_parse("HEAD")
+        buffer_head = self._rev_parse(buf_branch)
+        ahead = self._run_git(["rev-list", "--count", f"{prev_head}..{buffer_head}"])
+        if not int(ahead.stdout.strip()):
             raise GitWorktreeError(
                 f"root/buffer ({buf_branch}) has no new commits ahead of {base_branch!r}"
             )
 
-        prev_head = self._rev_parse("HEAD")
-        can_ff = (
-            self._run_git(
-                ["merge-base", "--is-ancestor", base_branch, buf_branch],
-                check=False,
-            ).returncode
-            == 0
-        )
-
-        if can_ff:
-            self._run_git(["merge", "--ff-only", buf_branch])
-            strategy = "ff-only"
-        else:
-            merge_proc = self._run_git(
-                [
-                    "merge",
-                    "--no-ff",
-                    "--no-edit",
-                    "-m",
-                    f"baton({run_id}): finalize root/buffer into {base_branch}",
-                    buf_branch,
-                ],
-                check=False,
+        diverged = self._run_git(
+            ["merge-base", "--is-ancestor", prev_head, buffer_head], check=False
+        ).returncode != 0
+        commands = list(dict.fromkeys(cmd for cmd in verify_commands if cmd.strip()))
+        if diverged and not commands:
+            raise GitWorktreeError(
+                "Base branch diverged. Supply finalize --verify-cmd to validate the combined commit."
             )
-            if merge_proc.returncode != 0:
-                self._run_git(["merge", "--abort"], check=False)
-                raise GitWorktreeError(
-                    f"Finalizing {buf_branch} into {base_branch} conflicted: "
-                    f"{(merge_proc.stderr or merge_proc.stdout).strip()}"
-                )
-            strategy = "no-ff"
 
+        candidate = buffer_head
+        if commands:
+            candidate = self._verified_candidate(
+                run_id, prev_head, buffer_head, diverged, commands,
+                verify_timeout_s or self.verify_timeout_s,
+            )
+
+        # Pin both heads. Do not re-merge a moving ref after verification.
+        if (self._rev_parse("HEAD") != prev_head
+                or self._rev_parse(buf_branch) != buffer_head
+                or self._run_git(["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip() != base_branch
+                or self._run_git(["status", "--porcelain"]).stdout.strip()
+                or self._run_git(["status", "--porcelain"], cwd=buf_dir).stdout.strip()):
+            raise GitWorktreeError("Base or root buffer changed during final verification. Retry finalize.")
+        self._run_git(["merge", "--ff-only", candidate])
+        strategy = "no-ff" if diverged else "ff-only"
         new_head = self._rev_parse("HEAD")
         return {
             "base_branch": base_branch,

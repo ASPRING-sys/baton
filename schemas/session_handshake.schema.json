@@ -46,6 +46,9 @@
           "type": "array",
           "items": { "type": "string", "enum": ["L1", "L2", "L3", "L4"] }
         },
+        "max_parallel_dsh_pro": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "auto_handoff_codex_to_dsh_pro": { "type": "boolean" },
+        "verify_timeout_s": { "type": ["integer", "null"], "minimum": 1 },
         "auto_merge_on_clean_pass": { "type": "boolean" }
       }
     },

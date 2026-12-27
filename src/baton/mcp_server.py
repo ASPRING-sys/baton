@@ -106,7 +106,11 @@ class BatonMCPServer:
                     },
                     "workflow_version": {
                         "type": "string",
-                        "description": "Workflow version label (default: v0.5-chat-first).",
+                        "description": "Workflow version label (defaults to the installed version).",
+                    },
+                    "verify_timeout_s": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Per-command timeout for merge and final checks in seconds.",
                     },
                     "run_id": {
                         "type": "string",
@@ -404,13 +408,13 @@ class BatonMCPServer:
         if not goal or not isinstance(goal, str):
             raise ValueError("'goal' is required and must be a non-empty string")
         root_agent_raw = args.get("root_agent") or "antigravity"
-        workflow_version = args.get("workflow_version") or "v0.5-chat-first"
+        workflow_version = args.get("workflow_version") or f"v{__version__}"
         run_id = args.get("run_id")
 
         git_info = GitWorktreeManager.ensure_git_repo(self.repo_root)
         cfg = load_global_config()
         rt = TreeRuntime(self.repo_root)
-        policy = cfg.to_run_policy()
+        policy = cfg.to_run_policy(verify_timeout_s=args.get("verify_timeout_s"))
         handshake = rt.init_run(
             goal=goal,
             root_agent=ModelKind(str(root_agent_raw)),

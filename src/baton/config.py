@@ -131,8 +131,10 @@ class GlobalConfig(BaseModel):
         max_parallel_codex: int | None = None,
         max_parallel_dsh: int | None = None,
         max_parallel_dsh_pro: int | None = None,
+        verify_timeout_s: int | None = None,
     ) -> RunPolicy:
         return RunPolicy(
+            verify_timeout_s=verify_timeout_s,
             max_depth=self.max_depth if max_depth is None else max_depth,
             max_parallel_codex=(
                 self.max_parallel_codex if max_parallel_codex is None else max_parallel_codex
