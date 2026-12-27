@@ -1045,6 +1045,49 @@ def _validate_spawn_node_id(value: str) -> str:
     return node_id
 
 
+def _tree_display_order(
+    items: list[dict[str, object]],
+) -> list[tuple[dict[str, object], int]]:
+    """Order a flat node view into a parent-before-child depth-first walk.
+
+    Siblings keep their original view order, so a manager's leaves always
+    follow that manager instead of being lumped together by depth. Orphans
+    (parent_id missing from the view) are treated as roots, and every item is
+    emitted exactly once, so the walk can neither drop nodes nor loop on a
+    malformed/cyclic tree.
+    """
+    items_by_id = {str(item["node_id"]): item for item in items}
+    children: dict[str, list[dict[str, object]]] = {}
+    roots: list[dict[str, object]] = []
+    for item in items:
+        parent = item.get("parent_id")
+        if parent is None or str(parent) not in items_by_id:
+            roots.append(item)
+        else:
+            children.setdefault(str(parent), []).append(item)
+
+    ordered: list[tuple[dict[str, object], int]] = []
+    visited: set[str] = set()
+
+    def visit(item: dict[str, object], depth: int) -> None:
+        key = str(item["node_id"])
+        if key in visited:
+            return
+        visited.add(key)
+        ordered.append((item, depth))
+        for child in children.get(key, []):
+            visit(child, depth + 1)
+
+    for item in roots:
+        visit(item, 0)
+    # Emit any remaining nodes (only reachable via cycles) as roots, in view order.
+    for item in items:
+        if str(item["node_id"]) not in visited:
+            visit(item, 0)
+
+    return ordered
+
+
 def cmd_tree(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
@@ -1053,8 +1096,8 @@ def cmd_tree(args: argparse.Namespace) -> int:
         print(json.dumps(view, indent=2, ensure_ascii=False))
     else:
         print(f"Run {view['run_id']} ({view['workflow_version']}) base={view['base_branch']}")
-        for item in view["nodes"]:
-            indent = "  " * int(item["depth"])
+        for item, depth in _tree_display_order(view["nodes"]):
+            indent = "  " * depth
             eff = f":{item['effort']}" if item["effort"] else ""
             dirty = " [DIRTY]" if item["dirty_worktree"] else ""
             print(
