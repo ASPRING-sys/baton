@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -241,7 +242,7 @@ def test_load_token_rates_strict_validation(
 ) -> None:
     rates_file = tmp_path / "rates.json"
     rates_file.write_text(raw_text, encoding="utf-8")
-    with pytest.raises(ValueError, match=expected_fragment):
+    with pytest.raises(ValueError, match=re.escape(expected_fragment)):
         load_token_rates(rates_file)
 
 
