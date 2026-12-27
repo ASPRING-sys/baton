@@ -29,6 +29,7 @@ from baton.models import (
     validate_node_id_str,
     validate_run_id_str,
 )
+from baton.python_env import verification_python_env
 from baton.state_machine import check_changed_files_in_scope
 from baton.worktree import MergeResult, WorktreeInfo
 
@@ -563,12 +564,18 @@ class GitWorktreeManager:
                 from baton.supervisor.job_windows import run_managed_command
 
                 limit = verify_timeout_s or self.verify_timeout_s
-                out = run_managed_command(
-                    contract.verify_cmd,
-                    cwd=buf_dir,
-                    timeout_s=float(limit),
-                    shell=True,
-                )
+                with verification_python_env(
+                    buf_dir,
+                    command=contract.verify_cmd,
+                    temp_parent=buf_dir.parent,
+                ) as verify_env:
+                    out = run_managed_command(
+                        contract.verify_cmd,
+                        cwd=buf_dir,
+                        env=verify_env,
+                        timeout_s=float(limit),
+                        shell=True,
+                    )
                 if out.timed_out:
                     combined_tail = f"Verification timed out after {limit}s"
                 else:
@@ -698,7 +705,18 @@ class GitWorktreeManager:
                     )
                 candidate = self._rev_parse("HEAD", cwd=checkout)
                 for cmd in commands:
-                    result = run_managed_command(cmd, cwd=checkout, shell=True, timeout_s=timeout)
+                    with verification_python_env(
+                        checkout,
+                        command=cmd,
+                        temp_parent=Path(tmp),
+                    ) as verify_env:
+                        result = run_managed_command(
+                            cmd,
+                            cwd=checkout,
+                            env=verify_env,
+                            shell=True,
+                            timeout_s=timeout,
+                        )
                     if result.timed_out:
                         raise GitWorktreeError(f"Final verification timed out after {timeout}s")
                     if result.exit_code:
