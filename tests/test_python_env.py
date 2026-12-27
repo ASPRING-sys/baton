@@ -24,6 +24,7 @@ def _make_node(write_mode: WriteMode = WriteMode.WORKTREE_WRITE) -> AgentNode:
     return AgentNode(
         run_id="run-20261227-a1b2c3",
         node_id="n-1",
+        depth=1,
         role=NodeRole.LEAF,
         model=ModelKind.MOCK,
         contract=NodeContract(
@@ -202,7 +203,7 @@ def test_worker_env_checkout_scoped_nested_and_no_files_created(tmp_path: Path):
 
 def test_merge_gate4_and_finalize_verify_isolate_checkout_imports(tmp_path: Path, monkeypatch):
     repo, _ = _init_temp_git_repo(tmp_path)
-    (repo / "src").mkdir()
+    (repo / "src").mkdir(exist_ok=True)
     (repo / "src" / "iso_mod.py").write_text('VAL = "base"\n', encoding="utf-8")
     (repo / "check_iso.py").write_text(
         "import os\n"
