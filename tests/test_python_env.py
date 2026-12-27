@@ -24,6 +24,7 @@ def _make_node(write_mode: WriteMode = WriteMode.WORKTREE_WRITE) -> AgentNode:
     return AgentNode(
         run_id="run-20261227-a1b2c3",
         node_id="n-1",
+        parent_id="root",
         depth=1,
         role=NodeRole.LEAF,
         model=ModelKind.MOCK,
