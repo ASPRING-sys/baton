@@ -26,10 +26,10 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - `available_models`（当前本机已安装且启用的模型 CLI，例如 `dsh`、`dsh_pro`、`codex`、`claude`、`qwen`、`kimi`、`gemini`、`mock`）；
    - `disabled_by_config`（在 `~/.baton/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` 或 `claude` — **严禁擅自调用被关闭的模型**，除非用户明确要求通过 `baton config --enable-codex` / `--enable-claude` 开启）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
-   - 按任务复杂度、可用性和推荐路由直接选模型，无需用户点名。推荐 antigravity 时用 `--model antigravity` 调用 agy 的 Gemini，`--model gemini` 对应独立 Gemini CLI。明确的用户选择和已禁用的模型设置优先。
+   - 按任务复杂度、可用性和推荐路由直接选模型，无需用户点名。推荐 antigravity 时用 `--model antigravity` 调用 agy 的 Gemini（agy Gemini 即 antigravity），`--model gemini` 对应独立 Gemini CLI。明确的用户选择和已禁用的模型设置优先。
 2. **自动初始化或接管会话**：
    - 运行 `baton session --repo . --json`；
-   - 若已有活跃会话，直接接管该 `run_id`；
+   - 若已有活跃会话，先用 `baton tree --repo .` 与 `baton report --repo .` 查看运行状态；继续前必须用当前实际接入的 Harness 身份与运行记录的 `root_agent` 比对。若用户要求切换 Root 模型，先执行 `baton resume --repo . --run-id <id> --root-agent <actual_cli> --expect-root <previous_cli>` 再继续，随后用 `baton tree` 与 `baton report` 跟踪恢复后的运行；
    - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `claude` / `codex` / `dsh_pro` / `dsh` / `qwen` / `kimi` / `gemini`），运行：
      ```powershell
      baton init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
@@ -52,7 +52,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 2. **派发与交接**：
    - 派发：`baton spawn --repo . --parent <id> --node-id n-<id> --role manager|leaf --model <m> --effort <e> ...`；
    - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
-   - 遇到进程崩溃或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <new_root_model>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）。
+   - 遇到进程崩溃、用户要求切换 Root 模型或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <actual_cli> --expect-root <previous_cli>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）；恢复后用 `baton tree` 与 `baton report` 核对状态。
 3. **监控、异常与剪枝**：
    - 局部纠偏/重规划：`baton prune --repo . --node <id> --action REPLAN`；
    - 紧急止损/强杀进程树：`baton prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；
