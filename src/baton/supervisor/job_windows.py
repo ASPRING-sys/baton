@@ -19,7 +19,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -142,6 +142,8 @@ class ManagedProcessTree:
         self._closed = False
         self._stdin_thread: threading.Thread | None = None
         self.suppress_stderr = suppress_stderr
+        self.stdout_guard: Callable[[str], str | None] | None = None
+        self.guard_reason: str | None = None
 
         popen_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
@@ -256,11 +258,44 @@ class ManagedProcessTree:
                 except (OSError, ValueError):
                     pass
 
+    def _collect_guarded(self, timeout_s: float | None) -> tuple[int, str, str, bool]:
+        """Consume a single JSONL stream live while keeping usage emitted before a stop."""
+        assert self.suppress_stderr and self.proc.stdout is not None
+        stream, guard = self.proc.stdout, self.stdout_guard
+        assert guard is not None
+        lines: list[str] = []
+
+        def drain() -> None:
+            with stream:
+                for line in stream:
+                    lines.append(line)
+                    if not self.guard_reason:
+                        self.guard_reason = guard(line)
+                        if self.guard_reason:
+                            self.terminate_tree(exit_code=125, close_pipes=False)
+
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        expired = False
+        try:
+            self.proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            expired = True
+            self.terminate_tree(exit_code=124, close_pipes=False)
+        reader.join(timeout=2.0)
+        if reader.is_alive():
+            self.terminate_tree(close_pipes=False)
+            reader.join(timeout=2.0)
+        code = 124 if expired else (125 if self.guard_reason else self.proc.returncode)
+        return code, "".join(lines), "", expired
+
     def wait_and_collect(self, timeout_s: float | None = None) -> tuple[int, str, str, bool]:
         """Wait for single-owner stdin delivery and process completion; bounded drain on timeout."""
         try:
             if self._stdin_thread is not None:
                 self._stdin_thread.join(timeout=timeout_s)
+            if self.stdout_guard is not None:
+                return self._collect_guarded(timeout_s)
             stdout, stderr = self.proc.communicate(timeout=timeout_s)
             return self.proc.returncode, stdout or "", "" if self.suppress_stderr else (stderr or ""), False
         except subprocess.TimeoutExpired:

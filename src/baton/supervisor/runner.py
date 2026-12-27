@@ -62,6 +62,7 @@ from baton.store import InvariantViolationError, SQLiteTreeStore
 from baton.supervisor import ExecutionResult
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
 from baton.supervisor.job_windows import ManagedProcessTree
+from baton.supervisor.dsh_guard import DshCommandGuard
 from baton.supervisor.locks import FileMutex
 from baton.worktree import GitWorktreeError, GitWorktreeManager, MergeResult
 from baton.resilience import is_provider_quota_exhausted
@@ -153,8 +154,9 @@ def _compose_effective_prompt(
         )
     write_rule = (
         "Edit/create files directly in your current working directory (isolated Git Worktree). "
-        "Do NOT touch `.git` or run `git commit`, and do NOT loop running verify_cmd/pytest repeatedly; "
-        "Baton Runtime auto-commits clean work on exit 0 and runs verify_cmd in Merge Buffer Gate 4."
+        "Do NOT touch `.git` or run git commands. Baton Runtime auto-commits clean work on exit 0 "
+        "and runs verify_cmd in Merge Buffer Gate 4. Leave builds, tests and verification to the parent "
+        "unless the task explicitly assigns you a test run. Do not run the gate yourself."
         if node.contract.write_mode == WriteMode.WORKTREE_WRITE
         else "This is a READ-ONLY task: do NOT modify any files."
     )
@@ -167,6 +169,9 @@ def _compose_effective_prompt(
         f"- verify_cmd: {verify_str}\n"
         f"- rule_delegation: {delegation_rule}\n"
         f"- rule_workspace: {write_rule}\n"
+        "- Search symbols first, read only relevant ranges and keep results short. "
+        "If an environment failure repeats, stop and report the blocker to the parent. "
+        "Never change permissions or settings to work around it.\n"
         "[TASK]\n"
     )
     return header + raw_prompt
@@ -757,6 +762,10 @@ class TreeRuntime:
         p_bytes = len(prompt.encode("utf-8")) if prompt is not None else recorded_prompt_bytes
         start = time.monotonic()
         try:
+            node = self.store.get_node(run_id, node_id)
+            if (node and node.model in (ModelKind.DSH, ModelKind.DSH_PRO)
+                    and tree.suppress_stderr is True):
+                tree.stdout_guard = DshCommandGuard()
             exit_code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
         except BaseException:
             if tree.is_running():
@@ -778,7 +787,13 @@ class TreeRuntime:
         duration_ms: int, exit_code: int, stdout: str, stderr: str, timed_out: bool,
     ) -> ExecutionResult:
         measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
-        clean_stdout = extract_provider_final_text(stdout)
+        stopped = getattr(tree, "guard_reason", None)
+        if isinstance(stopped, str) and not timed_out:
+            exit_code = 125
+            clean_stdout = f"{stopped}; worker stopped. Inspect preserved worktree before retrying."
+        else:
+            stopped = None
+            clean_stdout = extract_provider_final_text(stdout)
         out_bytes = len(clean_stdout.encode("utf-8"))
         node = self.store.get_node(run_id, node_id)
         cancelled = node is not None and node.status == NodeStatus.CANCELLED
@@ -804,7 +819,7 @@ class TreeRuntime:
                     run_id,
                     node_id,
                     NodeStatus.FAILED,
-                    reason=f"exit={exit_code}, timed_out={timed_out}",
+                    reason=stopped or f"exit={exit_code}, timed_out={timed_out}",
                 )
 
             if cancelled or exit_code != 0 or timed_out:
@@ -1664,7 +1679,8 @@ class TreeRuntime:
         meta = self.store.get_run_meta(run_id)
         node = self.store.get_node(run_id, node_id)
         if (not meta or not node or node.status != NodeStatus.FAILED or node.model == ModelKind.MOCK
-                or exec_res.cancelled or exec_res.timed_out):
+                or exec_res.cancelled or exec_res.timed_out
+                or (exec_res.exit_code == 125 and exec_res.stdout_tail.startswith("repeated_environment_error:"))):
             return None
         kind = classify_provider_error(
             node.model, exec_res.exit_code, exec_res.stdout_tail, exec_res.stderr_tail,
