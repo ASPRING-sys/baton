@@ -27,6 +27,7 @@ from baton.models import (
     NodeRole,
     WriteMode,
 )
+from baton.python_env import apply_worker_python_env
 from baton.resilience import is_provider_quota_exhausted
 
 CODEX_STRIP_ENV_VARS: tuple[str, ...] = (
@@ -169,6 +170,7 @@ def _inject_atree_env(
 ) -> dict[str, str]:
     # A model selection belongs to this invocation, never to nested baton commands.
     out = {k: v for k, v in env.items() if k.upper() != "BATON_MODEL_OVERRIDE"}
+    out = apply_worker_python_env(worktree_path, out)
     out["BATON_RUN_ID"] = node.run_id
     out["BATON_NODE_ID"] = node.node_id
     out["BATON_ROLE"] = node.role.value
@@ -202,7 +204,16 @@ class MockAdapter:
         env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
         src_root = str(Path(__file__).resolve().parents[2])
         existing_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = f"{src_root}{os.pathsep}{existing_pp}" if existing_pp else src_root
+        if existing_pp:
+            existing_norm = {
+                os.path.normcase(os.path.normpath(p))
+                for p in existing_pp.split(os.pathsep)
+                if p
+            }
+            if os.path.normcase(os.path.normpath(src_root)) not in existing_norm:
+                env["PYTHONPATH"] = f"{existing_pp}{os.pathsep}{src_root}"
+        else:
+            env["PYTHONPATH"] = src_root
         cmd = [sys.executable, "-B", "-m", "baton.supervisor.mock_worker"]
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
 
