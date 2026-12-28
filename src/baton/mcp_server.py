@@ -105,6 +105,23 @@ class BatonMCPServer:
                         "type": "string",
                         "description": "Optional explicit run ID.",
                     },
+                    "daemon": {
+                        "type": "boolean",
+                        "description": "Auto-arm detached takeover when omitted; true requires valid binding, false skips.",
+                    },
+                    "host_pid": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "description": "Long-lived host PID to authorize detached takeover after exit.",
+                    },
+                    "thread_id": {
+                        "type": "string",
+                        "description": "Codex thread UUID (defaults to CODEX_THREAD_ID for Codex root).",
+                    },
+                    "turn_id": {
+                        "type": "string",
+                        "description": "Codex turn UUID to bind.",
+                    },
                 },
                 "required": ["goal"],
                 "additionalProperties": False,
@@ -436,12 +453,15 @@ class BatonMCPServer:
         return report
 
     def _tool_init_run(self, args: dict[str, Any]) -> dict[str, Any]:
+        from baton.auto_monitor import arm_init_monitor, build_mcp_monitor_args
+
         goal = args.get("goal")
         if not goal or not isinstance(goal, str):
             raise ValueError("'goal' is required and must be a non-empty string")
-        root_agent_raw = args.get("root_agent") or "antigravity"
+        root_agent = resolve_target(str(args.get("root_agent") or "antigravity"))
         workflow_version = args.get("workflow_version") or f"v{__version__}"
         run_id = args.get("run_id")
+        monitor_args = build_mcp_monitor_args(args)
 
         git_info = GitWorktreeManager.ensure_git_repo(self.repo_root)
         cfg = load_global_config()
@@ -449,13 +469,14 @@ class BatonMCPServer:
         policy = cfg.to_run_policy(verify_timeout_s=args.get("verify_timeout_s"))
         handshake = rt.init_run(
             goal=goal,
-            root_agent=resolve_target(str(root_agent_raw)),
+            root_agent=root_agent,
             run_id=run_id,
             policy=policy,
             workflow_version=str(workflow_version),
         )
         payload = handshake.model_dump(mode="json")
         payload["git"] = git_info
+        arm_init_monitor(self.repo_root, handshake.run_id, handshake.root_agent, monitor_args, payload)
         return payload
 
     def _tool_tree(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -819,7 +840,7 @@ class BatonMCPServer:
                             "text": json.dumps(payload, ensure_ascii=False, default=str),
                         }
                     ],
-                    "isError": False,
+                    "isError": bool(isinstance(payload, dict) and payload.get("daemon_error")),
                 }
             except Exception as exc:
                 result = {
