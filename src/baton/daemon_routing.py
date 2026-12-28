@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from baton.models import ModelKind
+from baton.catalog import default_profile_for_provider
 
 _SKIPPED_MODELS: frozenset[ModelKind] = frozenset({ModelKind.HUMAN, ModelKind.MOCK})
 
@@ -18,7 +19,10 @@ def _codex_eligible(snapshot: dict) -> bool:
     return codex.get("state") == "ok" and codex.get("ordinary_allowed") is True
 
 
-def _antigravity_eligible(snapshot: dict) -> bool:
+def _antigravity_eligible(snapshot: dict, model: ModelKind = ModelKind.ANTIGRAVITY) -> bool:
+    profile = default_profile_for_provider(model)
+    if not profile or not profile.quota_group:
+        return False
     if not isinstance(snapshot, dict):
         return False
     agy = snapshot.get("agy")
@@ -28,20 +32,20 @@ def _antigravity_eligible(snapshot: dict) -> bool:
     if not isinstance(raw_groups, list):
         return False
 
-    gemini_groups: list[dict] = []
+    matching_groups: list[dict] = []
     for group in raw_groups:
         if not isinstance(group, dict):
             return False
         name = group.get("name")
         if not isinstance(name, str):
             return False
-        if name.casefold() == "gemini models":
-            gemini_groups.append(group)
+        if name.casefold() == profile.quota_group.casefold():
+            matching_groups.append(group)
 
-    if len(gemini_groups) != 1:
+    if len(matching_groups) != 1:
         return False
 
-    buckets = gemini_groups[0].get("buckets")
+    buckets = matching_groups[0].get("buckets")
     if not isinstance(buckets, list) or not buckets:
         return False
 
@@ -78,7 +82,7 @@ def candidate_models(
         seen.add(model)
         if model not in available or model in disallowed or _family(model) in families:
             continue
-        if model.harness == "agy" and not _antigravity_eligible(snapshot):
+        if model.harness == "agy" and not _antigravity_eligible(snapshot, model):
             continue
         if model.harness == "codex" and not _codex_eligible(snapshot):
             continue

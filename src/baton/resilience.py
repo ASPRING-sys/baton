@@ -12,6 +12,7 @@ except ImportError:  # Python 3.13 removed the AbstractSet alias.
 from pydantic import BaseModel, ConfigDict
 
 from baton.catalog import (
+    BUILTIN_PROFILES,
     default_profile_for_provider,
     to_thinking_tier,
     translate_effort,
@@ -85,41 +86,10 @@ def classify_provider_error(
     return "TASK_ERROR"
 
 
-CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
-    # Tier 1 (Heavy)
-    (ModelKind.CODEX, EffortLevel.HIGH): 1,
-    (ModelKind.CODEX, EffortLevel.XHIGH): 1,
-    (ModelKind.CODEX, EffortLevel.MAX): 1,
-    (ModelKind.CLAUDE, EffortLevel.HIGH): 1,
-    (ModelKind.CLAUDE, EffortLevel.XHIGH): 1,
-    (ModelKind.CLAUDE, EffortLevel.MAX): 1,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.HIGH): 1,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.MAX): 1,
-    (ModelKind.GEMINI, EffortLevel.HIGH): 1,
-    (ModelKind.GEMINI, EffortLevel.MAX): 1,
-    (ModelKind.ANTIGRAVITY, EffortLevel.HIGH): 1,
-    (ModelKind.ANTIGRAVITY, EffortLevel.XHIGH): 1,
-    (ModelKind.ANTIGRAVITY, EffortLevel.MAX): 1,
-    # Tier 2 (Standard)
-    (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
-    (ModelKind.CLAUDE, EffortLevel.MEDIUM): 2,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.LOW): 2,
-    (ModelKind.DSH, EffortLevel.HIGH): 2,
-    (ModelKind.DSH, EffortLevel.MAX): 2,
-    (ModelKind.GEMINI, EffortLevel.MEDIUM): 2,
-    (ModelKind.KIMI, EffortLevel.HIGH): 2,
-    (ModelKind.KIMI, EffortLevel.MEDIUM): 2,
-    (ModelKind.QWEN, EffortLevel.HIGH): 2,
-    (ModelKind.ANTIGRAVITY, EffortLevel.MEDIUM): 2,
-    # Tier 3 (Fast)
-    (ModelKind.DSH, EffortLevel.LOW): 3,
-    (ModelKind.CODEX, EffortLevel.LOW): 3,
-    (ModelKind.CLAUDE, EffortLevel.LOW): 3,
-    (ModelKind.QWEN, EffortLevel.LOW): 3,
-    (ModelKind.QWEN, EffortLevel.MEDIUM): 3,
-    (ModelKind.KIMI, EffortLevel.LOW): 3,
-    (ModelKind.GEMINI, EffortLevel.LOW): 3,
-    (ModelKind.ANTIGRAVITY, EffortLevel.LOW): 3,
+CAPABILITY_TIERS = {
+    (profile.provider, effort): tier
+    for profile in BUILTIN_PROFILES
+    for effort, tier in profile.capabilities.items()
 }
 
 FallbackStrategy = Literal[
@@ -129,27 +99,8 @@ FallbackStrategy = Literal[
     "EXHAUSTED_NO_CANDIDATE",
 ]
 
-_ELIGIBLE_MODELS = (
-    ModelKind.CODEX,
-    ModelKind.CLAUDE,
-    ModelKind.DEEPSEEK_V4_PRO,
-    ModelKind.DSH,
-    ModelKind.QWEN,
-    ModelKind.KIMI,
-    ModelKind.GEMINI,
-    ModelKind.ANTIGRAVITY,
-)
-
-_MODEL_PREF: dict[ModelKind, int] = {
-    ModelKind.ANTIGRAVITY: 0,
-    ModelKind.CLAUDE: 1,
-    ModelKind.CODEX: 2,
-    ModelKind.DEEPSEEK_V4_PRO: 3,
-    ModelKind.KIMI: 4,
-    ModelKind.QWEN: 5,
-    ModelKind.GEMINI: 6,
-    ModelKind.DSH: 7,
-}
+_MODEL_PREF = {p.provider: p.preference for p in BUILTIN_PROFILES if p.capabilities}
+_ELIGIBLE_MODELS = frozenset(_MODEL_PREF)
 
 _EFFORT_STRENGTH: dict[EffortLevel, int] = {
     EffortLevel.MAX: 4,
@@ -202,10 +153,8 @@ def select_handoff_candidate(
     allow_downgrade_manager: bool = False,
 ) -> FallbackDecision:
     del write_mode
-    eff = failed_effort or (
-        EffortLevel.LOW if failed_model == ModelKind.DSH else EffortLevel.HIGH
-    )
     failed_profile = default_profile_for_provider(failed_model)
+    eff = failed_effort or (failed_profile and failed_profile.default_effort) or EffortLevel.HIGH
     failed_tier = CAPABILITY_TIERS.get((failed_model, eff), failed_profile.tier if failed_profile else 2)
 
     eligible = [

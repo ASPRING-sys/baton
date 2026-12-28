@@ -20,6 +20,7 @@ import base64
 import binascii
 import inspect
 import json
+from baton.registry import DATA
 import os
 import re
 import shlex
@@ -1043,7 +1044,7 @@ class MediaExecutor:
                 f"http provider {config.name!r} has no endpoint configured",
             )
         payload: dict[str, Any] = {
-            "model": request.model or config.model or "gpt-image-1",
+            "model": request.model or config.model or DATA["media_defaults"][config.kind],
             "prompt": request.prompt,
             "n": 1,
             "response_format": "b64_json",

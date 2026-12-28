@@ -15,6 +15,7 @@ from typing import Any, Collection, Literal, Mapping, Sequence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from baton.models import EffortLevel, ModelKind
+from baton.registry import PROFILES
 
 ThinkingTier = Literal["fast", "balanced", "deep", "extreme"]
 CANONICAL_THINKING_TIERS: tuple[ThinkingTier, ...] = (
@@ -31,7 +32,6 @@ _LOW = EffortLevel.LOW
 _MEDIUM = EffortLevel.MEDIUM
 _HIGH = EffortLevel.HIGH
 _XHIGH = EffortLevel.XHIGH
-_MAX = EffortLevel.MAX
 
 _FIXED_EFFORT_MAP: dict[ThinkingTier, EffortLevel | None] = {
     "fast": None,
@@ -58,6 +58,16 @@ class ComputeProfile(BaseModel):
     effort_map: dict[ThinkingTier, EffortLevel | None]
     default_effort: EffortLevel | None = None
     aliases: tuple[str, ...] = ()
+    model_format: Literal["{model}", "{model}-{effort}"] = "{model}"
+    switch: str | None = None
+    limit: str | None = None
+    limit_label: str | None = None
+    quota_group: str | None = None
+    override_env: str | None = None
+    capabilities: dict[EffortLevel, Literal[1, 2, 3]] = Field(default_factory=dict)
+    weights: dict[str, float] = Field(default_factory=dict)
+    preference: int = 99
+    probe_preference: int = 99
 
     @model_validator(mode="after")
     def _validate_effort_contract(self) -> ComputeProfile:
@@ -89,6 +99,14 @@ class ComputeProfile(BaseModel):
             return ModelKind(self.profile_id)
         return self.provider
 
+    def invocation_model(self, effort: EffortLevel, override: str | None = None) -> str:
+        model = override or self.provider_model_arg
+        if not model:
+            raise ValueError(f"No model selector for {self.profile_id!r}")
+        if model.endswith(tuple(f"-{level.value}" for level in EffortLevel)):
+            return model
+        return self.model_format.format(model=model, effort=effort.value)
+
     @property
     def display_name(self) -> str:
         return f"{self.harness} / {self.model_name}"
@@ -100,189 +118,27 @@ class ComputeProfile(BaseModel):
         return "fixed (no effort flag)"
 
 
-BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
-    ComputeProfile(
-        profile_id="dsh/deepseek-v4-pro",
-        harness="dsh",
-        model_name="DeepSeek-V4-Pro",
-        provider=ModelKind.DEEPSEEK_V4_PRO,
-        provider_model_arg="deepseek-v4-pro",
-        tier=1,
-        billing="payg",
-        supported_efforts=(_LOW, _HIGH, _MAX),
-        effort_map={"fast": _LOW, "balanced": _LOW, "deep": _HIGH, "extreme": _MAX},
-        default_effort=_HIGH,
-        aliases=("dsh_pro", "v4-pro", "v4pro"),
-    ),
-    ComputeProfile(
-        profile_id="dsh/deepseek-v4.1-flash",
-        harness="dsh",
-        model_name="DeepSeek-V4.1-Flash",
-        provider=ModelKind.DSH,
-        tier=2,
-        billing="payg",
-        supported_efforts=(_LOW, _HIGH, _MAX),
-        effort_map={"fast": _LOW, "balanced": _LOW, "deep": _HIGH, "extreme": _MAX},
-        default_effort=_LOW,
-        aliases=("dsh", "v4.1-flash", "flash"),
-    ),
-    ComputeProfile(
-        profile_id="codex/gpt-6.3-astra",
-        harness="codex",
-        model_name="GPT-6.3-Astra",
-        provider=ModelKind.CODEX,
-        tier=1,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _XHIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _XHIGH},
-        default_effort=_HIGH,
-        aliases=("codex", "gpt-6.3-astra", "astra"),
-    ),
-    ComputeProfile(
-        profile_id="codex/gpt-6.2-sol",
-        harness="codex",
-        model_name="GPT-6.2-Sol",
-        provider=ModelKind.CODEX,
-        provider_model_arg="gpt-6.2-sol",
-        tier=2,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _XHIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _XHIGH},
-        default_effort=_MEDIUM,
-        aliases=("gpt-6.2-sol", "sol"),
-    ),
-    ComputeProfile(
-        profile_id="claude/claude-opus",
-        harness="claude",
-        model_name="Claude-Opus",
-        provider=ModelKind.CLAUDE,
-        tier=1,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _MAX),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _MAX},
-        default_effort=_HIGH,
-        aliases=("claude", "opus"),
-    ),
-    ComputeProfile(
-        profile_id="gemini/gemini-cli",
-        harness="gemini",
-        model_name="Gemini-CLI",
-        provider=ModelKind.GEMINI,
-        tier=1,
-        billing="payg",
-        supported_efforts=(),
-        effort_map=dict(_FIXED_EFFORT_MAP),
-        default_effort=None,
-        aliases=("gemini",),
-    ),
-    ComputeProfile(
-        profile_id="kimi/kimi-code",
-        harness="kimi",
-        model_name="Kimi-Code",
-        provider=ModelKind.KIMI,
-        tier=2,
-        supported_efforts=(),
-        effort_map=dict(_FIXED_EFFORT_MAP),
-        default_effort=None,
-        aliases=("kimi",),
-    ),
-    ComputeProfile(
-        profile_id="qwen/qwen-code",
-        harness="qwen",
-        model_name="Qwen-Code",
-        provider=ModelKind.QWEN,
-        tier=2,
-        supported_efforts=(),
-        effort_map=dict(_FIXED_EFFORT_MAP),
-        default_effort=None,
-        aliases=("qwen",),
-    ),
-    ComputeProfile(
-        profile_id="agy/gemini-4-neon",
-        harness="agy",
-        model_name="Gemini-4-Neon",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="gemini-4-neon",
-        tier=1,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _XHIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _XHIGH},
-        default_effort=_HIGH,
-        aliases=("agy", "antigravity", "neon", "gemini-neon", "gemini-4-neon"),
-    ),
-    ComputeProfile(
-        profile_id="agy/gemini-4-carbon",
-        harness="agy",
-        model_name="Gemini-4-Carbon",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="gemini-4-carbon",
-        tier=1,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _HIGH},
-        default_effort=_HIGH,
-        aliases=("carbon", "gemini-carbon", "gemini-4-carbon"),
-    ),
-    ComputeProfile(
-        profile_id="agy/claude-opus-5.5",
-        harness="agy",
-        model_name="Claude-Opus-5.5",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="claude-opus-5-5",
-        tier=1,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _HIGH},
-        default_effort=_HIGH,
-        aliases=("opus-5.5", "agy-opus", "claude-opus-5.5"),
-    ),
-    ComputeProfile(
-        profile_id="agy/claude-sonnet-5.5",
-        harness="agy",
-        model_name="Claude-Sonnet-5.5",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="claude-sonnet-5-5",
-        tier=2,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _HIGH},
-        default_effort=_MEDIUM,
-        aliases=("sonnet-5.5", "agy-sonnet", "claude-sonnet-5.5"),
-    ),
-    ComputeProfile(
-        profile_id="agy/gemini-helium",
-        harness="agy",
-        model_name="Gemini-Helium",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="gemini-helium",
-        tier=2,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _XHIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _XHIGH},
-        default_effort=_MEDIUM,
-        aliases=("helium", "gemini-helium"),
-    ),
-    ComputeProfile(
-        profile_id="agy/gemini-4-hydrogen",
-        harness="agy",
-        model_name="Gemini-4-Hydrogen",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="gemini-4-hydrogen",
-        tier=3,
-        supported_efforts=(_LOW, _MEDIUM, _HIGH, _XHIGH),
-        effort_map={"fast": _LOW, "balanced": _MEDIUM, "deep": _HIGH, "extreme": _XHIGH},
-        default_effort=_LOW,
-        aliases=("hydrogen", "gemini-hydrogen", "gemini-4-hydrogen"),
-    ),
-)
+def _native_profile(key: str, spec: dict) -> ComputeProfile:
+    harness, _, model = key.partition("/")
+    row = dict(spec)
+    row.pop("key")
+    row.pop("stable_aliases", None)
+    if not model or harness != row["harness"]:
+        raise ValueError(f"Inconsistent native profile: {key!r}")
+    if row.get("provider_model_arg") == "{model}":
+        row["provider_model_arg"] = model
+    row.setdefault("provider", key)
+    return ComputeProfile(profile_id=key, **row)
 
-BUILTIN_MEDIA_PROFILES: tuple[ComputeProfile, ...] = (
-    ComputeProfile(
-        profile_id="agy/nano-banana",
-        harness="agy",
-        model_name="Nano-Banana (Image)",
-        provider=ModelKind.ANTIGRAVITY,
-        provider_model_arg="nano-banana",
-        tier=1,
-        modality="image",
-        supported_efforts=(),
-        effort_map=dict(_FIXED_EFFORT_MAP),
-        default_effort=None,
-        aliases=("nano-banana", "agy-image", "image"),
-    ),
-)
+
+_NATIVE = tuple(_native_profile(key, spec) for key, spec in PROFILES.items())
+BUILTIN_PROFILES = tuple(p for p in _NATIVE if p.modality == "code")
+BUILTIN_MEDIA_PROFILES = tuple(p for p in _NATIVE if p.modality != "code")
+
+
+def native_default(provider: ModelKind) -> ComputeProfile:
+    return next(p for p in BUILTIN_PROFILES if p.provider == provider)
+
 
 def default_profile_for_provider(provider: ModelKind) -> ComputeProfile | None:
     for profile in BUILTIN_PROFILES:
@@ -330,6 +186,8 @@ def _custom_profile_from_spec(name: str, spec: Any) -> ComputeProfile:
         model_name=model,
         provider=ModelKind(profile_id),
         provider_model_arg=row.model or model,
+        model_format=row.model_format or (native.model_format if native else "{model}"),
+        quota_group=row.quota_group or (native.quota_group if native else None),
         tier=row.tier,
         billing=row.billing,
         supported_efforts=native.supported_efforts if native else (tuple(EffortLevel) if accepts_effort else ()),
@@ -365,7 +223,7 @@ def validate_assignment(target: ModelKind, *, root: bool) -> None:
     """Validate new assignments before changing the run, independently of history reads."""
     if (root and target == ModelKind.MOCK) or (not root and target == ModelKind.HUMAN):
         raise ValueError(f"Invalid {'root' if root else 'worker'} target {target.value!r}")
-    if "/" not in target.value or target == ModelKind.DEEPSEEK_V4_PRO:
+    if "/" not in target.value or any(p.provider == target for p in BUILTIN_PROFILES):
         return
     from baton.config import load_global_config
 

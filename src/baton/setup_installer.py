@@ -11,6 +11,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
+from baton.registry import default_target
+
 PACKAGED_ROOT_SKILL_MD: str = """---
 name: baton-root
 description: Chat-First 总负责人薄协议。当用户在任意本地项目目录（含新建空目录）中要求用 Baton / 树形多 Agent / Worktree 隔离开发，或工作区已存在 .baton/active_session.json 时，自动接管总负责人并按全局配置调度本地所有可用 Agent CLI。
@@ -23,7 +25,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 ## 1. 一键自动接管（零配置冷启动）
 
 1. **自动探测环境与路由策略**：在当前工作区运行 `baton doctor --repo .`，读取：
-   - `available_models`（当前本机已安装且启用的注册目标，例如 `dsh`、`dsh/deepseek-v4-pro`、`codex`、`claude`、`qwen`、`kimi`、`gemini`、`mock`）；
+   - `available_models`（当前本机已安装且启用的注册目标，例如 `dsh`、`{heavy_target}`、`codex`、`claude`、`qwen`、`kimi`、`gemini`、`mock`）；
    - `disabled_by_config`（在 `~/.baton/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` 或 `claude` — **严禁擅自调用被关闭的模型**，除非用户明确要求通过 `baton config --enable-codex` / `--enable-claude` 开启）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
    - 按任务复杂度、可用性和推荐路由直接选模型，无需用户点名。推荐 antigravity 时用 `--model antigravity` 调用 agy 的 Gemini（agy Gemini 即 antigravity），`--model gemini` 对应独立 Gemini CLI。明确的用户选择和已禁用的模型设置优先。
@@ -40,7 +42,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
    - 执行 `baton init-run` 后当前 Harness 即为 Root。若用户要求自主续跑，使用分离式守护进程（detached daemon）在后台观察并接管，不要前台阻塞：
      - Codex 宿主：运行 `baton daemon start --repo . --takeover`；默认读取环境变量 `CODEX_THREAD_ID` 绑定当前线程，并自动绑定最近一个活跃轮次，也可显式传入 `--turn-id <UUID>` 绑定指定 turn。
      - 其他宿主：必须附加 `--host-pid <actual long-lived host PID>`，仅在该真实长生命周期宿主进程确认退出后才授权接管；严禁绑定临时 shell 进程或猜测 PID。
-   - 可选使用 `--targets antigravity,dsh/deepseek-v4-pro` 限制允许的继任模型。
+   - 可选使用 `--targets antigravity,{heavy_target}` 限制允许的继任模型。
    - 使用 `baton daemon status --repo .` 查看守护进程状态，`baton daemon stop --repo .` 停止守护进程；仅监控时可用 `baton daemon watch --repo .`。
    - 任何时刻只允许存在一个 Root：新的宿主在接管前必须检查实时 `root_agent`，且绝不可与正在运行的 takeover 竞争，不得再启动第二个 Root。
    - 普通启动与日常监控绝不触发推理调用；只有显式 `--takeover` 且满足确认的失败/退出条件时才允许执行接管推理。
@@ -60,7 +62,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex / Claude 支持 `low|medium|high|xhigh|max`；DSH 仅支持 `low|high|max`）。
 2. **派发与交接**：
    - 派发：`baton spawn --repo . --parent <id> --node-id n-<id> --role manager|leaf --model <m> --effort <e> ...`；
-   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh/deepseek-v4-pro --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
+   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model {heavy_target} --to-effort high --reason QUOTA_EXHAUSTED --resume`（也可换成 `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`）。
    - 遇到进程崩溃、用户要求切换 Root 模型或 Root 模型额度耗尽时，使用 `baton resume --repo . --run-id <run_id> --root-agent <actual_cli> --expect-root <previous_cli>` 清理残留锁并恢复运行（默认清理锁，可用 `--no-clean-locks` 跳过）；确认因额度耗尽换帅时加 `--reason QUOTA_EXHAUSTED`，恢复后用 `baton tree` 与 `baton report` 核对状态。
 3. **监控、异常与剪枝**：
    - 局部纠偏/重规划：`baton prune --repo . --node <id> --action REPLAN`；
@@ -79,7 +81,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      - **Token 效率指标与跨版本趋势对比**（`Workflow Efficiency Trend`，验证“越用越省”飞轮效果）；
      - 明确询问用户是否确认执行 `baton finalize` 合入主分支。
    - **仅在用户明确确认后**，执行 `baton finalize --repo .` 将已验收的 `root/buffer` 合入主分支。成功后默认清理本次已合入的工作树及临时分支。用户要求保留时加 `--keep-worktrees`。如返回 `cleanup_warnings`，说明哪些节点未完全清理。
-"""
+""".replace("{heavy_target}", default_target("heavy"))
 
 _HARNESS_SUBDIRS: tuple[str, ...] = (".agents", ".claude", ".codex")
 

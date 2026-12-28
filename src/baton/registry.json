@@ -1,0 +1,579 @@
+{
+  "profiles": {
+    "dsh/deepseek-v4-pro": {
+      "key": "premium",
+      "harness": "dsh",
+      "model_name": "DeepSeek-V4-Pro",
+      "provider_model_arg": "{model}",
+      "tier": 1,
+      "billing": "payg",
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "low",
+        "deep": "high",
+        "extreme": "max"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "dsh_pro",
+        "v4-pro",
+        "v4pro"
+      ],
+      "switch": "dsh_pro_enabled",
+      "limit": "max_parallel_dsh_pro",
+      "override_env": "BATON_DSH_PRO_MODEL",
+      "capabilities": {
+        "high": 1,
+        "max": 1,
+        "low": 2
+      },
+      "weights": {
+        "low": 1.5,
+        "high": 3.0,
+        "max": 5.0,
+        "default": 3.0
+      },
+      "preference": 3,
+      "probe_preference": 0,
+      "stable_aliases": [
+        "dsh_pro"
+      ],
+      "limit_label": "DSH"
+    },
+    "dsh/deepseek-v4.1-flash": {
+      "key": "dsh",
+      "harness": "dsh",
+      "model_name": "DeepSeek-V4.1-Flash",
+      "provider": "dsh",
+      "tier": 2,
+      "billing": "payg",
+      "supported_efforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "low",
+        "deep": "high",
+        "extreme": "max"
+      },
+      "default_effort": "low",
+      "aliases": [
+        "dsh",
+        "v4.1-flash",
+        "flash"
+      ],
+      "limit": "max_parallel_dsh",
+      "capabilities": {
+        "high": 2,
+        "max": 2,
+        "low": 3
+      },
+      "weights": {
+        "low": 0.3,
+        "high": 1.0,
+        "max": 2.5,
+        "default": 1.0
+      },
+      "preference": 7,
+      "probe_preference": 6,
+      "stable_aliases": [
+        "dsh"
+      ],
+      "limit_label": "DSH"
+    },
+    "codex/gpt-6.3-astra": {
+      "key": "codex",
+      "harness": "codex",
+      "model_name": "GPT-6.3-Astra",
+      "provider": "codex",
+      "tier": 1,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "xhigh"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "codex",
+        "gpt-6.3-astra",
+        "astra"
+      ],
+      "limit": "max_parallel_codex",
+      "capabilities": {
+        "high": 1,
+        "xhigh": 1,
+        "max": 1,
+        "medium": 2,
+        "low": 3
+      },
+      "weights": {
+        "low": 2.0,
+        "medium": 5.0,
+        "high": 10.0,
+        "xhigh": 16.0,
+        "max": 24.0,
+        "default": 5.0
+      },
+      "preference": 2,
+      "probe_preference": 2,
+      "stable_aliases": [
+        "codex"
+      ],
+      "limit_label": "Codex"
+    },
+    "codex/gpt-6.2-sol": {
+      "key": "gpt-6.2-sol",
+      "harness": "codex",
+      "model_name": "GPT-6.2-Sol",
+      "provider": "codex",
+      "provider_model_arg": "{model}",
+      "tier": 2,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "xhigh"
+      },
+      "default_effort": "medium",
+      "aliases": [
+        "gpt-6.2-sol",
+        "sol"
+      ]
+    },
+    "claude/claude-opus": {
+      "key": "claude",
+      "harness": "claude",
+      "model_name": "Claude-Opus",
+      "provider": "claude",
+      "tier": 1,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "max"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "max"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "claude",
+        "opus"
+      ],
+      "capabilities": {
+        "high": 1,
+        "xhigh": 1,
+        "max": 1,
+        "medium": 2,
+        "low": 3
+      },
+      "weights": {
+        "low": 2.0,
+        "medium": 5.0,
+        "high": 10.0,
+        "xhigh": 16.0,
+        "max": 24.0,
+        "default": 8.0
+      },
+      "preference": 1,
+      "probe_preference": 1
+    },
+    "gemini/gemini-cli": {
+      "key": "gemini",
+      "harness": "gemini",
+      "model_name": "Gemini-CLI",
+      "provider": "gemini",
+      "tier": 1,
+      "billing": "payg",
+      "effort_map": {
+        "fast": null,
+        "balanced": null,
+        "deep": null,
+        "extreme": null
+      },
+      "aliases": [
+        "gemini"
+      ],
+      "capabilities": {
+        "high": 1,
+        "max": 1,
+        "medium": 2,
+        "low": 3
+      },
+      "weights": {
+        "low": 1.0,
+        "medium": 2.5,
+        "high": 5.0,
+        "default": 2.5
+      },
+      "preference": 6,
+      "probe_preference": 3
+    },
+    "kimi/kimi-code": {
+      "key": "kimi",
+      "harness": "kimi",
+      "model_name": "Kimi-Code",
+      "provider": "kimi",
+      "tier": 2,
+      "effort_map": {
+        "fast": null,
+        "balanced": null,
+        "deep": null,
+        "extreme": null
+      },
+      "aliases": [
+        "kimi"
+      ],
+      "capabilities": {
+        "high": 2,
+        "medium": 2,
+        "low": 3
+      },
+      "weights": {
+        "low": 0.5,
+        "medium": 1.2,
+        "high": 2.5,
+        "default": 1.2
+      },
+      "preference": 4,
+      "probe_preference": 4
+    },
+    "qwen/qwen-code": {
+      "key": "qwen",
+      "harness": "qwen",
+      "model_name": "Qwen-Code",
+      "provider": "qwen",
+      "tier": 2,
+      "effort_map": {
+        "fast": null,
+        "balanced": null,
+        "deep": null,
+        "extreme": null
+      },
+      "aliases": [
+        "qwen"
+      ],
+      "capabilities": {
+        "high": 2,
+        "low": 3,
+        "medium": 3
+      },
+      "weights": {
+        "low": 0.3,
+        "medium": 0.8,
+        "high": 1.5,
+        "default": 0.8
+      },
+      "preference": 5,
+      "probe_preference": 5
+    },
+    "agy/gemini-4-neon": {
+      "key": "antigravity",
+      "harness": "agy",
+      "model_name": "Gemini-4-Neon",
+      "provider": "antigravity",
+      "provider_model_arg": "{model}",
+      "tier": 1,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "xhigh"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "agy",
+        "antigravity",
+        "neon",
+        "gemini-neon",
+        "gemini-4-neon"
+      ],
+      "model_format": "{model}-{effort}",
+      "capabilities": {
+        "high": 1,
+        "xhigh": 1,
+        "max": 1,
+        "medium": 2,
+        "low": 3
+      },
+      "weights": {
+        "default": 4.0
+      },
+      "preference": 0,
+      "probe_preference": 1,
+      "stable_aliases": [
+        "agy",
+        "antigravity"
+      ],
+      "quota_group": "Gemini Models"
+    },
+    "agy/gemini-4-carbon": {
+      "key": "carbon",
+      "harness": "agy",
+      "model_name": "Gemini-4-Carbon",
+      "provider": "antigravity",
+      "provider_model_arg": "{model}",
+      "tier": 1,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "high"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "carbon",
+        "gemini-carbon",
+        "gemini-4-carbon"
+      ],
+      "model_format": "{model}-{effort}",
+      "quota_group": "Gemini Models"
+    },
+    "agy/claude-opus-5.5": {
+      "key": "opus-5.5",
+      "harness": "agy",
+      "model_name": "Claude-Opus-5.5",
+      "provider": "antigravity",
+      "provider_model_arg": "claude-opus-5-5",
+      "tier": 1,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "high"
+      },
+      "default_effort": "high",
+      "aliases": [
+        "opus-5.5",
+        "agy-opus",
+        "claude-opus-5.5"
+      ],
+      "model_format": "{model}-{effort}",
+      "quota_group": "Claude Models"
+    },
+    "agy/claude-sonnet-5.5": {
+      "key": "sonnet-5.5",
+      "harness": "agy",
+      "model_name": "Claude-Sonnet-5.5",
+      "provider": "antigravity",
+      "provider_model_arg": "claude-sonnet-5-5",
+      "tier": 2,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "high"
+      },
+      "default_effort": "medium",
+      "aliases": [
+        "sonnet-5.5",
+        "agy-sonnet",
+        "claude-sonnet-5.5"
+      ],
+      "model_format": "{model}-{effort}",
+      "quota_group": "Claude Models"
+    },
+    "agy/gemini-helium": {
+      "key": "helium",
+      "harness": "agy",
+      "model_name": "Gemini-Helium",
+      "provider": "antigravity",
+      "provider_model_arg": "{model}",
+      "tier": 2,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "xhigh"
+      },
+      "default_effort": "medium",
+      "aliases": [
+        "helium",
+        "gemini-helium"
+      ],
+      "model_format": "{model}-{effort}",
+      "quota_group": "Gemini Models"
+    },
+    "agy/gemini-4-hydrogen": {
+      "key": "hydrogen",
+      "harness": "agy",
+      "model_name": "Gemini-4-Hydrogen",
+      "provider": "antigravity",
+      "provider_model_arg": "{model}",
+      "tier": 3,
+      "supported_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "effort_map": {
+        "fast": "low",
+        "balanced": "medium",
+        "deep": "high",
+        "extreme": "xhigh"
+      },
+      "default_effort": "low",
+      "aliases": [
+        "hydrogen",
+        "gemini-hydrogen",
+        "gemini-4-hydrogen"
+      ],
+      "model_format": "{model}-{effort}",
+      "quota_group": "Gemini Models"
+    },
+    "agy/nano-banana": {
+      "key": "nano-banana",
+      "harness": "agy",
+      "model_name": "Nano-Banana (Image)",
+      "provider": "antigravity",
+      "provider_model_arg": "{model}",
+      "tier": 1,
+      "modality": "image",
+      "effort_map": {
+        "fast": null,
+        "balanced": null,
+        "deep": null,
+        "extreme": null
+      },
+      "aliases": [
+        "nano-banana",
+        "agy-image",
+        "image"
+      ]
+    }
+  },
+  "routing": {
+    "subscription_heavy": [
+      "antigravity",
+      "codex",
+      "claude",
+      "premium",
+      "gemini",
+      "kimi",
+      "qwen",
+      "dsh"
+    ],
+    "subscription_standard": [
+      "antigravity",
+      "codex",
+      "claude",
+      "kimi",
+      "qwen",
+      "dsh",
+      "premium",
+      "gemini"
+    ],
+    "bulk_payg": [
+      "dsh",
+      "qwen",
+      "kimi",
+      "antigravity",
+      "codex",
+      "claude",
+      "premium",
+      "gemini"
+    ],
+    "preserve_heavy": [
+      "premium",
+      "codex",
+      "antigravity",
+      "dsh",
+      "claude",
+      "gemini",
+      "kimi",
+      "qwen"
+    ],
+    "preserve_leaf": [
+      "dsh",
+      "premium",
+      "codex",
+      "antigravity",
+      "claude",
+      "gemini",
+      "kimi",
+      "qwen"
+    ],
+    "preserve_fallback": [
+      "premium",
+      "dsh",
+      "claude",
+      "antigravity",
+      "codex",
+      "gemini",
+      "kimi",
+      "qwen"
+    ],
+    "daemon": [
+      "antigravity",
+      "premium",
+      "codex",
+      "dsh"
+    ],
+    "defaults": {
+      "heavy": "premium",
+      "leaf": "dsh",
+      "audit": "antigravity",
+      "watch": "antigravity"
+    }
+  },
+  "legacy_ids": {
+    "dsh_pro": "dsh/deepseek-v4-pro",
+    "v4pro": "dsh/deepseek-v4-pro",
+    "v4-pro": "dsh/deepseek-v4-pro",
+    "deepseek-v4-pro": "dsh/deepseek-v4-pro"
+  },
+  "media_defaults": {
+    "http_openai_image": "gpt-image-1"
+  }
+}

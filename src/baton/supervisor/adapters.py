@@ -19,6 +19,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from baton.catalog import native_default
+from baton.registry import LEGACY_IDS
 from baton.models import (
     AgentNode,
     DSH_SUPPORTED_EFFORTS,
@@ -44,7 +46,7 @@ DSH_PROFILE_FILES: dict[EffortLevel, str] = {
     EffortLevel.MAX: "account-max.yml",
 }
 
-DEFAULT_DSH_PRO_MODEL = "deepseek-v4-pro"
+DEFAULT_DSH_PRO_MODEL = LEGACY_IDS["dsh_pro"].partition("/")[2]
 _DSH_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
@@ -239,6 +241,7 @@ class CodexAdapter:
 
     def __init__(self, codex_cmd: Path | None = None) -> None:
         self.codex_cmd = _resolve_codex_cmd(codex_cmd)
+        self.model_id = native_default(ModelKind.CODEX).provider_model_arg
 
     def prepare(
         self,
@@ -260,7 +263,7 @@ class CodexAdapter:
         )
 
         env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
-        override = self.model_id or (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
+        override = (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip() or self.model_id
         # Mandatory 5 process-local environment resets (case-insensitive on Windows)
         strip_upper = {k.upper() for k in CODEX_STRIP_ENV_VARS}
         for existing_key in list(env.keys()):
@@ -446,7 +449,7 @@ class DshAdapter:
 
 
 class DshProAdapter(DshAdapter):
-    """Thin compatibility wrapper defaulting DshAdapter to DeepSeek-V4-Pro."""
+    """Legacy import retained for old Python clients."""
 
     name = "dsh_pro"
     default_effort: EffortLevel = EffortLevel.HIGH
@@ -622,6 +625,7 @@ class AgyCliAdapter:
 
     def __init__(self, agy_cmd: Path | None = None) -> None:
         self.agy_cmd = _resolve_agy_cmd(agy_cmd)
+        self.profile = native_default(ModelKind.ANTIGRAVITY)
 
     def prepare(
         self,
@@ -641,14 +645,10 @@ class AgyCliAdapter:
         env = _inject_atree_env(
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
-        base_model = (
-            self.model_id or (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
-            or "gemini-4-neon"
-        )
-        if base_model.endswith(("-low", "-medium", "-high", "-xhigh", "-max")):
-            model_id = base_model
-        else:
-            model_id = f"{base_model}-{effort.value}"
+        override = self.model_id or (os.environ if base_env is None else base_env).get(
+            "BATON_MODEL_OVERRIDE", ""
+        ).strip()
+        model_id = self.profile.invocation_model(effort, override)
         writable = node.contract.write_mode == WriteMode.WORKTREE_WRITE
         cmd = [
             str(self.agy_cmd),
@@ -703,16 +703,18 @@ def get_adapter(model: ModelKind):
         if not cfg.is_enabled(model):
             raise AdapterConfigError(f"Harness {profile.harness!r} is disabled")
     if profile.harness == "dsh":
-        if model == ModelKind.DEEPSEEK_V4_PRO:
-            native_id = os.environ.get("BATON_DSH_PRO_MODEL") or native_id
+        if profile.override_env:
+            native_id = os.environ.get(profile.override_env) or native_id
         adapter = DshAdapter(model_id=native_id)
         adapter.default_effort = profile.default_effort or EffortLevel.LOW
         return adapter
     adapter = _NATIVE_ADAPTERS[profile.harness]()
     # The Commander can select a variant via BATON_MODEL_OVERRIDE on the
     # primary adapter. An explicit worker target always binds its own model.
-    if isinstance(adapter, (CodexAdapter, AgyCliAdapter)) and (
-        model != profile.provider or profile not in BUILTIN_PROFILES
+    if isinstance(adapter, AgyCliAdapter):
+        adapter.profile = profile
+    if isinstance(adapter, CodexAdapter) or (
+        isinstance(adapter, AgyCliAdapter) and (model != profile.provider or profile not in BUILTIN_PROFILES)
     ):
         adapter.model_id = native_id
     return adapter

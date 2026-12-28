@@ -25,6 +25,7 @@ from typing import Any, Callable, Literal, Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from baton.models import EffortLevel, ModelKind, NodeRole, WriteMode
+from baton.catalog import BUILTIN_PROFILES, native_default
 from baton.resilience import (
     CAPABILITY_TIERS,
     FallbackDecision,
@@ -72,16 +73,7 @@ _EFFORT_STRENGTH: dict[EffortLevel, int] = {
     EffortLevel.MEDIUM: 1,
     EffortLevel.LOW: 0,
 }
-_MODEL_PREF: dict[ModelKind, int] = {
-    ModelKind.ANTIGRAVITY: 1,
-    ModelKind.DEEPSEEK_V4_PRO: 0,
-    ModelKind.CLAUDE: 1,
-    ModelKind.CODEX: 2,
-    ModelKind.GEMINI: 3,
-    ModelKind.KIMI: 4,
-    ModelKind.QWEN: 5,
-    ModelKind.DSH: 6,
-}
+_MODEL_PREF = {p.provider: p.probe_preference for p in BUILTIN_PROFILES if p.capabilities}
 
 
 def _clamp_reset(value: float) -> float:
@@ -396,13 +388,16 @@ def _default_probe(
             "--ephemeral",
             "-",
         ]
+        selector = native_default(model).provider_model_arg
+        if selector:
+            cmd[2:2] = ["-m", selector]
         prompt = "Reply with OK only. Do not use tools."
     elif model == ModelKind.CLAUDE:
         cmd = [str(executable), "-p", "Reply with OK only. Do not use tools."]
     elif model == ModelKind.ANTIGRAVITY:
         cmd = [
             str(executable),
-            "--model", "gemini-4-neon-low",
+            "--model", native_default(model).invocation_model(EffortLevel.LOW),
             "--mode", "plan",
             "-p", "Reply with OK only. Do not use tools.",
         ]

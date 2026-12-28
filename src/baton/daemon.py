@@ -14,6 +14,8 @@ from baton.codex_quota import read_codex_usage
 from baton.config import load_global_config
 from baton.handshake import load_active_session
 from baton.models import EffortLevel, HandoffReason, ModelKind, NodeStatus, validate_run_id_str
+from baton.catalog import native_default
+from baton.registry import default_target, routing_order
 from baton.supervisor.adapters import AgyCliAdapter
 from baton.supervisor.locks import FileMutex
 
@@ -65,7 +67,8 @@ def decide(snapshot: dict, turn_id: str | None) -> str:
             and turn.get("quota_error") is True):
         return "blocked_unconfirmed"
     agy = snapshot["agy"]
-    groups = [g for g in agy.get("groups", []) if g["name"].casefold() == "gemini models"]
+    group = native_default(ModelKind(default_target("watch"))).quota_group
+    groups = [g for g in agy.get("groups", []) if group and g["name"].casefold() == group.casefold()]
     if (agy["state"] != "ok" or len(groups) != 1 or not groups[0]["buckets"]
             or any(b["remaining_fraction"] <= 0 for b in groups[0]["buckets"])):
         return "gemini_unavailable"
@@ -187,7 +190,7 @@ class Monitor:
 
         rt = TreeRuntime(self.repo)
         rid = self.run_id
-        target = ModelKind.ANTIGRAVITY
+        target = ModelKind(default_target("watch"))
 
         def hold(reason: str, retryable: bool = False) -> tuple[str, bool]:
             self.record("handoff_held", reason=reason)
@@ -240,10 +243,10 @@ class Monitor:
                     except FileExistsError:
                         return hold("already_claimed")
                     self.record("handoff_requested", thread_id=thread_id, turn_id=turn_id,
-                                model="agy/gemini-4-neon")
+                                model=native_default(target).profile_id)
                     _, record = session.swap_commander(
                         target, EffortLevel.LOW, reason=HandoffReason.QUOTA_EXHAUSTED,
-                        profile_id="agy/gemini-4-neon", note="Confirmed terminal Codex usage limit",
+                        profile_id=native_default(target).profile_id, note="Confirmed terminal Codex usage limit",
                     )
                     self.record("root_swapped", handoff_id=record.handoff_id)
                 finally:
@@ -270,7 +273,7 @@ def add_binding_options(parser) -> None:
     parser.add_argument("--turn-id", help="Bind to one Codex turn UUID")
     parser.add_argument("--interval", type=int, help="Seconds between observations (default: start 30, watch 120)")
     parser.add_argument("--host-pid", type=int, help="Authorize takeover after this long-lived host exits")
-    parser.add_argument("--targets", default="antigravity,dsh/deepseek-v4-pro,codex,dsh",
+    parser.add_argument("--targets", default=",".join(routing_order("daemon")),
                         help="Ordered successor allow-list for detached takeover")
     parser.add_argument("--max-turns", type=int, default=3, help="Progress turns per successor (1 to 10)")
     parser.add_argument("--duration", type=int, help="Lifetime in seconds (default: start 86400, watch 3600)")

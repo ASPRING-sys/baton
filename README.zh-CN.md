@@ -157,6 +157,21 @@ Baton 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需
 
 ---
 
+### 升级内置模型
+
+在 `~/.baton/config.yaml` 的 `profiles` 下写新 ID，用 `replaces` 指向安装包里的原始 ID。下面的 `next-model` 是示例，请换成 CLI 实际支持的名称。
+
+```yaml
+profiles:
+  agy/next-model:
+    replaces: agy/gemini-4-neon
+    model_format: "{model}"
+```
+
+这行配置会同时更新默认调用、额度探针和后台接管。若 CLI 仍要求在型号后拼接推理档位，可省略 `model_format` 继承原格式。可以覆盖 `model`、`tier`、`billing`、`quota_group`、`capabilities` 和 `weights`。再次升级时只改新 ID 和相关参数，保留原来的 `replaces`。需要保留两个版本供选择时，新增一行并省略 `replaces`。
+
+原生绑定在进程启动时读取。修改后重新运行 CLI，重启常驻 Daemon 或 MCP 服务。用 `baton pool --json` 核对 `profile_id` 和 `provider_model_arg`。历史记录保留原 ID。此方式适用于支持显式选模的 agy、Codex 和 DSH。新工具可按下节填写命令，协议变化时仍需更新适配器。
+
 ### 用一张表注册模型和运行工具
 
 `dsh/deepseek-v4-pro` 的前半段是运行工具 DSH NEXT，后半段才是模型。它和 Flash 共用一个程序。旧任务、冷却记录、费率表和命令中的 `dsh_pro` 仍能读取，新记录使用完整名称。

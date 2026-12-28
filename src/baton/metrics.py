@@ -24,45 +24,15 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from baton.models import EffortLevel, ModelKind
+from baton.catalog import BUILTIN_PROFILES
+from baton.registry import LEGACY_IDS
 
-# Configurable relative quota cost weights (normalized so dsh:high == 1.0).
-DEFAULT_QUOTA_WEIGHTS: dict[tuple[ModelKind, EffortLevel | None], float] = {
-    (ModelKind.CODEX, EffortLevel.LOW): 2.0,
-    (ModelKind.CODEX, EffortLevel.MEDIUM): 5.0,
-    (ModelKind.CODEX, EffortLevel.HIGH): 10.0,
-    (ModelKind.CODEX, EffortLevel.XHIGH): 16.0,
-    (ModelKind.CODEX, EffortLevel.MAX): 24.0,
-    (ModelKind.CODEX, None): 5.0,
-    (ModelKind.CLAUDE, EffortLevel.LOW): 2.0,
-    (ModelKind.CLAUDE, EffortLevel.MEDIUM): 5.0,
-    (ModelKind.CLAUDE, EffortLevel.HIGH): 10.0,
-    (ModelKind.CLAUDE, EffortLevel.XHIGH): 16.0,
-    (ModelKind.CLAUDE, EffortLevel.MAX): 24.0,
-    (ModelKind.CLAUDE, None): 8.0,
-    (ModelKind.ANTIGRAVITY, None): 4.0,
-    (ModelKind.DSH, EffortLevel.LOW): 0.3,
-    (ModelKind.DSH, EffortLevel.HIGH): 1.0,
-    (ModelKind.DSH, EffortLevel.MAX): 2.5,
-    (ModelKind.DSH, None): 1.0,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.LOW): 1.5,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.HIGH): 3.0,
-    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.MAX): 5.0,
-    (ModelKind.DEEPSEEK_V4_PRO, None): 3.0,
-    (ModelKind.QWEN, EffortLevel.LOW): 0.3,
-    (ModelKind.QWEN, EffortLevel.MEDIUM): 0.8,
-    (ModelKind.QWEN, EffortLevel.HIGH): 1.5,
-    (ModelKind.QWEN, None): 0.8,
-    (ModelKind.KIMI, EffortLevel.LOW): 0.5,
-    (ModelKind.KIMI, EffortLevel.MEDIUM): 1.2,
-    (ModelKind.KIMI, EffortLevel.HIGH): 2.5,
-    (ModelKind.KIMI, None): 1.2,
-    (ModelKind.GEMINI, EffortLevel.LOW): 1.0,
-    (ModelKind.GEMINI, EffortLevel.MEDIUM): 2.5,
-    (ModelKind.GEMINI, EffortLevel.HIGH): 5.0,
-    (ModelKind.GEMINI, None): 2.5,
-    (ModelKind.MOCK, None): 0.0,
-    (ModelKind.HUMAN, None): 0.0,
+DEFAULT_QUOTA_WEIGHTS = {
+    (p.provider, None if effort == "default" else EffortLevel(effort)): weight
+    for p in BUILTIN_PROFILES
+    for effort, weight in p.weights.items()
 }
+DEFAULT_QUOTA_WEIGHTS.update({(ModelKind.MOCK, None): 0.0, (ModelKind.HUMAN, None): 0.0})
 
 TelemetryOutcome = Literal[
     "ACCEPTED",
@@ -813,8 +783,7 @@ def parse_token_rates(raw: object, *, source: str = "<rates>") -> dict[str, Mode
                     f"number (USD per 1M tokens), got {val!r}"
                 )
             parsed_fields[field_name] = fval
-        if model_key == "dsh_pro":
-            model_key = ModelKind.DEEPSEEK_V4_PRO.value
+        model_key = LEGACY_IDS.get(model_key, model_key)
         if model_key in rates:
             raise ValueError(f"Duplicate rates for {model_key!r}")
         rates[model_key] = ModelTokenRate(**parsed_fields)

@@ -58,6 +58,7 @@ baton = "baton.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"baton" = ["registry.json"]
 "baton.server" = ["static/*.css", "static/*.html", "static/*.js"]
 
 [tool.pytest.ini_options]

@@ -19,6 +19,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from baton.models import EffortLevel, ModelKind, RunPolicy
+from baton.registry import PROFILES, NativeReplacement, config_path, default_target, routing_order
 
 _CONFIG_HEADER = (
     "# Baton Global User Configuration (~/.baton/config.yaml)\n"
@@ -33,6 +34,8 @@ class CustomProviderSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     modality: Literal["code"] = "code"
+    quota_group: str | None = None
+    model_format: Literal["{model}", "{model}-{effort}"] | None = None
     tier: Literal[1, 2, 3] = 2
     model: str | None = Field(default=None, min_length=1)
     enabled: bool = True
@@ -71,9 +74,9 @@ class GlobalConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     routing_strategy: RoutingStrategy = "smart_hybrid"
-    default_leaf_model: ModelChoice = "dsh"
+    default_leaf_model: ModelChoice = default_target("leaf")
     default_leaf_effort: EffortLevel = EffortLevel.LOW
-    heavy_task_model: ModelChoice = ModelKind.DEEPSEEK_V4_PRO.value
+    heavy_task_model: ModelChoice = default_target("heavy")
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
     default_leaf_model_override: bool = False
     heavy_task_model_override: bool = False
@@ -99,7 +102,7 @@ class GlobalConfig(BaseModel):
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
     max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
     default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
-    profiles: dict[str, CustomProviderSpec | MediaProviderSpec] = Field(default_factory=dict)
+    profiles: dict[str, CustomProviderSpec | MediaProviderSpec | NativeReplacement] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -134,8 +137,9 @@ class GlobalConfig(BaseModel):
         row = self.row_for(target)
         if row and not row.enabled:
             return False
-        if target == ModelKind.DEEPSEEK_V4_PRO:
-            return self.dsh_pro_enabled
+        switch = PROFILES.get(target.value, {}).get("switch")
+        if switch:
+            return getattr(self, switch)
         switch = "antigravity" if target.harness == "agy" else target.harness
         return getattr(self, f"{switch}_enabled", row is not None)
 
@@ -153,6 +157,13 @@ class GlobalConfig(BaseModel):
         from baton.catalog import BUILTIN_MEDIA_PROFILES, BUILTIN_PROFILES, resolve_profile, resolve_target
         from baton.supervisor.adapters import AdapterConfigError, _validate_dsh_model_id
         from baton.supervisor.command_adapter import CommandAdapter
+
+        for name, replacement in self.profiles.items():
+            if isinstance(replacement, NativeReplacement):
+                if name not in PROFILES or ModelKind(name).value != name:
+                    raise ValueError(f"Invalid native replacement {name!r}. Restart Baton after editing profiles.")
+                if name.startswith("dsh/"):
+                    _validate_dsh_model_id(replacement.model or name.split("/", 1)[1])
 
         seen = {p.profile_id for p in (*BUILTIN_PROFILES, *BUILTIN_MEDIA_PROFILES)} | set(self.media_providers)
         for name, row in self.custom_providers.items():
@@ -200,12 +211,12 @@ class GlobalConfig(BaseModel):
         return self
 
     def explicit_leaf_model(self) -> ModelChoice | None:
-        if self.default_leaf_model_override or self.default_leaf_model != "dsh":
+        if self.default_leaf_model_override or self.default_leaf_model != default_target("leaf"):
             return self.default_leaf_model
         return None
 
     def explicit_heavy_model(self) -> ModelChoice | None:
-        if self.heavy_task_model_override or self.heavy_task_model != ModelKind.DEEPSEEK_V4_PRO.value:
+        if self.heavy_task_model_override or self.heavy_task_model != default_target("heavy"):
             return self.heavy_task_model
         return None
 
@@ -235,10 +246,7 @@ class GlobalConfig(BaseModel):
 
 
 def get_global_config_path() -> Path:
-    override = os.environ.get("BATON_CONFIG_PATH")
-    if override and override.strip():
-        return Path(override).expanduser().resolve()
-    return (Path.home() / ".baton" / "config.yaml").resolve()
+    return config_path()
 
 
 def load_global_config(path: Path | None = None) -> GlobalConfig:
@@ -251,13 +259,18 @@ def load_global_config(path: Path | None = None) -> GlobalConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"Global config {cfg_path} must be a YAML mapping")
     data = dict(raw)
+    for new_id, row in (data.get("profiles") or {}).items():
+        if isinstance(row, dict) and row.get("replaces"):
+            for field in ("heavy_task_model", "default_leaf_model"):
+                if data.get(field) == row["replaces"]:
+                    data[field] = new_id
     if "default_leaf_model_override" not in data:
         data["default_leaf_model_override"] = (
-            "default_leaf_model" in data and data["default_leaf_model"] != "dsh"
+            "default_leaf_model" in data and data["default_leaf_model"] != default_target("leaf")
         )
     if "heavy_task_model_override" not in data:
         data["heavy_task_model_override"] = (
-            "heavy_task_model" in data and data["heavy_task_model"] not in ("dsh_pro", ModelKind.DEEPSEEK_V4_PRO.value)
+            "heavy_task_model" in data and data["heavy_task_model"] not in ("dsh_pro", default_target("heavy"))
         )
     return GlobalConfig.model_validate(data)
 
@@ -471,7 +484,7 @@ def detect_local_adapters(
                 continue
         elif not installed.get(profile.harness):
             continue
-        if target == ModelKind.DSH and not dsh_profiles_ready:
+        if target == ModelKind.DSH and not profile.provider_model_arg and not dsh_profiles_ready:
             continue
         if not cfg.is_enabled(target):
             disabled_by_config.append(target.value)
@@ -506,73 +519,6 @@ def detect_local_adapters(
             return preferred
         return next((key for key in fallbacks if key in ready_now), "mock")
 
-    subscription_heavy_order = (
-        "antigravity",
-        "codex",
-        "claude",
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "gemini",
-        "kimi",
-        "qwen",
-        "dsh",
-        "mock",
-    )
-    subscription_standard_order = (
-        "antigravity",
-        "codex",
-        "claude",
-        "kimi",
-        "qwen",
-        "dsh",
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "gemini",
-        "mock",
-    )
-    bulk_payg_order = (
-        "dsh",
-        "qwen",
-        "kimi",
-        "antigravity",
-        "codex",
-        "claude",
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "gemini",
-        "mock",
-    )
-    preserve_heavy_order = (
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "codex",
-        "antigravity",
-        "dsh",
-        "claude",
-        "gemini",
-        "kimi",
-        "qwen",
-        "mock",
-    )
-    preserve_leaf_order = (
-        "dsh",
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "codex",
-        "antigravity",
-        "claude",
-        "gemini",
-        "kimi",
-        "qwen",
-        "mock",
-    )
-    preserve_fallback_order = (
-        ModelKind.DEEPSEEK_V4_PRO.value,
-        "dsh",
-        "claude",
-        "antigravity",
-        "codex",
-        "gemini",
-        "kimi",
-        "qwen",
-        "mock",
-    )
-
     # Keep policy tie-breaks for the built-ins. All registered rows participate
     # before mock, with the same billing policy and tier ordering.
     def include_registered(order: tuple[str, ...], *, heavy: bool = False) -> tuple[str, ...]:
@@ -582,12 +528,12 @@ def detect_local_adapters(
             keys.sort(key=lambda key: by_target[key].tier)
         return (*keys, "mock")
 
-    subscription_heavy_order = include_registered(subscription_heavy_order, heavy=True)
-    subscription_standard_order = include_registered(subscription_standard_order)
-    bulk_payg_order = include_registered(bulk_payg_order)
-    preserve_leaf_order = include_registered(preserve_leaf_order)
-    preserve_heavy_order = include_registered(preserve_heavy_order)
-    preserve_fallback_order = include_registered(preserve_fallback_order)
+    subscription_heavy_order = include_registered(routing_order("subscription_heavy"), heavy=True)
+    subscription_standard_order = include_registered(routing_order("subscription_standard"))
+    bulk_payg_order = include_registered(routing_order("bulk_payg"))
+    preserve_leaf_order = include_registered(routing_order("preserve_leaf"))
+    preserve_heavy_order = include_registered(routing_order("preserve_heavy"))
+    preserve_fallback_order = include_registered(routing_order("preserve_fallback"))
     strategy = cfg.routing_strategy
     if strategy == "subscription_first":
 
@@ -628,9 +574,9 @@ def detect_local_adapters(
         else _pick(None, bulk_payg_order)
     )
     audit_model = (
-        _pick("antigravity", subscription_standard_order)
+        _pick(default_target("audit"), subscription_standard_order)
         if strategy == "subscription_first"
-        else _pick("dsh", bulk_payg_order)
+        else _pick(default_target("leaf"), bulk_payg_order)
     )
     fallback_order = (
         subscription_heavy_order

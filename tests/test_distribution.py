@@ -36,6 +36,7 @@ def test_wheel_includes_gui_and_demo_dependencies() -> None:
 
         wheel, = (project / "dist").glob("*.whl")
         with ZipFile(wheel) as archive:
+            assert "baton/registry.json" in archive.namelist()
             for name in ("index.html", "styles.css", "app.js"):
                 assert f"baton/server/static/{name}" in archive.namelist()
             metadata, = (n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))

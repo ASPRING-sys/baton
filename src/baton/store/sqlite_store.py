@@ -973,7 +973,7 @@ class SQLiteTreeStore:
         if record.to_model.harness == "dsh" and record.to_effort is not None:
             if record.to_effort not in DSH_SUPPORTED_EFFORTS:
                 raise InvariantViolationError(
-                    f"DSH/V4-Pro does not support effort={record.to_effort.value!r}"
+                    f"DSH does not support effort={record.to_effort.value!r}"
                 )
         with self._write_tx() as conn:
             self._get_policy_in_tx(conn, record.run_id)

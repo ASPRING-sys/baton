@@ -60,7 +60,8 @@ from baton.state_machine import (
 )
 from baton.store import InvariantViolationError, SQLiteTreeStore
 from baton.supervisor import ExecutionResult
-from baton.catalog import validate_assignment
+from baton.registry import default_target
+from baton.catalog import BUILTIN_PROFILES, validate_assignment
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
 from baton.supervisor.job_windows import ManagedProcessTree
 from baton.supervisor.dsh_guard import DshCommandGuard
@@ -440,25 +441,20 @@ class TreeRuntime:
         policy: RunPolicy = meta["policy"]
         nodes = self.store.list_nodes(run_id)
 
-        def quota_key(target: ModelKind) -> str:
-            if target == ModelKind.DEEPSEEK_V4_PRO:
-                return target.value  # preserve the separate V4 Pro limit on existing runs
-            return target.harness
+        limits = {p.provider.value: p for p in BUILTIN_PROFILES if p.limit}
 
-        limits = {
-            "codex": ("Codex", policy.max_parallel_codex),
-            "dsh": ("DSH", policy.max_parallel_dsh),
-            ModelKind.DEEPSEEK_V4_PRO.value: ("DeepSeek V4 Pro", policy.max_parallel_dsh_pro),
-        }
-        key = quota_key(model)
-        if key in limits:
-            label, limit = limits[key]
+        def quota(target: ModelKind):
+            return limits.get(target.value) or limits.get(target.harness)
+
+        profile = quota(model)
+        if profile and profile.limit:
+            limit = getattr(policy, profile.limit)
             active = sum(
-                1 for n in nodes.values() if quota_key(n.model) == key
+                1 for n in nodes.values() if quota(n.model) == profile
                 and n.status in (NodeStatus.RUNNING, NodeStatus.MERGING)
             )
             if active >= limit:
-                raise InvariantViolationError(f"{label} parallel quota exceeded ({active}/{limit})")
+                raise InvariantViolationError(f"{profile.limit_label} parallel quota exceeded ({active}/{limit})")
 
     def _auto_commit_worktree_if_dirty(self, node: AgentNode) -> str | None:
         """Auto-commit uncommitted changes inside a writable child Worktree on clean exit 0."""
@@ -1759,7 +1755,7 @@ class TreeRuntime:
         background_resume: bool = False,
         timeout_s: float = 180.0,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None] | None:
-        """If Codex failed due to quota/rate-limit and policy allows, seamlessly hand off to DSH V4 Pro."""
+        """If Codex failed due to quota/rate-limit and policy allows, hand off to the configured heavy target."""
         meta = self.store.get_run_meta(run_id)
         if meta is None or not meta["policy"].auto_handoff_codex_to_dsh_pro:
             return None
@@ -1780,10 +1776,10 @@ class TreeRuntime:
         return self.handoff_node(
             run_id=run_id,
             node_id=node_id,
-            to_model=ModelKind.DEEPSEEK_V4_PRO,
+            to_model=ModelKind(default_target("heavy")),
             to_effort=fallback_effort,
             reason=HandoffReason.QUOTA_EXHAUSTED,
-            note="Codex subscription quota/rate-limit reached; auto-transferred Worktree & Merge Buffer to DeepSeek-V4-Pro.",
+            note="Codex quota reached. Transferred worktree and merge buffer to the heavy target.",
             resume_with_adapter=resume_with_adapter,
             background_resume=background_resume,
             timeout_s=timeout_s,
@@ -1854,7 +1850,7 @@ class TreeRuntime:
             if parsed_model not in avail_models:
                 avail_models.append(parsed_model)
         if node.model == ModelKind.CODEX and not meta["policy"].auto_handoff_codex_to_dsh_pro:
-            avail_models = [model for model in avail_models if model != ModelKind.DEEPSEEK_V4_PRO]
+            avail_models = [model for model in avail_models if model != ModelKind(default_target("heavy"))]
         local_cooled = self.get_cooled_down_models(run_id)
         decision = None
         pool = None

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from baton import __version__
 from baton import discovery
+from baton.registry import default_target
 from baton.catalog import (
     default_profile_for_provider,
     format_pool_table,
@@ -22,6 +23,7 @@ from baton.catalog import (
     resolve_profile,
     resolve_target,
     registered_profiles,
+    BUILTIN_MEDIA_PROFILES,
     translate_effort,
 )
 from baton.commander import CommanderExecOutcome, CommanderSession
@@ -656,6 +658,7 @@ def _media_provider_configs(cfg) -> list[dict[str, object]]:
                 {
                     "name": "agy",
                     "kind": "agy_image",
+                    "model": next(p.provider_model_arg for p in BUILTIN_MEDIA_PROFILES if p.harness == "agy"),
                     "modalities": ["image"],
                     "priority": 20,
                     "agy_cmd": agy_cmd,
@@ -796,12 +799,12 @@ def cmd_config(args: argparse.Namespace) -> int:
         updates["routing_strategy"] = args.routing_strategy
     if args.default_leaf:
         updates["default_leaf_model_override"] = args.default_leaf != "auto"
-        updates["default_leaf_model"] = args.default_leaf if args.default_leaf != "auto" else "dsh"
+        updates["default_leaf_model"] = args.default_leaf if args.default_leaf != "auto" else default_target("leaf")
     if args.default_leaf_effort:
         updates["default_leaf_effort"] = EffortLevel(args.default_leaf_effort)
     if args.heavy_model:
         updates["heavy_task_model_override"] = args.heavy_model != "auto"
-        updates["heavy_task_model"] = args.heavy_model if args.heavy_model != "auto" else ModelKind.DEEPSEEK_V4_PRO.value
+        updates["heavy_task_model"] = args.heavy_model if args.heavy_model != "auto" else default_target("heavy")
     if args.heavy_effort:
         updates["heavy_task_effort"] = EffortLevel(args.heavy_effort)
     if args.auto_init_git is not None:
@@ -1811,7 +1814,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--max-depth", type=int, default=None)
     p_init.add_argument("--max-parallel-codex", type=int, default=None)
     p_init.add_argument("--max-parallel-dsh", type=int, default=None)
-    p_init.add_argument("--max-parallel-v4-pro", "--max-parallel-dsh-pro", dest="max_parallel_dsh_pro", type=int, default=None)
+    p_init.add_argument("--max-parallel-heavy", "--max-parallel-dsh-pro", dest="max_parallel_dsh_pro", type=int, default=None)
     p_init.add_argument("--no-auto-git", action="store_true", help="Fail instead of auto-initializing Git on an empty folder")
 
     p_spawn = sub.add_parser("spawn", help="Spawn a child node in an isolated Git Worktree")

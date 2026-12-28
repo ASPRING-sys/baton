@@ -16,7 +16,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from baton import __version__
-from baton.catalog import resolve_target
+from baton.catalog import registered_profiles, resolve_target
+from baton.registry import default_target
 from baton.handshake import clear_active_session, load_active_session
 from baton.metrics import NodeTelemetry
 from baton.models import (
@@ -432,6 +433,9 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             "db_path": str(runtime.db_path),
             "active_session": hs.model_dump(mode="json") if hs is not None else None,
             "runs": runs,
+            "model_labels": {p.target.value: p.display_name for p in registered_profiles()},
+            "default_leaf": default_target("leaf"),
+            "default_heavy": default_target("heavy"),
         }
 
     @app.get("/api/runs")
@@ -823,13 +827,13 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
     def api_demo_mock_tree() -> dict[str, Any]:
         """Create a zero-token interactive 3-level Mock tree demonstrating all GUI states."""
         hs = runtime.init_run(
-            goal="Zero-Token Interactive Demo: Codex->V4-Pro Seamless Handoff, Worktree Isolation, Overlap Alert & L3 Gate",
+            goal="Zero-Token Interactive Demo: Codex->Fallback Seamless Handoff, Worktree Isolation, Overlap Alert & L3 Gate",
             root_agent=ModelKind.ANTIGRAVITY,
             workflow_version="v0.3-handoff-demo",
             write_handshake=False,
         )
         rid = hs.run_id
-        # Manager A (Core): starts on Codex:high, merges child n-core-1, then seamlessly hands off to V4-Pro!
+        # Manager A (Core): starts on Codex:high, merges child n-core-1, then seamlessly hands off to Fallback!
         runtime.spawn_and_run(
             run_id=rid,
             parent_id="root",
@@ -877,7 +881,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             role=NodeRole.LEAF,
             model=ModelKind.MOCK,
             contract=NodeContract(
-                title="Store Patch (V4.1-Flash 自动合入)",
+                title="Store Patch (叶子任务 自动合入)",
                 goal="Implement atomic event cursor",
                 allowed_paths=["demo/core/store.py"],
             ),
@@ -896,14 +900,14 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             )
         runtime.merge_child(run_id=rid, child_node_id="n-core-1")
 
-        # Execute REAL in-place handoff on n-core: codex:high -> dsh/deepseek-v4-pro:high (transfers Worktree + Buffer!)
+        # Execute REAL in-place handoff on n-core: codex:high -> fallback:high (transfers Worktree + Buffer!)
         runtime.handoff_node(
             run_id=rid,
             node_id="n-core",
-            to_model=ModelKind.DEEPSEEK_V4_PRO,
+            to_model=ModelKind(default_target("heavy")),
             to_effort=EffortLevel.HIGH,
             reason=HandoffReason.QUOTA_EXHAUSTED,
-            note="Codex 5h 额度耗尽，已自动封存 Savepoint 并将 n-core/work 与 n-core/buffer 验收权无缝移交给 DeepSeek-V4-Pro。",
+            note="Codex 5h 额度耗尽，已自动封存 Savepoint 并将 n-core/work 与 n-core/buffer 验收权无缝移交给 备用模型。",
             resume_with_adapter=False,
         )
         runtime.store.record_telemetry(
@@ -911,7 +915,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 run_id=rid,
                 node_id="n-core",
                 attempt=2,
-                model=ModelKind.DEEPSEEK_V4_PRO,
+                model=ModelKind(default_target("heavy")),
                 effort=EffortLevel.HIGH,
                 outcome="ACCEPTED",
                 prompt_bytes=1260,
@@ -956,7 +960,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         with runtime.store._write_tx() as conn:
             conn.execute(
                 "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
-                (ModelKind.DEEPSEEK_V4_PRO.value, EffortLevel.HIGH.value, rid, "n-ui"),
+                (ModelKind(default_target("heavy")).value, EffortLevel.HIGH.value, rid, "n-ui"),
             )
         runtime.store.transition_node(rid, "n-ui", NodeStatus.WAITING_CHILDREN, reason="delegating")
 

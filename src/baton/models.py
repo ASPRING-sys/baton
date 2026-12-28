@@ -1,9 +1,4 @@
-"""Frozen v0.1 data contracts for Baton.
-
-This module intentionally has zero local I/O or subprocess dependencies so that
-all contracts can be imported and audited in-process (including in read-only
-subagent sandboxes).
-"""
+"""Persisted data contracts for Baton, including historical target identifiers."""
 
 from __future__ import annotations
 
@@ -13,6 +8,7 @@ from enum import Enum
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from baton.registry import LEGACY_IDS
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # Use \Z (not $) so trailing newlines are strictly rejected in Python regexes.
@@ -79,8 +75,7 @@ class ModelKind(str, Enum):
     CLAUDE = "claude"
     CODEX = "codex"
     DSH = "dsh"
-    DEEPSEEK_V4_PRO = "dsh/deepseek-v4-pro"
-    DSH_PRO = DEEPSEEK_V4_PRO  # Python compatibility for pre-registry clients
+    DSH_PRO = LEGACY_IDS["dsh_pro"]  # Deprecated Python and historical ledger ID.
     QWEN = "qwen"
     KIMI = "kimi"
     GEMINI = "gemini"
@@ -93,8 +88,8 @@ class ModelKind(str, Enum):
         if not isinstance(value, str):
             return None
         key = value.strip().casefold()
-        if key in ("dsh_pro", "v4pro", "v4-pro", "deepseek-v4-pro"):
-            return cls.DEEPSEEK_V4_PRO
+        if key in LEGACY_IDS:
+            return cls(LEGACY_IDS[key])
         if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.+-]*", key):
             return None
         target = str.__new__(cls, key)

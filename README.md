@@ -157,6 +157,21 @@ Run `baton pool` afterwards to confirm everything was picked up. Media providers
 
 ---
 
+### Upgrade a built-in model
+
+Add a new ID to `profiles` in `~/.baton/config.yaml`. Point `replaces` at the original bundled ID. Substitute a model your CLI accepts for the example name.
+
+```yaml
+profiles:
+  agy/next-model:
+    replaces: agy/gemini-4-neon
+    model_format: "{model}"
+```
+
+The new ID applies to default invocations, quota probes and takeover. Omit `model_format` to inherit the original effort suffix. You can also override `model`, `tier`, `billing`, `quota_group`, `capabilities` and `weights`. Keep the original `replaces` reference on subsequent upgrades. Omit it to register both versions side by side.
+
+Native bindings load at process start. Restart long-running daemon and MCP processes, then check `profile_id` and `provider_model_arg` with `baton pool --json`. Historical IDs remain intact. Native overrides support agy, Codex and DSH. Use a command entry for other tools. Protocol changes can still require adapter work.
+
 ### Register models and tools in one table
 
 In `dsh/deepseek-v4-pro`, DSH NEXT runs the model DeepSeek V4 Pro. Flash uses the same executable. Old commands, runs, cooldowns and rate files using `dsh_pro` still load. New records use the full name.

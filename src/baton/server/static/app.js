@@ -16,14 +16,14 @@ const state = {
   autoFollowTimer: null,
 };
 
-const MODEL_LABEL = {
-  antigravity: "Antigravity",
-  codex: "Codex",
-  dsh: "V4.1-Flash",
-  "dsh/deepseek-v4-pro": "V4-Pro",
-  mock: "Mock",
-  human: "Human",
-};
+const MODEL_LABEL = Object.create(null);
+
+function modelOptions(selected, extra) {
+  const labels = {...state.modelLabels, ...extra};
+  return Object.entries(labels).map(([id, label]) =>
+    '<option value="' + escapeHtml(id) + '"' + (id === selected ? ' selected' : '') +
+    '>' + escapeHtml(label) + '</option>').join('');
+}
 
 const HANDOFF_REASON_ZH = {
   QUOTA_EXHAUSTED: "额度耗尽",
@@ -610,10 +610,7 @@ function renderInspectorContract(detail) {
       <form id="form-handoff-node" style="display:flex;flex-direction:column;gap:6px;">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
           <select name="to_model" class="select-input">
-            <option value="dsh/deepseek-v4-pro" selected>V4-Pro (DeepSeek-V4-Pro)</option>
-            <option value="dsh">V4.1-Flash</option>
-            <option value="codex">Codex (GPT)</option>
-            <option value="antigravity">Antigravity (Gemini)</option>
+            ${modelOptions(state.heavy, {})}
           </select>
           <select name="to_effort" class="select-input">
             <option value="high" selected>effort: high</option>
@@ -651,10 +648,7 @@ function renderInspectorContract(detail) {
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
             <input name="node_id" type="text" required placeholder="node_id，如 n-feat-1" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" />
             <select name="model" class="select-input">
-              <option value="dsh" selected>V4.1-Flash</option>
-              <option value="dsh/deepseek-v4-pro">V4-Pro</option>
-              <option value="codex">Codex (GPT)</option>
-              <option value="mock">Mock (0额度)</option>
+              ${modelOptions(state.leaf, {mock: 'Mock (0额度)'})}
             </select>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
@@ -1002,6 +996,15 @@ async function loadRun(runId) {
 
 async function refreshStatus(preferRunId = null) {
   const status = await api("/api/status");
+  state.modelLabels = status.model_labels || {};
+  Object.assign(MODEL_LABEL, state.modelLabels, {human: "Human", mock: "Mock"});
+  state.heavy = status.default_heavy;
+  state.leaf = status.default_leaf;
+  const rootSelector = document.querySelector("select[name=root_agent]");
+  if (rootSelector && !rootSelector.dataset.ready) {
+    rootSelector.innerHTML = modelOptions("antigravity", {human: "Human (纯人工指挥)"});
+    rootSelector.dataset.ready = "1";
+  }
   state.repoRoot = status.repo_root;
   state.activeSession = status.active_session;
   state.lastActiveRunId = status.active_session?.run_id || state.lastActiveRunId;
