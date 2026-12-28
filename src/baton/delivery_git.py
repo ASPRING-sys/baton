@@ -133,9 +133,9 @@ def _resolve_origin_push_url(repo: Path) -> tuple[str, str]:
 def _local_ref_oid(repo: Path, full_ref: str) -> str | None:
     proc = _run_git(
         repo,
-        ["show-ref", "--verify", "--hash", full_ref],
+        ["rev-parse", "--verify", "--quiet", full_ref],
         timeout=_LOCAL_TIMEOUT_S,
-        op="show-ref",
+        op="rev-parse",
     )
     if proc.returncode == 1:
         return None
@@ -216,7 +216,7 @@ def ensure_tag(repo: Path, tag: str, head: str) -> None:
 
     proc = _run_git(
         repo_dir,
-        ["-c", "tag.gpgSign=false", "tag", "-a", "-m", f"Release {tag}", "--", tag, commit_oid],
+        ["tag", "-a", "-m", f"Release {tag}", "--", tag, commit_oid],
         timeout=_LOCAL_TIMEOUT_S,
         op="tag",
     )
