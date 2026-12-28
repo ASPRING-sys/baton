@@ -56,10 +56,11 @@ def test_initialize_notifications_and_tools_list(tmp_path: Path) -> None:
         "atree_resume",
         "atree_report",
         "atree_prune",
+        "atree_finalize",
     }
     names = {t["name"] for t in tools}
     assert names == expected_names
-    assert len(tools) == 9
+    assert len(tools) == 10
     for tool in tools:
         assert isinstance(tool["description"], str) and tool["description"]
         schema = tool["inputSchema"]
