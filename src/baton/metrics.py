@@ -4,7 +4,7 @@ Pure, deterministic calculations with zero external API or model calls:
 1. Passive telemetry collected during real work (bytes, measured tokens parsed from
    provider CLI stdout when available, deterministic byte/text estimates, retries/rework,
    and first-pass auto-merge outcomes).
-2. Per-model and per-node token breakdowns so the GUI clearly shows total cost,
+2. Per-model and per-node token breakdowns showing total cost,
    each model's separate spend, and our defined token efficiency indicators.
 3. Version-over-version trend aggregation to verify whether workflow upgrades
    genuinely improve token efficiency and reduce high-tier quota consumption.
@@ -900,7 +900,7 @@ class RunEfficiencyReport(BaseModel):
     flat_codex_counterfactual_cost: float = Field(ge=0.0)
     estimated_quota_saving_ratio: float | None = None
 
-    # Per-model and per-node breakdowns for GUI visibility
+    # Per-model and per-node breakdowns
     by_model: dict[str, ModelTokenBreakdown] = Field(default_factory=dict)
     by_node: dict[str, NodeTokenSummary] = Field(default_factory=dict)
 

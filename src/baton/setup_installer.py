@@ -24,7 +24,7 @@ description: 在 Baton 任务中负责调度与交付。用户要求用 Baton、
 
 # Baton 总负责人薄协议（Chat-First 零前置版）
 
-本 Skill 配套全局命令 `baton`（无需把 Baton 克隆到业务仓库，也无需先开浏览器 GUI）。
+本 Skill 配套全局命令 `baton`（无需把 Baton 克隆到业务仓库）。
 
 ## 1. 一键自动接管（零配置冷启动）
 
@@ -51,7 +51,6 @@ description: 在 Baton 任务中负责调度与交付。用户要求用 Baton、
    - 使用 `baton daemon status --repo .` 查看守护进程状态，`baton daemon stop --repo .` 停止守护进程；仅监控时可用 `baton daemon watch --repo .`。
    - 任何时刻只允许存在一个 Root：新的宿主在接管前必须检查实时 `root_agent`，且绝不可与正在运行的 takeover 竞争，不得再启动第二个 Root。
    - 普通启动与日常监控绝不触发推理调用。只有已启用接管且确认失败或退出后才允许执行接管推理。稳定的 Root 未提交改动可保存为交接提交；冲突或仍有写入时保留现场。接管不授予合入或发布权限。
-4. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；GUI（`baton serve --repo . --port 18731`）纯粹作为实时全局任务状态可视化面板，会自动跟随最新的活跃 Run，用户可随时在内置浏览器中查看进度、Token 与效率，且不会阻塞对话工作流。
 
 ## 2. 铁律：所有控制操作必须走 `baton` Runtime
 

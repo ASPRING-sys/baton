@@ -65,7 +65,7 @@ def _make_sample_tree() -> dict[str, AgentNode]:
         effort=EffortLevel.MEDIUM,
         status=NodeStatus.RUNNING,
         contract=NodeContract(
-            title="GUI",
+            title="Review",
             goal="Build dashboard",
             allowed_paths=["web/"],
         ),

@@ -1,7 +1,8 @@
-"""Workspace handshake helper for binding the parallel GUI with an entry agent."""
+"""Read and atomically persist the active run shared by all Baton entry points."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -64,8 +65,11 @@ def load_active_session(repo_root: str | Path) -> SessionHandshake | None:
     target = handshake_path(repo_root)
     if not target.is_file():
         return None
-    raw = target.read_text(encoding="utf-8")
-    return SessionHandshake.model_validate_json(raw)
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        # v0.18 and earlier persisted an unused endpoint. Keep all other validation.
+        raw.pop("runtime_url", None)
+    return SessionHandshake.model_validate(raw)
 
 
 def clear_active_session(repo_root: str | Path) -> bool:

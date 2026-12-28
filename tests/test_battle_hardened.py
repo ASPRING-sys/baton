@@ -134,7 +134,7 @@ def test_resume_run_recovers_crashed_nodes_cleans_lock_and_switches_root(
     repo: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rt = TreeRuntime(repo)
-    hs = rt.init_run(run_id=RUN_ID, goal="recover", runtime_url="http://localhost:18000")
+    hs = rt.init_run(run_id=RUN_ID, goal="recover")
     done = _running_child(rt, "n-done")
     rt.store.transition_node(RUN_ID, "n-done", NodeStatus.COMPLETED)
     (done / "preserve.txt").write_text("finished")

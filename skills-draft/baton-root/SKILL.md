@@ -5,7 +5,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 
 # Baton 总负责人薄协议（Chat-First 零前置版）
 
-本 Skill 配套全局命令 `baton`（无需把 Baton 克隆到业务仓库，也无需先开浏览器 GUI）。
+本 Skill 配套全局命令 `baton`（无需把 Baton 克隆到业务仓库）。
 
 ## 1. 一键自动接管（零配置冷启动）
 
@@ -24,7 +24,6 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      ```
      （若当前目录是新建空文件夹尚未 `git init`，`baton init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
    - 若会话曾被中断或需要更换 Root 模型接管，运行 `baton resume --repo . [--root-agent <model>]` 从持久化状态恢复（会自动清理陈旧锁并保留各节点 Worktree/Buffer）。
-3. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；GUI（`baton serve --repo . --port 18731`）纯粹作为实时全局任务状态可视化面板，会自动跟随最新的活跃 Run，用户可随时在内置浏览器中查看进度、Token 与效率，且不会阻塞对话工作流。
 
 ## 2. 铁律：所有控制操作必须走 `baton` Runtime
 

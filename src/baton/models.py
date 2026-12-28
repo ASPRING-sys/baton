@@ -348,7 +348,6 @@ class SessionHandshake(BaseModel):
     base_branch: str = Field(min_length=1)
     base_commit: str
     root_agent: ModelKind = ModelKind.ANTIGRAVITY
-    runtime_url: str = Field(default="http://127.0.0.1:18731")
     db_path: str = Field(min_length=1)
     policy: RunPolicy = Field(default_factory=RunPolicy)
     created_at: datetime = Field(default_factory=utc_now)
@@ -386,11 +385,4 @@ class SessionHandshake(BaseModel):
     def _validate_base_commit(cls, value: str) -> str:
         if not COMMIT_SHA_PATTERN.match(value):
             raise ValueError(f"Invalid commit SHA: {value!r}")
-        return value
-
-    @field_validator("runtime_url")
-    @classmethod
-    def _validate_runtime_url(cls, value: str) -> str:
-        if not (value.startswith("http://") or value.startswith("https://")):
-            raise ValueError(f"runtime_url must start with http:// or https://, got: {value!r}")
         return value

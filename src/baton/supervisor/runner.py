@@ -363,7 +363,6 @@ class TreeRuntime:
         run_id: str | None = None,
         policy: RunPolicy | None = None,
         workflow_version: str = f"v{__version__}",
-        runtime_url: str = "http://127.0.0.1:18731",
         write_handshake: bool = True,
     ) -> SessionHandshake:
         validate_assignment(root_agent, root=True)
@@ -413,7 +412,6 @@ class TreeRuntime:
             base_branch=base_branch,
             base_commit=base_commit,
             root_agent=root_agent,
-            runtime_url=runtime_url,
             db_path=str(self.db_path),
             policy=pol,
         )
@@ -2007,6 +2005,14 @@ class TreeRuntime:
 
         return status(self, run_id)
 
+    def active_children(self, run_id: str, nodes: dict[str, AgentNode]) -> list[str]:
+        """A terminal child still blocks finalization while its worker is alive."""
+        return [
+            n.node_id for n in nodes.values()
+            if n.node_id != "root"
+            and (n.status not in TERMINAL_STATUSES or self.has_worker(run_id, n.node_id))
+        ]
+
     def finalize_run_to_base(
         self, run_id: str, *, cleanup: bool = True, verify_cmd: str | None = None,
         delivery_id: str | None = None,
@@ -2021,47 +2027,16 @@ class TreeRuntime:
             self._check_commander_lease(run_id)
             if self.store.pending_merges(run_id):
                 raise InvariantViolationError("Recover pending merge trials before finalizing")
-            active_children = [
-                n.node_id
-                for n in nodes.values()
-                if n.node_id != "root"
-                and (n.status not in TERMINAL_STATUSES or self.has_worker(run_id, n.node_id))
-            ]
+            active_children = self.active_children(run_id, nodes)
             if active_children:
                 raise InvariantViolationError(
                     f"Cannot finalize run while non-terminal children remain: {sorted(active_children)}"
                 )
 
-            # Enforce zero unresolved escalations in both CLI and HTTP API
-            with self.store._read_conn() as conn:
-                esc_rows = conn.execute(
-                    """
-                    SELECT event_type, payload_json
-                    FROM events
-                    WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
-                    """,
-                    (run_id,),
-                ).fetchall()
-            import json as _json
-
-            recorded_eids: set[str] = set()
-            resolved_eids: set[str] = set()
-            for r in esc_rows:
-                p = _json.loads(r["payload_json"])
-                if r["event_type"] == "ESCALATION_RESOLVED":
-                    eid = p.get("event_id")
-                    if isinstance(eid, str):
-                        resolved_eids.add(eid)
-                else:
-                    if p.get("escalation", {}).get("severity") == "L0":
-                        continue
-                    eid = p.get("escalation", {}).get("event_id")
-                    if isinstance(eid, str):
-                        recorded_eids.add(eid)
-            unresolved = recorded_eids - resolved_eids
+            unresolved = self.store.pending_escalations(run_id)
             if unresolved:
                 raise InvariantViolationError(
-                    f"Cannot finalize run while unresolved escalation(s) remain: {sorted(unresolved)}"
+                    f"Cannot finalize run while unresolved escalation(s) remain: {sorted(str(e.get('event_id')) for e in unresolved)}"
                 )
 
             root = nodes.get("root")
@@ -2112,7 +2087,7 @@ class TreeRuntime:
             return result
 
     def get_tree_view(self, run_id: str) -> dict[str, Any]:
-        """Compact structured tree summary for low-token Root consumption & Stage 2 GUI."""
+        """Compact structured tree summary for low-token Root consumption."""
         meta = self.store.get_run_meta(run_id)
         if meta is None:
             raise RuntimeError(f"Run {run_id!r} not found")

@@ -728,6 +728,24 @@ class SQLiteTreeStore:
             )
             return plan.affected_bottom_up
 
+    def pending_escalations(self, run_id: str) -> list[dict]:
+        """Return unresolved non-L0 events in the order in which they were raised."""
+        with self._read_conn() as conn:
+            rows = conn.execute(
+                """SELECT event_type, payload_json FROM events
+                   WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
+                   ORDER BY seq""",
+                (run_id,),
+            ).fetchall()
+        recorded, resolved = [], set()
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if row["event_type"] == "ESCALATION_RECORDED":
+                recorded.append(payload["escalation"])
+            elif isinstance(payload.get("event_id"), str):
+                resolved.add(payload["event_id"])
+        return [e for e in recorded if e.get("severity") != "L0" and e.get("event_id") not in resolved]
+
     def pending_merges(self, run_id: str) -> dict[str, tuple[str, str]]:
         """Map parent to (child, pre-merge HEAD), including interrupted trials."""
         with self._read_conn() as conn:

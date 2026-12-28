@@ -11,7 +11,6 @@
     "base_branch",
     "base_commit",
     "root_agent",
-    "runtime_url",
     "db_path",
     "policy",
     "created_at"
@@ -27,7 +26,6 @@
       "description": "Harness/model ID, built-in alias or human",
       "pattern": "^(?:antigravity|codex|dsh|dsh_pro|claude|gemini|qwen|kimi|human|[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.+-]*)$"
     },
-    "runtime_url": { "type": "string", "pattern": "^https?://.+" },
     "db_path": { "type": "string", "minLength": 1 },
     "policy": {
       "type": "object",

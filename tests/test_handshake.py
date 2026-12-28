@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
 
 from baton.handshake import (
     clear_active_session,
@@ -38,6 +42,16 @@ def test_handshake_roundtrip_and_git_exclude(tmp_path: Path) -> None:
     assert loaded is not None
     assert loaded.run_id == hs.run_id
     assert loaded.root_agent == ModelKind.ANTIGRAVITY
+
+    payload = json.loads(written.read_text(encoding="utf-8"))
+    assert "runtime_url" not in payload
+    payload["runtime_url"] = "http://localhost:18000"
+    written.write_text(json.dumps(payload), encoding="utf-8")
+    assert load_active_session(tmp_path) == hs
+    payload["unknown_field"] = "typo"
+    written.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_active_session(tmp_path)
 
     assert clear_active_session(tmp_path)
     assert load_active_session(tmp_path) is None
