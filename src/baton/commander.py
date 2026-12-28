@@ -297,7 +297,10 @@ def build_commander_prompt(
     lines.append("")
     lines.append(
         "Respond as the live Root Commander. You may delegate children with `baton spawn` "
-        "and inspect state with slash commands in the terminal."
+        "and inspect state with slash commands in the terminal. "
+        "Terminal delivery uses one /finalize command with only approved options "
+        "(--tag NAME, --push, --release, --keep-worktrees). Release requires a tag and push. "
+        "Never publish from the worker checkout."
     )
     return "\n".join(lines)
 

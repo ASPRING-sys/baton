@@ -31,6 +31,16 @@ Run `baton --help` for the command list or `baton spawn --help` for a command’
 
 ## Finalization and cleanup
 
+All three entry points use one delivery pipeline. Choose one when the user has approved all steps.
+
+| Entry point | Example |
+| --- | --- |
+| CLI | `baton finalize --tag v1.2.3 --push --release` |
+| Terminal chat | `/finalize --tag v1.2.3 --push --release` |
+| MCP | Call `atree_finalize` with `{"run_id":"<id>","confirmed":true,"tag":"v1.2.3","push":true,"release":true}` |
+
+MCP retains the `atree_` tool names and requires explicit user approval of the requested steps. It does not accept new shell verification commands. After interruption, inspect `atree_report` for the original run ID. After merge, pass only `run_id`, `confirmed: true` and `resume_delivery: true` to reconcile delivery.
+
 Use `baton finalize --detach` to keep finalization running independently. See [delivery and recovery](handoff.md#handoff-during-finalization) for `--tag`, `--push`, `--release` and `--resume-delivery`.
 
 Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.

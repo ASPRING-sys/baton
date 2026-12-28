@@ -139,9 +139,12 @@ class TestGcmFallback:
 
         assert len(calls) == 2
         for call in calls:
-            assert call["args"] == ["git", "credential-manager", "get"]
+            assert call["args"] == [
+                "git", "-c", "credential.helper=", "-c", "credential.helper=manager",
+                "-c", "credential.interactive=false", "credential", "fill",
+            ]
             assert call.get("shell", False) is False
-            assert call["input"] == f"protocol=https\nhost=github.com\npath={SLUG}\n\n"
+            assert call["input"] == f"protocol=https\nhost=github.com\npath={SLUG}.git\n\n"
             assert "username=" not in call["input"]
             assert call["cwd"] == tempfile.gettempdir()
             assert Path(call["cwd"]).resolve() != Path.cwd().resolve()

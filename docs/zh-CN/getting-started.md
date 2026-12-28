@@ -41,6 +41,12 @@ Commander 直接写入的文件会在成功退出后通过 Git 差异检查，�
 
 执行 `baton setup`，把 Root 技能安装到检测到的技能目录。也可用 `--skill-dir <目录>` 指定位置。让宿主使用 Baton 后，在仓库里运行 `baton session` 核对任务。宿主可以直接担任 Root，无需重复启动 CLI 会话。[无人值守接管](handoff.md)需另外启用。
 
+只安装或刷新技能可用 `baton setup --skills-only`，它不会改模型配置或注册 MCP。默认检查 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills` 以及 [Antigravity 共享目录](https://antigravity.google/docs/skills/?tab=ide) `~/.gemini/config/skills`。其他宿主可用 `--skill-dir` 指定技能目录。
+
+升级后首次启动新版 CLI 时，Baton 会更新已安装的托管副本，包括通过新版 setup 登记的自定义目录。识别到原版 `agent-tree-root` 后，先写入 `baton-root`，再把旧入口改名为 `SKILL.md.baton-backup`。手工修改的内容会保留并提示。设置 `BATON_SKILL_AUTO_SYNC=0` 可关闭自动同步。若宿主缓存技能，请新开对话或重新加载。
+
+在已有 Baton 任务里，可直接说“合入，打上 v1.2.3 标签，推送并发布 Release”。宿主需已加载新版技能或能调用下方的 MCP 工具。只说“合入”时不会打标或发布。
+
 ## MCP
 
 可以！Baton 内置了 MCP Server，可以直接挂进 Antigravity、Claude Code、Codex 或 Cursor：

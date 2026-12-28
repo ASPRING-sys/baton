@@ -310,8 +310,10 @@ class BatonMCPServer:
         {
             "name": "atree_finalize",
             "description": (
-                "Finalize a run via the shared delivery path after explicit user approval "
-                "(requires confirmed=true and explicit run_id)."
+                "Use once for an approved merge, tag, push and/or GitHub Release. "
+                "Supply only approved options. Release requires tag and push. "
+                "After an interruption inspect atree_report and use resume_delivery "
+                "for an already merged run. Requires confirmed=true and explicit run_id."
             ),
             "inputSchema": {
                 "type": "object",
@@ -704,7 +706,7 @@ class BatonMCPServer:
             raise ValueError("'run_id' is required and must be a non-empty string")
 
         tag: str | None = None
-        if "tag" in args and args["tag"] is not None:
+        if "tag" in args:
             raw_tag = args["tag"]
             if not isinstance(raw_tag, str) or not raw_tag.strip():
                 raise ValueError("'tag' must be a non-empty string")

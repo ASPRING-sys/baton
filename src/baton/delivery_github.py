@@ -133,7 +133,7 @@ def _validate_token(token: str) -> str:
     token = token.strip()
     if not token:
         raise RuntimeError("GitHub token is not configured")
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
+    if not token.isascii() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
         raise RuntimeError("GitHub token is invalid")
     return token
 
@@ -165,22 +165,29 @@ def _parse_gcm_output(output: str) -> str:
 
 
 def _read_gcm_token(slug: str) -> str:
+    _parse_slug(slug)
     env = os.environ.copy()
     env["GCM_INTERACTIVE"] = "never"
     env["GIT_TERMINAL_PROMPT"] = "0"
-    payload = f"protocol=https\nhost=github.com\npath={slug}\n\n"
+    env["GIT_ASKPASS"] = ""
+    payload = f"protocol=https\nhost=github.com\npath={slug}.git\n\n"
     try:
+        # Let Git apply credential.useHttpPath. Calling GCM directly with
+        # a path misses the default host-wide GitHub login. Limit this
+        # invocation to GCM without changing any stored helper settings.
         proc = subprocess.run(
-            ["git", "credential-manager", "get"],
+            ["git", "-c", "credential.helper=", "-c", "credential.helper=manager",
+             "-c", "credential.interactive=false", "credential", "fill"],
             input=payload,
             cwd=tempfile.gettempdir(),
             env=env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=_GIT_TIMEOUT_SECONDS,
             check=False,
         )
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         raise RuntimeError("GitHub token is not configured") from None
     if proc.returncode != 0 or not isinstance(proc.stdout, str):
         raise RuntimeError("GitHub token is not configured")

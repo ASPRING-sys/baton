@@ -31,6 +31,66 @@ def _request(rt, rid, verify=None):
                 cleanup=True, verify_cmd=verify)
 
 
+@pytest.mark.parametrize("entry", ["chat", "mcp"])
+def test_confirmed_delivery_through_harness(run, entry):
+    from baton.commander import CommanderSession
+    from baton.mcp_server import BatonMCPServer
+
+    repo, rt, rid, buf, remote = run
+    head = _git(buf, "rev-parse", "HEAD")
+    if entry == "chat":
+        session = CommanderSession(rt, rid)
+        assert "Usage" in session.handle_slash_command("/finalize --pu")
+        assert not session.exit_requested
+        reply = session.handle_slash_command('/finalize --tag v1 --push --verify-cmd "git diff --check"')
+        assert session.exit_requested, reply
+        result = json.loads(reply.removeprefix("Finalized: "))
+    else:
+        mcp = BatonMCPServer(repo)
+        result = mcp._dispatch_tool("atree_finalize", {
+            "run_id": rid, "confirmed": True, "tag": "v1", "push": True,
+        })
+        assert mcp._dispatch_tool("atree_report", {"run_id": rid})["delivery"]["step"] == "completed"
+        assert mcp._dispatch_tool("atree_finalize", {
+            "run_id": rid, "confirmed": True, "resume_delivery": True
+        }) == result
+    assert result["delivery"] == "completed"
+    assert result["new_head"] == head
+    assert _git(remote, "rev-parse", "refs/tags/v1^{}") == head
+    assert _git(remote, "rev-parse", "refs/heads/main") == head
+    assert not buf.exists()
+    assert sum(e["event_type"] == "RUN_FINALIZED" for e in rt.store.list_events(rid)) == 1
+
+
+def test_release_auth_failure_blocks_all_entry_points_before_merge(run, monkeypatch):
+    from baton.commander import CommanderSession
+    from baton.mcp_server import BatonMCPServer
+
+    repo, rt, rid, buf, remote = run
+    base = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(delivery.github, "github_repo", lambda path: "test/repo")
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+
+    def unavailable(slug):
+        assert slug == "test/repo"
+        raise RuntimeError("login unavailable")
+
+    monkeypatch.setattr(delivery.github, "_read_gcm_token", unavailable)
+    with pytest.raises(SystemExit, match="login unavailable"):
+        cli.main(["finalize", "--repo", str(repo), "--tag", "v1", "--push", "--release"])
+    session = CommanderSession(rt, rid)
+    assert "login unavailable" in session.handle_slash_command("/finalize --tag v1 --push --release")
+    assert not session.exit_requested
+    with pytest.raises(RuntimeError, match="login unavailable"):
+        BatonMCPServer(repo)._dispatch_tool("atree_finalize", {
+            "run_id": rid, "confirmed": True, "tag": "v1", "push": True, "release": True,
+        })
+    assert not rt.delivery_status(rid)
+    assert buf.is_dir() and _git(repo, "rev-parse", "HEAD") == base
+    assert not _git(repo, "tag", "-l") and not _git(remote, "for-each-ref")
+
+
 def _relay(rt, rid):
     monitor = daemon.Monitor(rt.repo_root, rid)
     monitor.directory.mkdir(parents=True, exist_ok=True)

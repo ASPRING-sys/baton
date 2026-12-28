@@ -54,7 +54,7 @@ from baton.models import (
 )
 from baton.store import InvariantViolationError
 from baton.supervisor.runner import TreeRuntime
-from baton.setup_installer import install_root_skill
+from baton.setup_installer import sync_root_skills
 from baton.worktree import GitWorktreeManager
 
 _ORIGINAL_REGISTER_ANTIGRAVITY_MCP = register_antigravity_mcp
@@ -831,12 +831,28 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _skill_warnings(report: dict) -> None:
+    for path in report["skipped"]:
+        print(f"Baton preserved a custom, newer or conflicting skill: {path}", file=sys.stderr)
+    for error in report["errors"]:
+        print(f"Baton skill sync failed: {error}", file=sys.stderr)
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     """Initialize global config, detect local CLIs, and install the root skill."""
+    skill_dirs = [Path(p) for p in args.skill_dir] if args.skill_dir else None
+    report = sync_root_skills(install=True, skill_dirs=skill_dirs)
+    installed_skills = report["installed"]
+    if not args.json:
+        _skill_warnings(report)
+    if args.skills_only:
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            print(f"Updated {len(report['updated'])} skills, backed up {len(report['backups'])} legacy entries.")
+        return int(bool(report["errors"] or report["skipped"]))
     cfg, cfg_path = ensure_global_config()
     adapter_info = detect_local_adapters(cfg)
-    skill_dirs = [Path(p) for p in args.skill_dir] if args.skill_dir else None
-    installed_skills = install_root_skill(skill_dirs=skill_dirs)
     desktop_harnesses = adapter_info.get("desktop_harnesses", {}) or {}
     mcp_registered = False
     mcp_config_path: str | None = None
@@ -854,6 +870,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                 {
                     "config_path": str(cfg_path),
                     "installed_skills": installed_skills,
+                    "skill_sync": report,
                     "available_models": adapter_info["available_models"],
                     "disabled_by_config": adapter_info["disabled_by_config"],
                     "recommended_routing": adapter_info["recommended_routing"],
@@ -1715,7 +1732,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         help="Target skills directory to install baton-root into (repeatable)",
     )
-    p_setup.add_argument(
+    setup_mode = p_setup.add_mutually_exclusive_group()
+    setup_mode.add_argument("--skills-only", action="store_true",
+                            help="Install or refresh Root skills without configuring adapters or MCP")
+    setup_mode.add_argument(
         "--install-mcp",
         action="store_true",
         help="Also register the Baton MCP server for the Antigravity desktop harness",
@@ -1973,6 +1993,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else argv
+    if raw[:1] != ["setup"] and os.getenv("BATON_SKILL_AUTO_SYNC") != "0":
+        _skill_warnings(sync_root_skills())
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:

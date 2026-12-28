@@ -31,6 +31,16 @@
 
 ## 合入与清理
 
+以下三种入口共用同一条交付流程。用户已授权全部步骤时，选择一种即可。
+
+| 入口 | 示例 |
+| --- | --- |
+| CLI | `baton finalize --tag v1.2.3 --push --release` |
+| 终端对话 | `/finalize --tag v1.2.3 --push --release` |
+| MCP | `atree_finalize` 传入 `{"run_id":"<id>","confirmed":true,"tag":"v1.2.3","push":true,"release":true}` |
+
+MCP 沿用 `atree_` 工具名，要求用户明确批准所选操作。它不接受新增的任意验证命令。中断后先用 `atree_report` 查询原 run_id，已合入时只传 `run_id`、`confirmed: true` 和 `resume_delivery: true` 续办。
+
 用 `baton finalize --detach` 让收尾独立运行。`--tag`、`--push`、`--release` 和 `--resume-delivery` 的使用条件见[收尾阶段的接管](handoff.md#收尾阶段的接管)。
 
 需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。

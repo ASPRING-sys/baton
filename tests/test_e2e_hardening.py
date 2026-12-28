@@ -22,6 +22,10 @@ def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
             continue
         if key.startswith(("BATON_", "GIT_")):
             monkeypatch.delenv(key)
+    # Restore the isolation guards removed by the environment reset above.
+    monkeypatch.setenv("BATON_SKILL_AUTO_SYNC", "0")
+    monkeypatch.setenv("BATON_POOL_STATE_PATH", str(tmp_path / "pool.json"))
+    monkeypatch.setenv("BATON_DISABLE_LIVE_PROBE", "1")
     monkeypatch.setenv("BATON_CONFIG_PATH", str(tmp_path / "config.yaml"))
     monkeypatch.setenv("BATON_WORKTREES_ROOT", str(tmp_path / "wt"))
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1] / "src"))

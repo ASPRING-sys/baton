@@ -41,6 +41,12 @@ Review the result before `/finalize`. See [verification and recovery](troublesho
 
 Run `baton setup` to install the Root skill in detected skill directories. Use `--skill-dir <directory>` to target a specific directory. Ask the host to use Baton, then check `baton session` from the repository. The host can lead the run without starting a duplicate CLI session. [Unattended handoff](handoff.md) is opt-in.
 
+To update skills alone, run `baton setup --skills-only`. This leaves model settings and MCP registration unchanged. Baton checks `~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills` and the [shared Antigravity directory](https://antigravity.google/docs/skills/?tab=ide) at `~/.gemini/config/skills` for detected hosts. Use `--skill-dir` for another host.
+
+The first CLI invocation after an upgrade refreshes managed copies, including custom directories registered with the new setup command. Baton installs `baton-root` before renaming a recognized stock `agent-tree-root` entry to `SKILL.md.baton-backup`. It preserves and reports local edits. Set `BATON_SKILL_AUTO_SYNC=0` to opt out. Reload cached skills or start a new conversation if needed.
+
+In an existing Baton run, ask a host with the updated skill or MCP tools to “merge, tag v1.2.3, push and publish a GitHub Release.” Merge approval alone skips tagging and publishing.
+
 ## MCP
 
 Baton also ships an MCP server, so Antigravity, Claude Code, Codex or Cursor can drive it:

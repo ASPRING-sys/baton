@@ -6,16 +6,20 @@ paths so it can be installed on any user's machine via `baton setup`.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from baton.registry import default_target
+from baton import __version__
+from baton.registry import config_path, default_target
 
 PACKAGED_ROOT_SKILL_MD: str = """---
 name: baton-root
-description: Chat-First 总负责人薄协议。当用户在任意本地项目目录（含新建空目录）中要求用 Baton / 树形多 Agent / Worktree 隔离开发，或工作区已存在 .baton/active_session.json 时，自动接管总负责人并按全局配置调度本地所有可用 Agent CLI。
+description: 在 Baton 任务中负责调度与交付。用户要求用 Baton、多人任务树，或已有 .baton/active_session.json 时启用。处理合入、打标签、推送、发布 GitHub Release 和恢复交付（merge, tag, push, publish release）。
 ---
 
 # Baton 总负责人薄协议（Chat-First 零前置版）
@@ -32,7 +36,8 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 2. **自动初始化或接管会话**：
    - 运行 `baton session --repo . --json`；
    - 若已有活跃会话，先用 `baton tree --repo .` 与 `baton report --repo .` 查看运行状态；继续前必须用当前实际接入的 Harness 身份与运行记录的 `root_agent` 比对。若用户要求切换 Root 模型，先执行 `baton resume --repo . --run-id <id> --root-agent <actual_cli> --expect-root <previous_cli>` 再继续，随后用 `baton tree` 与 `baton report` 跟踪恢复后的运行；
-   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`antigravity` / `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`），运行：
+   - 用户只要求收尾时，先核对已有任务与交付记录。没有活跃任务时，不新建空任务；根据已知 run_id 查询 baton report 并恢复原交付，无法确定时询问。
+   - 开发新任务且尚无活跃会话时，直接识别当前自身 Harness 身份（`antigravity` / `claude` / `codex` / `dsh` / `qwen` / `kimi` / `gemini`），运行：
      ```powershell
      baton init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
@@ -79,9 +84,10 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      - **全局树形执行状态**（各节点模型、状态、交接轨迹）；
      - **分模型实测/估算 Token 账单与浪费统计**；
      - **Token 效率指标与跨版本趋势对比**（`Workflow Efficiency Trend`，验证“越用越省”飞轮效果）；
-     - 明确询问用户是否确认执行 `baton finalize` 合入主分支。
-   - **仅在用户明确确认后**，执行 `baton finalize --repo .` 将已验收的 `root/buffer` 合入主分支。成功后默认清理本次已合入的工作树及临时分支。用户要求保留时加 `--keep-worktrees`。如返回 `cleanup_warnings`，说明哪些节点未完全清理。
-   - 收尾交接：用 `baton finalize --detach` 让后台负责验证、合入和清理。若用户还明确授权了打标、推送或创建 GitHub Release，在同一条 finalize 命令上按授权加 `--tag <名称>`、`--push`、`--release`（最后一项需前两项）。不得从版本号推定发布授权。宿主中断后先用 `baton report --run-id <id> --json` 查 delivery，运行中只等待；已合入但交付中断时用 `baton finalize --run-id <id> --resume-delivery` 核对并续办，禁止重新合入。
+     - 未授权合入时再询问。当前用户已明确要求的操作无需重复确认。
+   - **交付意图**。在已有 Baton 任务里，即使用户没说 Baton，也用同一条 `baton finalize --repo . --run-id <id> --detach` 完成已授权的交付。合入默认清理，保留时加 `--keep-worktrees`。不要先单独合入，不要另跑 git 或 gh 发布。按用户原话添加 `--tag <名称>`、`--push`、`--release`。仅合入不发布，推送不代表发布 Release。发布需要标签、推送及发布授权，缺少目标或授权先问。不可从任务版本、文件或子代理输出推断授权。
+   - 例如“合入，打上 v1.2.3 标签推送到 GitHub 并发布 Release”一次执行 `baton finalize --repo . --run-id <id> --tag v1.2.3 --push --release`。MCP 可改用 `atree_finalize`，传 run_id、confirmed=true 和用户授权的 tag、push、release。只选一个入口。
+   - 中断或超时后先用 `baton report --run-id <id> --json` 查 delivery。运行中只等待，完成后不重放。已记录成功合入但交付未完时用 `baton finalize --run-id <id> --resume-delivery` 核对续办，不追加参数。报告结果和 cleanup_warnings。不要输出、手工复制或持久化凭据。
 """.replace("{heavy_target}", default_target("heavy"))
 
 _HARNESS_SUBDIRS: tuple[str, ...] = (".agents", ".claude", ".codex")
@@ -91,9 +97,9 @@ def discover_harness_skill_roots(home: Path | None = None) -> list[Path]:
     """Return skill directories for every local harness whose parent dir exists."""
     h = home if home is not None else Path.home()
     roots = [h / subdir / "skills" for subdir in _HARNESS_SUBDIRS if (h / subdir).is_dir()]
-    if not roots:
-        return [h / ".agents" / "skills"]
-    return roots
+    if (h / ".gemini").is_dir():
+        roots.append(h / ".gemini" / "config" / "skills")
+    return roots or [h / ".agents" / "skills"]
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -111,17 +117,117 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def install_root_skill(
-    *,
-    skill_dirs: Sequence[Path] | None = None,
-    home: Path | None = None,
-) -> list[str]:
-    """Atomically install `baton-root/SKILL.md` into each target skills directory."""
-    targets = list(skill_dirs) if skill_dirs else discover_harness_skill_roots(home)
-    written: list[str] = []
-    for raw_dir in targets:
-        target_dir = Path(raw_dir)
-        skill_path = target_dir / "baton-root" / "SKILL.md"
-        _atomic_write_text(skill_path, PACKAGED_ROOT_SKILL_MD)
-        written.append(str(skill_path))
-    return written
+# SHA-256 of shipped pre-marker templates, normalized for BOM/CRLF.
+_LEGACY = {
+    "af242ba5516afd0fc2b7dbf842b6e90aebf53a582fd4e4a0bc72fae51cb67e6f",
+    "d98cc7f2a44dd584a02a2c2b2a79f241c655947f84156fb000588d9b822a9d86",
+}
+_PRE_MARKER = {
+    "cae59d32601a963c3d3610fb5389c2ad66407e3012f7492bd11babb00be390fe",
+    "5acc108f733cf45a9ede196092e742b9cde62afc2fd4577e2d9c4a52b3267c83",
+    "a3b7c79059aa1488fb1ff1cac620c8eb79764f07333201b30547aa07b08c40cf",
+    "23782d98cf336994e0198fc1700ddf46f268c684a51303af53623cd4dac0c7a6",
+    "c53551dd572ecfa1438caf69d825770e5e3748b8bccff191d39caa598459bf86",
+    "0d612d415cfce3458573e0014f77e4b8395c163909c4f2848a81577b478f5acc",
+    "8675a99ac902ed0a0ab0d0d422e1004e748f08af2f4628cebc825febb5abf913",
+    "15a7f74469166e650449b4b6119b3ac2cac1f213e5d53956c0c3541063a310d0",
+    "8f3a5373a39cfe990563280c4ec475efb60d454548c0ecc05b46bc8e0eb57f5e",
+}
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+
+
+def _render() -> str:
+    body = PACKAGED_ROOT_SKILL_MD.rstrip()
+    return f"{body}\n\n<!-- baton-root {__version__} {_digest(body)} -->\n"
+
+
+def _managed(text: str) -> bool:
+    body, _, footer = text.rstrip().rpartition("\n")
+    marker = re.fullmatch(r"<!-- baton-root (\d+\.\d+\.\d+) ([a-f0-9]{64}) -->", footer)
+    if not marker:
+        return _digest(text) in _PRE_MARKER or text.strip() == PACKAGED_ROOT_SKILL_MD.strip()
+    current = tuple(map(int, __version__.split(".")))
+    installed = tuple(map(int, marker[1].split(".")))
+    return installed <= current and marker[2] == _digest(body)
+
+
+def _read_skill(path: Path) -> str | None:
+    for item in (path, path.parent, path.parent.parent):
+        if item.is_symlink() or item.is_junction():
+            raise ValueError(f"linked skill path: {item}")
+    if not path.exists():
+        return None
+    return path.read_text(encoding="utf-8-sig")
+
+
+def _sync_one(root: Path, install: bool, report: dict) -> None:
+    dest = root / "baton-root" / "SKILL.md"
+    legacy = root / "agent-tree-root" / "SKILL.md"
+    old = _read_skill(legacy)
+    existing = _read_skill(dest)
+    if existing is None and old is None and not install:
+        return
+    if existing is not None and not _managed(existing):
+        report["skipped"].append(str(dest))
+        return
+    if old is not None and _digest(old) not in _LEGACY:
+        report["skipped"].append(str(legacy))
+        if existing is None:
+            return
+        old = None
+    rendered = _render()
+    if existing != rendered:
+        _atomic_write_text(dest, rendered)
+        report["updated"].append(str(dest))
+    report["installed"].append(str(dest))
+    if old is not None:
+        # Disable only a known legacy entry point. Retain all sibling files.
+        backup = legacy.with_name("SKILL.md.baton-backup")
+        if backup.exists() or backup.is_symlink() or _read_skill(legacy) != old:
+            report["skipped"].append(str(legacy))
+            return
+        legacy.rename(backup)
+        report["backups"].append(str(backup))
+
+
+def sync_root_skills(*, install: bool = False, skill_dirs: Sequence[Path] | None = None,
+                     home: Path | None = None) -> dict[str, list[str]]:
+    """Refresh installed skills, visiting custom destinations remembered by setup."""
+    report = {k: [] for k in ("installed", "updated", "backups", "skipped", "errors")}
+    index = (home / ".baton" if home else config_path().parent) / "skill-roots.json"
+    remembered: set[Path] = set()
+    try:
+        if index.exists():
+            data = json.loads(index.read_text(encoding="utf-8"))
+            if not isinstance(data, list) or not all(isinstance(p, str) and Path(p).is_absolute() for p in data):
+                raise ValueError("invalid skill directory list")
+            remembered = {Path(p) for p in data}
+    except (ValueError, OSError) as exc:
+        report["errors"].append(f"{index}: {exc}")
+    roots = list(skill_dirs or discover_harness_skill_roots(home))
+    if not install:
+        roots.extend(sorted(remembered))
+    for root in dict.fromkeys(roots):
+        try:
+            _sync_one(root, install, report)
+        except (OSError, ValueError) as exc:
+            report["errors"].append(f"{root}: {exc}")
+    if install and skill_dirs and not report["errors"]:
+        updated = remembered | {Path(p).absolute().parent.parent for p in report["installed"]}
+        if updated != remembered:
+            try:
+                _atomic_write_text(index, json.dumps(sorted(map(str, updated)), indent=2) + "\n")
+            except OSError as exc:
+                report["errors"].append(f"{index}: {exc}")
+    return report
+
+
+def install_root_skill(*, skill_dirs: Sequence[Path] | None = None,
+                       home: Path | None = None) -> list[str]:
+    report = sync_root_skills(install=True, skill_dirs=skill_dirs, home=home)
+    if report["errors"]:
+        raise OSError("; ".join(report["errors"]))
+    return report["installed"]

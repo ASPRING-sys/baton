@@ -76,6 +76,7 @@ def test_finalize_schema_hides_verify_cmd_and_requires_confirmation(tmp_path: Pa
         {"run_id": "run-1", "confirmed": True, "detach": 0},
         {"run_id": "run-1", "confirmed": True, "resume_delivery": "false"},
         {"run_id": "run-1", "confirmed": True, "tag": 42},
+        {"run_id": "run-1", "confirmed": True, "tag": None},
         {"run_id": "run-1", "confirmed": True, "tag": "   "},
     ],
 )

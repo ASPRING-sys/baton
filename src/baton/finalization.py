@@ -51,6 +51,8 @@ def finalize(rt: TreeRuntime, run_id: str, *, tag: str | None = None, push: bool
             check_owner()
         state = delivery.execute(rt, run_id)
     else:
+        if rt.delivery_status(run_id).get("running"):
+            raise ValueError("Delivery already running")
         monitor = Monitor(rt.repo_root, run_id)
         armed = (service_state(monitor).get("takeover") and monitor.lock.locked()
                  and not monitor.stop.exists())

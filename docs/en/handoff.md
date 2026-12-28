@@ -45,7 +45,7 @@ After merge approval, run `baton finalize --detach`. With detached takeover arme
 If tagging and pushing were also approved, include them in the same command, for example `baton finalize --verify-cmd "python -m pytest -q" --tag v1.2.3 --push`. Delivery options automatically start an independent worker.
 
 - `--tag` creates a local annotated tag. `--push` atomically pushes the verified base branch and any selected tag to the single origin push destination. Changed destinations, conflicting tags and non-fast-forward updates stop delivery.
-- Add `--release` only with explicit publication approval. It requires both options, a github.com repository and `GH_TOKEN` or `GITHUB_TOKEN` in the environment. GitHub generates the release notes. Plain `finalize` only merges and cleans up.
+- Add `--release` only with explicit approval, both options and a github.com origin. Baton checks `GH_TOKEN`, then `GITHUB_TOKEN`, then an existing noninteractive Git Credential Manager login. It stops before merging if no credential is available. GitHub generates the release notes. Plain `finalize` only merges and cleans up.
 - Check `delivery` in `baton report --run-id <id> --json` or `baton daemon status --run-id <id>`. Wait while the worker is running. A previously armed `daemon start --takeover` can take over an interrupted delivery after the merge is recorded if no new session is active. Stopping the monitor leaves a running delivery worker alone.
 - Investigate failed steps first. After a recorded merge, `baton finalize --run-id <id> --resume-delivery` checks the original targets and completes pending steps. It cannot repeat verification, merge again or add authorization. If the matching merge record is missing, inspect the branch and run before retrying.
 
