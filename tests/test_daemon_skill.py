@@ -8,6 +8,8 @@ def test_generated_root_skill_guidance_for_detached_daemon() -> None:
 
     assert "baton daemon start --repo . --takeover" in text
     assert "CODEX_THREAD_ID" in text
+    assert "--no-daemon" in text and "daemon=false" in text
+    assert "默认在能可靠绑定时启动" in text
     assert "--turn-id" in text
     assert "--host-pid <actual long-lived host PID>" in text
     assert "--targets antigravity,dsh/deepseek-v4-pro" in text

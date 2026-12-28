@@ -42,15 +42,15 @@ description: 在 Baton 任务中负责调度与交付。用户要求用 Baton、
      baton init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
      （若当前目录是新建空文件夹尚未 `git init`，`baton init-run` 会自动初始化 `main` 分支与初始提交并建好 `root/buffer`。）
-3. **自主续跑（仅在用户明确要求无人值守/自动续跑时启用）**：
-   - 若一开始就要无人值守，优先在上述 init-run 命令附加 `--daemon`（非 Codex 另传真实宿主 `--host-pid`）。仅绑定失败时重试 daemon start，不要重复 init-run。
-   - 执行 `baton init-run` 后当前 Harness 即为 Root。若用户要求自主续跑，使用分离式守护进程（detached daemon）在后台观察并接管，不要前台阻塞：
+3. **自主续跑**：
+   - 当前 Harness 即为 Root。`baton init-run` 与 MCP `atree_init_run` 默认在能可靠绑定时启动后台接管。其他宿主能确定长期进程时，在初始化时传入 `--host-pid <actual long-lived host PID>`。用户要求关闭时用 `--no-daemon`（MCP 传 `daemon=false`），不要自行重启。
+   - 检查初始化输出。绑定失败时说明监控未启动，可用可靠绑定重试 daemon start，不要重复 init-run。`--daemon` 要求启动失败时明确报错。
      - Codex 宿主：运行 `baton daemon start --repo . --takeover`；默认读取环境变量 `CODEX_THREAD_ID` 绑定当前线程，并自动绑定最近一个活跃轮次，也可显式传入 `--turn-id <UUID>` 绑定指定 turn。
      - 其他宿主：必须附加 `--host-pid <actual long-lived host PID>`，仅在该真实长生命周期宿主进程确认退出后才授权接管；严禁绑定临时 shell 进程或猜测 PID。
    - 可选使用 `--targets antigravity,{heavy_target}` 限制允许的继任模型。
    - 使用 `baton daemon status --repo .` 查看守护进程状态，`baton daemon stop --repo .` 停止守护进程；仅监控时可用 `baton daemon watch --repo .`。
    - 任何时刻只允许存在一个 Root：新的宿主在接管前必须检查实时 `root_agent`，且绝不可与正在运行的 takeover 竞争，不得再启动第二个 Root。
-   - 普通启动与日常监控绝不触发推理调用；只有显式 `--takeover` 且满足确认的失败/退出条件时才允许执行接管推理。
+   - 普通启动与日常监控绝不触发推理调用。只有已启用接管且确认失败或退出后才允许执行接管推理。稳定的 Root 未提交改动可保存为交接提交；冲突或仍有写入时保留现场。接管不授予合入或发布权限。
 4. **可选伴生 GUI**：日常全程留在当前对话窗口汇报和决策即可；GUI（`baton serve --repo . --port 18731`）纯粹作为实时全局任务状态可视化面板，会自动跟随最新的活跃 Run，用户可随时在内置浏览器中查看进度、Token 与效率，且不会阻塞对话工作流。
 
 ## 2. 铁律：所有控制操作必须走 `baton` Runtime

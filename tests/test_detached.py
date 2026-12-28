@@ -171,6 +171,85 @@ def test_pid_exit_after_launcher_has_gone(setup, monkeypatch):
     assert rt.store.list_handoffs(m.run_id)[0].reason == HandoffReason.HOST_EXITED
 
 
+def test_auto_bind_rejects_a_stale_explicit_turn(setup, monkeypatch):
+    m, _, args, _ = setup
+    args.auto_bind = True
+    monkeypatch.setattr(daemon, "read_codex_usage", lambda _: {
+        "turn": dict(id=THREAD, state="inProgress", ended=False),
+    })
+    with pytest.raises(ValueError, match="active Codex turn"):
+        relay.bind(m, args)
+
+
+@pytest.mark.parametrize("via_pid", [True, False])
+def test_confirmed_exit_checkpoints_before_one_successor_turn(setup, monkeypatch, via_pid):
+    m, rt, args, calls = setup
+    if via_pid:
+        args.thread_id = args.turn_id = None
+        args.host_pid = os.getppid()
+        monkeypatch.setattr(relay, "host_exited", lambda *_: True)
+    options = relay.bind(m, args)
+    checkout = rt.worktrees.buffer_dir(m.run_id, "root")
+    git = rt.worktrees._run_git
+    base = rt.worktrees._rev_parse("main")
+    (checkout / "README.md").unlink()
+    (checkout / "wip note.txt").write_text("saved")
+    (checkout / "staged").write_text("index")
+    git(["add", "staged"], cwd=checkout)
+
+    def execute(session, model, *a, **kw):
+        calls.append(model)
+        record, = rt.store.list_handoffs(m.run_id)
+        assert record.savepoint_commit == rt.worktrees._rev_parse("HEAD", cwd=checkout)
+        assert record.savepoint_commit in m.events.read_text(encoding="utf8")
+        assert git(["status", "--porcelain"], cwd=checkout).stdout == ""
+        assert git(["show", "HEAD:wip note.txt"], cwd=checkout).stdout == "saved"
+        assert git(["show", "HEAD:staged"], cwd=checkout).stdout == "index"
+        assert not (checkout / "README.md").exists()
+        return CommanderExecOutcome(exit_code=0, stdout="done")
+
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    relay.Relay(m, options).watch()
+    relay.Relay(m, options).watch()
+    assert calls == [ModelKind.ANTIGRAVITY]
+    assert rt.worktrees._rev_parse("main") == base == rt.worktrees._rev_parse("HEAD^", cwd=checkout)
+    assert "wip note" not in m.events.read_text(encoding="utf8")
+
+
+@pytest.mark.parametrize("block", ["notification", "turn_changed", "writer", "merge", "index", "partial"])
+def test_dirty_root_held_without_safe_checkpoint(setup, monkeypatch, block):
+    m, rt, args, calls = setup
+    checkout = rt.worktrees.buffer_dir(m.run_id, "root")
+    path = checkout / "README.md"
+    path.write_text("pending")
+    git = rt.worktrees._run_git
+    if block == "notification":
+        args.thread_id = args.turn_id = None
+        args.host_pid = os.getppid()
+        (m.directory / "test.quota").touch()
+    elif block == "turn_changed":
+        changed = confirmed()
+        changed["codex"]["turn"]["id"] = THREAD
+        monkeypatch.setattr(daemon, "sample", lambda *a, **kw: changed)
+    elif block == "writer":
+        monkeypatch.setattr(CommanderSession, "_require_available", lambda *_: path.write_text("writing more"))
+    elif block == "partial":
+        git(["add", "README.md"], cwd=checkout)
+        path.write_text("working copy")
+    else:
+        metadata = Path(git(["rev-parse", "--absolute-git-dir"], cwd=checkout).stdout.strip())
+        (metadata / ("MERGE_HEAD" if block == "merge" else "index.lock")).touch()
+    service = relay.Relay(m, dict(relay.bind(m, args), instance="test"))
+    assert service.takeover("quota_exhausted", confirmed(), confirmed=True) in ("retry", "held")
+    assert not calls and not rt.store.list_handoffs(m.run_id)
+    assert not list(m.directory.glob("*.claim"))
+    assert rt.worktrees._rev_parse("main") == rt.worktrees._rev_parse("HEAD", cwd=checkout)
+    assert load_active_session(m.repo).root_agent == ModelKind.CODEX
+    assert path.read_text() == {"writer": "writing more", "partial": "working copy"}.get(block, "pending")
+    if block == "partial":
+        assert git(["show", ":README.md"], cwd=checkout).stdout == "pending"
+
+
 def test_detached_singleton_outlives_cli_and_stops_without_inference(setup):
     m, rt, _, calls = setup
     env = dict(os.environ, PYTHONPATH=str(Path(daemon.__file__).resolve().parents[1]))

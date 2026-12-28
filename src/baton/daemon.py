@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from baton.agy_quota import read_agy_usage
+from baton.checkpoint import preflight
 from baton.codex_quota import read_codex_usage
 from baton.config import load_global_config
 from baton.handshake import load_active_session
@@ -124,7 +125,7 @@ class Monitor:
                 if takeover and decision == previous == "confirmed":
                     if self.stop.exists() or not self.active() or time.monotonic() >= deadline:
                         break
-                    handoff, retryable = self._attempt_transfer(thread_id, turn_id, deadline)
+                    handoff, retryable = self._attempt_transfer(thread_id, turn_id, deadline, confirmed=True)
                     if not retryable:
                         result["handoff"] = handoff
                         held_busy = False
@@ -184,6 +185,7 @@ class Monitor:
 
     def _attempt_transfer(
         self, thread_id: str, turn_id: str, deadline: float | None = None,
+        *, confirmed: bool = False,
     ) -> tuple[str, bool]:
         """Return the public handoff result and whether another poll is safe."""
         from baton.cli import _invoke_commander_cli
@@ -224,17 +226,19 @@ class Monitor:
                     if (rt.store.pending_merges(rid)
                             or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid))):
                         return hold("busy", retryable=True)
-                    checkout = rt.worktrees.buffer_dir(rid, "root")
-                    rt.worktrees._assert_worktree_identity(checkout, root.buffer_branch)
-                    if rt.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
-                        return hold("dirty_buffer")
                     session = CommanderSession(
                         rt, rid, available_models=[target], max_failovers=0,
                         executor_fn=lambda model, effort, prompt: _invoke_commander_cli(
                             session, model, effort, prompt, timeout_s=300
                         ),
                     )
-                    session._require_available(target)
+                    def stopped():
+                        return decide(sample(thread_id), turn_id) == "confirmed"
+
+                    reason = preflight(rt, rid, root, lambda: session._require_available(target),
+                                       stopped if confirmed else None)
+                    if reason:
+                        return hold(reason, retryable=reason in ("busy", "buffer_changed"))
                     # Git and provider checks can outlive the watch or a stop request.
                     if self.stop.exists() or not self.active():
                         return hold("stopped" if self.stop.exists() else "root_changed")
@@ -250,7 +254,8 @@ class Monitor:
                         target, EffortLevel.LOW, reason=HandoffReason.QUOTA_EXHAUSTED,
                         profile_id=native_default(target).profile_id, note="Confirmed terminal Codex usage limit",
                     )
-                    self.record("root_swapped", handoff_id=record.handoff_id)
+                    self.record("root_swapped", handoff_id=record.handoff_id,
+                                savepoint_commit=record.savepoint_commit)
                 finally:
                     run_lock.release()
             finally:

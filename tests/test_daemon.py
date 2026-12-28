@@ -149,7 +149,7 @@ def fake_clock(monkeypatch, on_sleep=None):
     return now
 
 
-def test_busy_or_dirty_run_preserves_ownership(active, monkeypatch):
+def test_busy_or_unconfirmed_dirty_run_preserves_ownership(active, monkeypatch):
     monitor, rt = active
     now = fake_clock(monkeypatch)
     with rt._worker_lock(monitor.run_id, "root"):
@@ -159,8 +159,8 @@ def test_busy_or_dirty_run_preserves_ownership(active, monkeypatch):
     now[0] = 0.0
     path = rt.worktrees.buffer_dir(monitor.run_id, "root") / "wip.txt"
     path.write_text("do not overwrite")
-    assert monitor.watch(THREAD, TURN, True, 30, 300)["handoff"] == "held"
-    assert now[0] == 30.0
+    assert monitor.transfer(THREAD, TURN) == "held"
+    assert not (monitor.directory / f"{TURN}.claim").exists()
     assert path.read_text() == "do not overwrite"
     path.unlink()
 
@@ -170,6 +170,19 @@ def test_busy_or_dirty_run_preserves_ownership(active, monkeypatch):
     assert now[0] == 30.0
     assert '"reason": "root_not_running"' in monitor.events.read_text(encoding="utf8")
     assert load_active_session(monitor.repo).root_agent == ModelKind.CODEX
+
+
+def test_foreground_confirmed_quota_saves_root_work(active, monkeypatch):
+    monitor, rt = active
+    checkout = rt.worktrees.buffer_dir(monitor.run_id, "root")
+    (checkout / "wip.txt").write_text("progress")
+    execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    assert monitor.watch(THREAD, TURN, True, 0, 60)["handoff"] == "handoff_completed"
+    execute.assert_called_once()
+    record, = rt.store.list_handoffs(monitor.run_id)
+    assert record.savepoint_commit == rt.worktrees._rev_parse("HEAD", cwd=checkout)
+    assert rt.worktrees._run_git(["show", "HEAD:wip.txt"], cwd=checkout).stdout == "progress"
 
 
 def test_busy_then_free_swaps_once(active, monkeypatch):

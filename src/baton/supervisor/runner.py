@@ -1388,6 +1388,10 @@ class TreeRuntime:
                 timeout=15,
                 check=False,
             ).check_returncode()
+        if node.node_id == "root" and self.worktrees._run_git(
+            ["status", "--porcelain", "--untracked-files=all"], cwd=wt_path
+        ).stdout:
+            raise InvariantViolationError("Root buffer changed during handoff")
         head_proc = subprocess.run(
             ["git", "rev-parse", "HEAD"],
             cwd=str(wt_path),

@@ -7,6 +7,7 @@ import time
 import uuid
 
 from baton import daemon
+from baton.checkpoint import preflight
 from baton.commander import CommanderSession
 from baton.config import detect_local_adapters, load_global_config
 from baton.daemon_routing import candidate_models
@@ -46,14 +47,17 @@ def bind(monitor: daemon.Monitor, args) -> dict:
     turn = str(uuid.UUID(args.turn_id)) if args.turn_id else None
     if turn and not thread:
         raise ValueError("--turn-id needs --thread-id or CODEX_THREAD_ID")
-    if args.takeover and thread and not turn:
+    if args.takeover and thread and (not turn or getattr(args, "auto_bind", False)):
         current = daemon.read_codex_usage(thread).get("turn", {})
         # A secondary app-server may call a live Desktop turn 'interrupted'.
         # Binding is safe; this state alone never authorizes inference.
         if (not current.get("id") or current.get("ended") is not False
                 or current.get("state") not in ("inProgress", "interrupted")):
             raise ValueError("No active Codex turn to bind. Provide explicit thread and turn IDs.")
-        turn = str(uuid.UUID(current["id"]))
+        active_turn = str(uuid.UUID(current["id"]))
+        if turn and turn != active_turn:
+            raise ValueError("Requested turn is not the active Codex turn")
+        turn = active_turn
     if args.takeover and not (turn or token):
         raise ValueError("Bind a Codex turn or use --host-pid for a long-lived host")
     return dict(owner=root.model.value, generation=root.retry_count, host_pid=pid, host_token=token,
@@ -148,7 +152,7 @@ class Relay:
                     lock = self.rt._commander_lease(self.rid)
                     if lock.acquire(blocking=False):
                         try:
-                            if self.takeover(decision, snapshot) != "retry":
+                            if self.takeover(decision, snapshot, confirmed=True) != "retry":
                                 return
                         finally:
                             lock.release()
@@ -198,7 +202,19 @@ class Relay:
             return True
         return True
 
-    def _claim(self, reason: str, session: CommanderSession, target: ModelKind) -> str:
+    def _writer_stopped(self, reason: str) -> bool:
+        if self.generation != self.opts["generation"]:
+            # Our own successor CLI returned a terminal quota failure.
+            return reason == "quota_exhausted"
+        if self.opts["turn_id"]:
+            return self.observe()[0] == reason
+        # A PID-only notification can arrive before the host finishes writing.
+        return bool(self.opts["host_pid"] and host_exited(
+            self.opts["host_pid"], self.opts["host_token"]
+        ))
+
+    def _claim(self, reason: str, session: CommanderSession, target: ModelKind,
+               *, confirmed: bool) -> str:
         """Check out-of-process workers under the same lock order as normal merges."""
         rt, rid = self.rt, self.rid
         buf, run = rt._get_buffer_lock(rid, "root"), rt._get_run_lock(rid)
@@ -213,11 +229,10 @@ class Relay:
                 if rt.store.pending_merges(rid) or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid)):
                     return "busy"
                 root = rt.store.get_node(rid, "root")
-                checkout = rt.worktrees.buffer_dir(rid, "root")
-                rt.worktrees._assert_worktree_identity(checkout, root.buffer_branch)
-                if rt.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
-                    return "dirty_buffer"
-                session._require_available(target)
+                hold = preflight(rt, rid, root, lambda: session._require_available(target),
+                                 (lambda: self._writer_stopped(reason)) if confirmed else None)
+                if hold:
+                    return hold
                 if not self.current():
                     return "inactive"
                 if self.generation == self.opts["generation"] and self.opts["turn_id"]:
@@ -240,7 +255,8 @@ class Relay:
                 )
                 self.owner, self.generation = target, node.retry_count
                 self.attempted.add(target)
-                self.m.record("root_swapped", handoff_id=record.handoff_id, target=target.value)
+                self.m.record("root_swapped", handoff_id=record.handoff_id, target=target.value,
+                              savepoint_commit=record.savepoint_commit)
                 # The dead host may have left worker records without a live process.
                 recovered = rt.resume_run(rid, clean_locks=False)["recovered_nodes"]
                 if recovered:
@@ -251,7 +267,7 @@ class Relay:
         finally:
             buf.release()
 
-    def takeover(self, reason: str, snapshot: dict) -> str:
+    def takeover(self, reason: str, snapshot: dict, *, confirmed: bool = False) -> str:
         from baton.cli import _invoke_commander_cli
 
         # The daemon alone controls the fallback list. No wake-up probes or implicit retries.
@@ -265,10 +281,11 @@ class Relay:
                 return "retry" if len(self.attempted) == 1 else "held"
             session = CommanderSession(self.rt, self.rid, available_models=choices, max_failovers=0,
                                        executor_fn=execute)
-            claim = self._claim(reason, session, choices[0])
+            claim = self._claim(reason, session, choices[0], confirmed=confirmed)
             if claim != "claimed":
                 self.m.record("handoff_held", reason=claim)
-                return "retry" if claim == "busy" and len(self.attempted) == 1 else "held"
+                retryable = claim in ("busy", "writer_unconfirmed", "buffer_changed")
+                return "retry" if retryable and len(self.attempted) == 1 else "held"
             result = self._continue(session)
             if result != "quota_exhausted":
                 return result
