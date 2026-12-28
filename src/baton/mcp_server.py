@@ -307,7 +307,76 @@ class BatonMCPServer:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "atree_finalize",
+            "description": (
+                "Finalize a run via the shared delivery path after explicit user approval "
+                "(requires confirmed=true and explicit run_id)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": (
+                            "Target run ID (required; must match active session unless "
+                            "resume_delivery is true)."
+                        ),
+                    },
+                    "confirmed": {
+                        "type": "boolean",
+                        "const": True,
+                        "description": (
+                            "Must be literal true confirming explicit user approval for the "
+                            "requested finalize and delivery steps."
+                        ),
+                    },
+                    "tag": {
+                        "type": "string",
+                        "description": "Optional release tag to create after finalize.",
+                    },
+                    "push": {
+                        "type": "boolean",
+                        "description": "Push finalized branch (and tag if set) to origin (default: false).",
+                    },
+                    "release": {
+                        "type": "boolean",
+                        "description": "Create a GitHub release for the pushed tag (default: false).",
+                    },
+                    "cleanup": {
+                        "type": "boolean",
+                        "description": "Clean up run worktrees and branches after finalize (default: true).",
+                    },
+                    "detach": {
+                        "type": "boolean",
+                        "description": "Hand off delivery to a detached background worker (default: false).",
+                    },
+                    "resume_delivery": {
+                        "type": "boolean",
+                        "description": (
+                            "Resume an existing delivery for run_id even if the active session "
+                            "was already cleared (default: false)."
+                        ),
+                    },
+                },
+                "required": ["run_id", "confirmed"],
+                "additionalProperties": False,
+            },
+        },
     ]
+
+    _FINALIZE_ALLOWED_KEYS: frozenset[str] = frozenset(
+        {
+            "run_id",
+            "confirmed",
+            "tag",
+            "push",
+            "release",
+            "cleanup",
+            "detach",
+            "resume_delivery",
+        }
+    )
 
     def __init__(self, repo_root: Path) -> None:
         self.repo_root = Path(repo_root).resolve()
@@ -579,6 +648,7 @@ class BatonMCPServer:
             "base_branch": base_branch,
             "commits_ahead": commits_ahead,
             "ready_to_finalize": ready_to_finalize,
+            "delivery": rt.delivery_status(run_id) or None,
             "root_agent": root_node.model.value if root_node else None,
             "repairs": rt.recovery_actions(run_id),
             "usage_warnings": rt.store.usage_warnings(run_id),
@@ -610,6 +680,69 @@ class BatonMCPServer:
             "affected_bottom_up": list(affected),
         }
 
+    @staticmethod
+    def _require_bool(args: dict[str, Any], key: str, default: bool) -> bool:
+        if key not in args:
+            return default
+        val = args[key]
+        if not isinstance(val, bool):
+            raise ValueError(f"'{key}' must be a boolean")
+        return val
+
+    def _tool_finalize(self, args: dict[str, Any]) -> dict[str, Any]:
+        unknown = sorted(set(args) - self._FINALIZE_ALLOWED_KEYS)
+        if unknown:
+            raise ValueError(f"Unknown argument(s) for atree_finalize: {', '.join(unknown)}")
+
+        if args.get("confirmed") is not True:
+            raise ValueError(
+                "'confirmed' must be literal true after explicit user approval for the requested steps"
+            )
+
+        run_id = args.get("run_id")
+        if not isinstance(run_id, str) or not run_id.strip() or run_id != run_id.strip():
+            raise ValueError("'run_id' is required and must be a non-empty string")
+
+        tag: str | None = None
+        if "tag" in args and args["tag"] is not None:
+            raw_tag = args["tag"]
+            if not isinstance(raw_tag, str) or not raw_tag.strip():
+                raise ValueError("'tag' must be a non-empty string")
+            tag = raw_tag
+
+        push = self._require_bool(args, "push", False)
+        release = self._require_bool(args, "release", False)
+        cleanup = self._require_bool(args, "cleanup", True)
+        detach = self._require_bool(args, "detach", False)
+        resume_delivery = self._require_bool(args, "resume_delivery", False)
+
+        if not resume_delivery:
+            session = load_active_session(self.repo_root)
+            if session is None:
+                raise ValueError(
+                    "No active session found; atree_finalize requires an active session "
+                    "matching run_id unless resume_delivery is true"
+                )
+            if session.run_id != run_id:
+                raise ValueError(
+                    f"run_id {run_id!r} does not match active session {session.run_id!r}"
+                )
+
+        from baton.finalization import finalize
+
+        rt = TreeRuntime(self.repo_root)
+        return finalize(
+            rt,
+            run_id,
+            tag=tag,
+            push=push,
+            release=release,
+            cleanup=cleanup,
+            verify_cmd=None,
+            detach=detach,
+            resume_delivery=resume_delivery,
+        )
+
     def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         handlers = {
             "atree_doctor": lambda a: self._tool_doctor(),
@@ -621,6 +754,7 @@ class BatonMCPServer:
             "atree_resume": self._tool_resume,
             "atree_report": self._tool_report,
             "atree_prune": self._tool_prune,
+            "atree_finalize": self._tool_finalize,
         }
         handler = handlers.get(name)
         if handler is None:
@@ -670,7 +804,9 @@ class BatonMCPServer:
                 name = params.get("name")
                 if not isinstance(name, str) or not name:
                     raise ValueError("'params.name' is required")
-                arguments = params.get("arguments") or {}
+                arguments = params.get("arguments")
+                if arguments is None:
+                    arguments = {}
                 if not isinstance(arguments, dict):
                     raise ValueError("'params.arguments' must be an object")
                 payload = self._dispatch_tool(name, arguments)
