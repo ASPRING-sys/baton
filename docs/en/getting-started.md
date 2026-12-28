@@ -39,7 +39,7 @@ Review the result before `/finalize`. See [verification and recovery](troublesho
 
 ## From an existing coding assistant
 
-Run `baton setup` to install the Root skill in detected skill directories. Use `--skill-dir <directory>` to target a specific directory. Ask the host to use Baton, then check `baton session` from the repository. The host can lead the run without starting a duplicate CLI session. With a verifiable Codex active turn (`CODEX_THREAD_ID`) or explicit long-lived `--host-pid`, `baton init-run` and `atree_init_run` arm [unattended handoff](handoff.md) by default (`--no-daemon` / `daemon: false` disables, `--daemon` / `daemon: true` is strict); manual `daemon start` and `daemon watch` remain opt-in.
+Run `baton setup` to install the Root skill in detected skill directories, or use `--skill-dir <directory>` to choose one. Ask the host to use Baton, then check `baton session` and `baton daemon status` in the repository. The host leads the run. [Automatic handoff](handoff.md) starts when Baton can verify the current Codex turn or you supply a long-lived host PID.
 
 To update skills alone, run `baton setup --skills-only`. This leaves model settings and MCP registration unchanged. Baton checks `~/.agents/skills`, `~/.codex/skills`, `~/.claude/skills` and the [shared Antigravity directory](https://antigravity.google/docs/skills/?tab=ide) at `~/.gemini/config/skills` for detected hosts. Use `--skill-dir` for another host.
 

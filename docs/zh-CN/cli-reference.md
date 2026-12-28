@@ -18,7 +18,7 @@
 
 运行 `baton --help` 查看命令列表，用 `baton spawn --help` 查看具体参数。另见[测试基线 pytest-gate](troubleshooting.md) 和[后台监控 daemon](handoff.md)。
 
-`baton init-run` 与 MCP `atree_init_run` 仅在存在可验证的 Codex 活跃轮次（`CODEX_THREAD_ID`）或显式传入长生命周期 `--host-pid` 时默认启用后台接管（不做猜测）。传 `--no-daemon`（MCP `daemon: false`）关闭，传 `--daemon`（MCP `daemon: true`）为严格模式；启动失败时保留已创建的任务，直接重试 `baton daemon start --takeover`，不要重复 `init-run`。手动 `baton daemon start` 和 `baton daemon watch` 仍默认仅观察，接管需显式加 `--takeover`。
+`baton init-run` 和 MCP `atree_init_run` 在能验证 Codex 轮次或已指定宿主 PID（`--host-pid` / `host_pid`）时默认启用接管。用 `--no-daemon`（`daemon: false`）关闭。用 `--daemon`（`daemon: true`）要求监控启动失败时报错。两种模式都会保留已创建的任务。修正绑定后用 `baton daemon start --takeover` 重试。
 
 ## 对话内命令
 

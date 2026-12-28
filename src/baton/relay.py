@@ -202,16 +202,19 @@ class Relay:
             return True
         return True
 
-    def _writer_stopped(self, reason: str) -> bool:
+    def _reconfirm(self, reason: str, dirty: bool) -> bool:
         if self.generation != self.opts["generation"]:
             # Our own successor CLI returned a terminal quota failure.
             return reason == "quota_exhausted"
-        if self.opts["turn_id"]:
-            return self.observe()[0] == reason
-        # A PID-only notification can arrive before the host finishes writing.
-        return bool(self.opts["host_pid"] and host_exited(
-            self.opts["host_pid"], self.opts["host_token"]
-        ))
+        if not self.current() or self.observe()[0] != reason:
+            return False
+        # A trusted PID-only hook authorizes clean handoff. Before saving files,
+        # also require the original host process to have stopped writing.
+        if dirty and not self.opts["turn_id"] and reason == "quota_exhausted":
+            return bool(self.opts["host_pid"] and host_exited(
+                self.opts["host_pid"], self.opts["host_token"]
+            ))
+        return True
 
     def _claim(self, reason: str, session: CommanderSession, target: ModelKind,
                *, confirmed: bool) -> str:
@@ -230,7 +233,7 @@ class Relay:
                     return "busy"
                 root = rt.store.get_node(rid, "root")
                 hold = preflight(rt, rid, root, lambda: session._require_available(target),
-                                 (lambda: self._writer_stopped(reason)) if confirmed else None)
+                                 (lambda dirty: self._reconfirm(reason, dirty)) if confirmed else None)
                 if hold:
                     return hold
                 if not self.current():

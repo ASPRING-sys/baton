@@ -194,7 +194,7 @@ def test_busy_then_free_swaps_once(active, monkeypatch):
     buf_lock.acquire()
     unavailable = confirmed()
     unavailable["agy"]["groups"][0]["buckets"][0]["remaining_fraction"] = 0
-    samples = iter([confirmed(), confirmed(), unavailable, confirmed(), confirmed()])
+    samples = iter([confirmed(), confirmed(), unavailable, confirmed(), confirmed(), confirmed()])
     monkeypatch.setattr(daemon, "sample", lambda _: next(samples))
 
     def on_sleep(t):

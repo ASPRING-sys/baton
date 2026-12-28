@@ -232,11 +232,11 @@ class Monitor:
                             session, model, effort, prompt, timeout_s=300
                         ),
                     )
-                    def stopped():
+                    def reconfirm(_dirty: bool) -> bool:
                         return decide(sample(thread_id), turn_id) == "confirmed"
 
                     reason = preflight(rt, rid, root, lambda: session._require_available(target),
-                                       stopped if confirmed else None)
+                                       reconfirm if confirmed else None)
                     if reason:
                         return hold(reason, retryable=reason in ("busy", "buffer_changed"))
                     # Git and provider checks can outlive the watch or a stop request.

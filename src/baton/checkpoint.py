@@ -62,16 +62,17 @@ def _snapshot(rt, rid, root):
 
 
 def preflight(rt, rid, root, available: Callable[[], None],
-              stopped: Callable[[], bool] | None) -> str | None:
+              confirmed: Callable[[bool], bool] | None) -> str | None:
     """Return a hold reason. Only the regular swap path may create a savepoint."""
     try:
         before = _snapshot(rt, rid, root)
         available()
-        if before[1]:
-            if stopped is None:
-                return "dirty_buffer"
+        dirty = bool(before[1])
+        if dirty and confirmed is None:
+            return "dirty_buffer"
+        if confirmed is not None:
             time.sleep(0.5)
-            if not stopped():
+            if not confirmed(dirty):
                 return "writer_unconfirmed"
         if before != _snapshot(rt, rid, root):
             return "buffer_changed"

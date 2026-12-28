@@ -216,7 +216,40 @@ def test_confirmed_exit_checkpoints_before_one_successor_turn(setup, monkeypatch
     assert "wip note" not in m.events.read_text(encoding="utf8")
 
 
-@pytest.mark.parametrize("block", ["notification", "turn_changed", "writer", "merge", "index", "partial"])
+def test_savepoint_failure_never_launches_successor(setup, monkeypatch):
+    m, rt, args, calls = setup
+    checkout = rt.worktrees.buffer_dir(m.run_id, "root")
+    path = checkout / "pending"
+    path.write_text("draft")
+    service = relay.Relay(m, relay.bind(m, args))
+    # Simulate a failed Git commit in the shared manual/automatic savepoint path.
+    def fail_commit(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["git", "commit"])
+
+    monkeypatch.setattr(service.rt, "_create_handoff_savepoint", fail_commit)
+    with pytest.raises(subprocess.CalledProcessError):
+        service.watch()
+    assert not calls and not rt.store.list_handoffs(m.run_id)
+    assert load_active_session(m.repo).root_agent == ModelKind.CODEX
+    assert path.read_text() == "draft"
+    assert rt.worktrees._rev_parse("main") == rt.worktrees._rev_parse("HEAD", cwd=checkout)
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_turn_changed_after_second_sample_cannot_claim(setup, monkeypatch, dirty):
+    m, rt, args, calls = setup
+    if dirty:
+        (rt.worktrees.buffer_dir(m.run_id, "root") / "pending").write_text("draft")
+    changed = confirmed()
+    changed["codex"]["turn"]["id"] = THREAD
+    observations = iter([confirmed(), confirmed(), changed, changed])
+    monkeypatch.setattr(daemon, "sample", lambda *a, **kw: next(observations))
+    relay.Relay(m, relay.bind(m, args)).watch()
+    assert not calls and not rt.store.list_handoffs(m.run_id)
+    assert not list(m.directory.glob("*.claim"))
+
+
+@pytest.mark.parametrize("block", ["notification", "writer", "merge", "index", "partial"])
 def test_dirty_root_held_without_safe_checkpoint(setup, monkeypatch, block):
     m, rt, args, calls = setup
     checkout = rt.worktrees.buffer_dir(m.run_id, "root")
@@ -227,10 +260,6 @@ def test_dirty_root_held_without_safe_checkpoint(setup, monkeypatch, block):
         args.thread_id = args.turn_id = None
         args.host_pid = os.getppid()
         (m.directory / "test.quota").touch()
-    elif block == "turn_changed":
-        changed = confirmed()
-        changed["codex"]["turn"]["id"] = THREAD
-        monkeypatch.setattr(daemon, "sample", lambda *a, **kw: changed)
     elif block == "writer":
         monkeypatch.setattr(CommanderSession, "_require_available", lambda *_: path.write_text("writing more"))
     elif block == "partial":

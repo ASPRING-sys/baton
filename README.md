@@ -85,7 +85,7 @@ For a single turn, run `baton run "Fix the failing import test"`.
 Run `baton setup` to install the Root skill for detected hosts. You can also [connect through MCP](docs/en/getting-started.md#mcp).
 
 Ask the host to run your task with Baton. The host stays in charge.
-With a verifiable Codex active turn (`CODEX_THREAD_ID`) or explicit long-lived `--host-pid`, `baton init-run` and `atree_init_run` arm [unattended handoff](docs/en/handoff.md) by default; otherwise enable the background observer manually.
+[Automatic handoff](docs/en/handoff.md) starts by default when Baton can verify the current Codex turn or you supply a long-lived host PID.
 Monitoring does not start a second copy of your current agent.
 
 ## Guides

@@ -8,7 +8,9 @@
 
 ## 无人值守接管
 
-在当前宿主里发起任务时，宿主本身就是 Root。`baton init-run` 与 MCP `atree_init_run` 仅在存在可验证的 Codex 活跃轮次（`CODEX_THREAD_ID`）或显式传入长生命周期 `--host-pid` 时默认启用后台接管，不做猜测。传 `--no-daemon`（MCP `daemon: false`）可关闭，传 `--daemon`（MCP `daemon: true`）为严格模式；若后台启动失败，已创建的任务会保留，直接重试 `baton daemon start --takeover`，不要重复执行 `init-run`。手动执行 `baton daemon start` 和 `baton daemon watch` 仍默认仅观察，接管需显式加 `--takeover`。后台进程只负责观察，不会再启动一份当前 Root 做推理。
+当前宿主就是 Root。`baton init-run` 和 MCP `atree_init_run` 在能验证当前 Codex 轮次（`root_agent=codex` 且有 `CODEX_THREAD_ID` 或 `thread_id`）或已提供长期运行的宿主 PID（`--host-pid` / `host_pid`）时，默认启动后台接管。监控不会再启动一份 Root 推理。
+
+查看初始化结果中的 `daemon`。无法可靠绑定时，任务继续，监控不开启。用 `--no-daemon`（MCP `daemon: false`）关闭监控。用 `--daemon`（`daemon: true`）要求启动失败时报错。失败后保留原任务，修正绑定后用 `baton daemon start --takeover` 重试。手动 `daemon start` 和 `daemon watch` 默认只观察，加 `--takeover` 才启用接管。
 
 ```powershell
 # 新任务，Codex 环境提供 CODEX_THREAD_ID（默认启用后台接管）
@@ -33,7 +35,9 @@ baton daemon status
 
 ## 接班顺序与上下文
 
-使用内置注册表时，默认按 `antigravity,dsh/deepseek-v4-pro,codex,dsh` 顺序选择已启用、已安装且不在冷却期的模型。跳过已尝试的模型及其同族，接班模型再遇额度失败时可继续顺序移交。没有可用接班人、工作进程忙或合并未完成时，首次接管会等待。仅在绑定轮次确认终态额度耗尽或宿主进程确认退出后，稳定的脏 Root 缓冲区才会通过既有交接保存点自动保存；存在脏文件时，仅靠存活 PID 通知不足以触发自动保存，若有运行中子任务、文件仍在变动或存在冲突，则保持挂起并保留现场。已认领的交接不会在崩溃后自动重放。
+使用内置注册表时，默认按 `antigravity,dsh/deepseek-v4-pro,codex,dsh` 顺序选择已启用、已安装且不在冷却期的模型。跳过已尝试的模型及其同族，接班模型再遇额度失败时可继续顺序移交。没有可用接班人、工作进程忙或合并未完成时，首次接管会等待。
+
+确认绑定轮次因额度耗尽而终止或宿主退出后，Baton 会复核绑定和 Root 工作树，把稳定的未提交改动保存为本地交接提交。可从 `root_swapped` 事件的 `savepoint_commit` 查看提交号。仅绑定 PID 且宿主仍存活时，单凭通知不能自动保存。有文件仍在变动时延后接管。遇到冲突、同一文件部分暂存或 Git 操作未完成时，保留现场供人工检查。已认领的交接不会在崩溃后自动重放。
 
 接班人使用原任务树、工作区和 Baton 日志，不读取桌面聊天全文。每位接班人默认最多执行三轮（`--max-turns 1..10`）。只有提交发生变化，且回复以单独一行 `[BATON_CONTINUE]` 结束才会继续。查看 `daemon status` 的 `root_agent`、`last_action`、`journal` 和 `events` 了解结果，合入仍由用户确认。原聊天窗口不会自动切换模型。
 

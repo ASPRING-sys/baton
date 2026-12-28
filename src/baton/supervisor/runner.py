@@ -1360,7 +1360,7 @@ class TreeRuntime:
         )
         wt_path = self.worktrees._assert_contained_path(Path(node.worktree_path))
         status_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=all"],
             cwd=str(wt_path),
             capture_output=True,
             text=True,
