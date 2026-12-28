@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from urllib.parse import quote
 
@@ -128,14 +129,78 @@ def _validate_head(head: str) -> str:
     return head.lower()
 
 
-def _read_token() -> str:
-    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+def _validate_token(token: str) -> str:
     token = token.strip()
     if not token:
         raise RuntimeError("GitHub token is not configured")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in token):
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in token):
         raise RuntimeError("GitHub token is invalid")
     return token
+
+
+def _parse_gcm_output(output: str) -> str:
+    password: str | None = None
+    for raw_line in output.split("\n"):
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        if not line:
+            continue
+        if "=" not in line:
+            raise RuntimeError("GitHub token is invalid")
+        key, value = line.split("=", 1)
+        if not key or any(
+            ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in key
+        ):
+            raise RuntimeError("GitHub token is invalid")
+        if key == "protocol" and value.lower() != "https":
+            raise RuntimeError("GitHub token is invalid")
+        if key == "host" and value.lower() != "github.com":
+            raise RuntimeError("GitHub token is invalid")
+        if key == "password":
+            if password is not None:
+                raise RuntimeError("GitHub token is invalid")
+            password = value
+    if password is None:
+        raise RuntimeError("GitHub token is not configured")
+    return _validate_token(password)
+
+
+def _read_gcm_token(slug: str) -> str:
+    env = os.environ.copy()
+    env["GCM_INTERACTIVE"] = "never"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    payload = f"protocol=https\nhost=github.com\npath={slug}\n\n"
+    try:
+        proc = subprocess.run(
+            ["git", "credential-manager", "get"],
+            input=payload,
+            cwd=tempfile.gettempdir(),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise RuntimeError("GitHub token is not configured") from None
+    if proc.returncode != 0 or not isinstance(proc.stdout, str):
+        raise RuntimeError("GitHub token is not configured")
+    return _parse_gcm_output(proc.stdout)
+
+
+def _read_token(slug: str) -> str:
+    for env_name in ("GH_TOKEN", "GITHUB_TOKEN"):
+        raw = os.environ.get(env_name)
+        if raw is None:
+            continue
+        if raw.strip():
+            return _validate_token(raw)
+    return _read_gcm_token(slug)
+
+
+def require_release_auth(slug: str) -> None:
+    """Verify noninteractive GitHub release auth is available for *slug*."""
+    owner, repo = _parse_slug(slug)
+    _read_token(f"{owner}/{repo}")
 
 
 def _client(token: str) -> httpx.Client:
@@ -208,7 +273,7 @@ def ensure_release(slug: str, tag: str, head: str) -> None:
     slug = f"{owner}/{repo}"
     tag = _validate_tag(tag)
     pinned_head = _validate_head(head)
-    token = _read_token()
+    token = _read_token(slug)
     encoded_tag = quote(tag, safe="")
 
     with _client(token) as client:
