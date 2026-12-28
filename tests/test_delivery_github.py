@@ -198,6 +198,7 @@ class TestEnsureReleaseInputValidation:
             dg.ensure_release(SLUG, TAG, head)
 
     def test_missing_token_fails_before_network(self, monkeypatch):
+        _patch_git(monkeypatch, _GitResult(returncode=1))
         _patch_transport(monkeypatch, lambda r: pytest.fail("no network"))
         with pytest.raises(RuntimeError) as excinfo:
             dg.ensure_release(SLUG, TAG, HEAD)
@@ -491,6 +492,7 @@ class TestClientConfiguration:
 
     def test_empty_token_value_rejected(self, monkeypatch):
         monkeypatch.setenv("GH_TOKEN", "   ")
+        _patch_git(monkeypatch, _GitResult(returncode=1))
         _patch_transport(monkeypatch, lambda r: pytest.fail("no network"))
         with pytest.raises(RuntimeError):
             dg.ensure_release(SLUG, TAG, HEAD)
