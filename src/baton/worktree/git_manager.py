@@ -360,11 +360,13 @@ class GitWorktreeManager:
         except (OSError, subprocess.SubprocessError):
             # An unavailable process list is not evidence that an index lock is stale.
             return True
-        return any(
-            os.path.basename(line.split(b",", 1)[0].strip().strip(b'"')).lower()
-            in (b"git", b"git.exe")
-            for line in output.splitlines()
-        )
+        # A detached tasklist can print its "no matches" message in the local
+        # code page. ntpath.basename decodes bytes as UTF-8 on Windows.
+        for line in output.splitlines():
+            image = line.split(b",", 1)[0].strip().strip(b'"')
+            if image.replace(b"\\", b"/").rsplit(b"/", 1)[-1].lower() in (b"git", b"git.exe"):
+                return True
+        return False
 
     def clean_stale_index_locks(
         self, extra_dirs: Sequence[Path] = (), *, min_age_s: float = 0.0

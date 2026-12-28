@@ -11,6 +11,17 @@ import pytest
 RUN_ID = "run-20261225-beef01"
 
 
+def test_git_process_probe_handles_localized_tasklist(monkeypatch):
+    notice = "信息: 没有运行的任务匹配指定标准。".encode("gbk")
+    output = subprocess.CompletedProcess([], 0, stdout=notice)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: output)
+    assert not GitWorktreeManager._has_active_git_process()
+    output.stdout += b'\r\n"Git.EXE","1234","Console"\r\n'
+    assert GitWorktreeManager._has_active_git_process()
+    output.stdout = b" /usr/bin/git\n"
+    assert GitWorktreeManager._has_active_git_process()
+
+
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
         ["git", *args],
