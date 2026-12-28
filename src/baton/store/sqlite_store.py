@@ -970,7 +970,7 @@ class SQLiteTreeStore:
 
     def record_handoff(self, record: HandoffRecord) -> AgentNode:
         """Atomically switch a node's active model/effort in-place and audit the handoff."""
-        if record.to_model in (ModelKind.DSH, ModelKind.DSH_PRO) and record.to_effort is not None:
+        if record.to_model.harness == "dsh" and record.to_effort is not None:
             if record.to_effort not in DSH_SUPPORTED_EFFORTS:
                 raise InvariantViolationError(
                     f"DSH/V4-Pro does not support effort={record.to_effort.value!r}"

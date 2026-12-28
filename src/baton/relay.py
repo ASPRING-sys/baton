@@ -24,7 +24,9 @@ def bind(monitor: daemon.Monitor, args) -> dict:
     if (not session or session.run_id != monitor.run_id or not root or root.terminating
             or root.status != NodeStatus.RUNNING or session.root_agent != root.model):
         raise ValueError("An active run with a matching, running Root is required")
-    targets = [ModelKind(item.strip()) for item in args.targets.split(",")]
+    from baton.catalog import resolve_target
+
+    targets = [resolve_target(item.strip()) for item in args.targets.split(",")]
     if any(m in (ModelKind.HUMAN, ModelKind.MOCK) for m in targets):
         raise ValueError("Use real provider names in --targets")
     pid = args.host_pid
@@ -61,11 +63,17 @@ def bind(monitor: daemon.Monitor, args) -> dict:
 
 
 def _eligible(rt, rid, current, targets, snapshot, attempted):
+    from baton.catalog import list_installed_profiles
+
     info = detect_local_adapters(load_global_config())
+    available = {ModelKind(m) for m in info["available_models"]}
+    blocked = rt.get_cooled_down_models(rid) | {ModelKind(m) for m in info["cooling_models"]}
+    for profile in list_installed_profiles(list(available)):
+        if profile.provider not in blocked:
+            available.add(profile.target)
     return candidate_models(
         current, targets, snapshot=snapshot, excluded=attempted,
-        available={ModelKind(m) for m in info["available_models"]},
-        blocked=rt.get_cooled_down_models(rid) | {ModelKind(m) for m in info["cooling_models"]},
+        available=available, blocked=blocked,
     )
 
 

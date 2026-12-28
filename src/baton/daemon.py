@@ -270,7 +270,7 @@ def add_binding_options(parser) -> None:
     parser.add_argument("--turn-id", help="Bind to one Codex turn UUID")
     parser.add_argument("--interval", type=int, help="Seconds between observations (default: start 30, watch 120)")
     parser.add_argument("--host-pid", type=int, help="Authorize takeover after this long-lived host exits")
-    parser.add_argument("--targets", default="antigravity,dsh_pro,codex,dsh",
+    parser.add_argument("--targets", default="antigravity,dsh/deepseek-v4-pro,codex,dsh",
                         help="Ordered successor allow-list for detached takeover")
     parser.add_argument("--max-turns", type=int, default=3, help="Progress turns per successor (1 to 10)")
     parser.add_argument("--duration", type=int, help="Lifetime in seconds (default: start 86400, watch 3600)")

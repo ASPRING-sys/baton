@@ -60,6 +60,7 @@ from baton.state_machine import (
 )
 from baton.store import InvariantViolationError, SQLiteTreeStore
 from baton.supervisor import ExecutionResult
+from baton.catalog import validate_assignment
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
 from baton.supervisor.job_windows import ManagedProcessTree
 from baton.supervisor.dsh_guard import DshCommandGuard
@@ -163,7 +164,7 @@ def _compose_effective_prompt(
     budget = node.contract.context_budget
     context_hint = (
         f"- DSH tool-step input limit (including cache): {budget} tokens.\n"
-        if budget and node.model in (ModelKind.DSH, ModelKind.DSH_PRO) else ""
+        if budget and node.model.harness == "dsh" else ""
     )
     header = (
         "[BATON NODE CONTRACT]\n"
@@ -364,6 +365,7 @@ class TreeRuntime:
         runtime_url: str = "http://127.0.0.1:18731",
         write_handshake: bool = True,
     ) -> SessionHandshake:
+        validate_assignment(root_agent, root=True)
         rid = run_id or generate_run_id()
         pol = policy or RunPolicy()
         base_branch, base_commit = self._current_branch_and_head()
@@ -437,23 +439,26 @@ class TreeRuntime:
             raise RuntimeError(f"Run {run_id!r} not found")
         policy: RunPolicy = meta["policy"]
         nodes = self.store.list_nodes(run_id)
-        active_of_model = sum(
-            1
-            for n in nodes.values()
-            if n.model == model and n.status in (NodeStatus.RUNNING, NodeStatus.MERGING)
-        )
-        if model == ModelKind.CODEX and active_of_model >= policy.max_parallel_codex:
-            raise InvariantViolationError(
-                f"Codex parallel quota exceeded ({active_of_model}/{policy.max_parallel_codex})"
+
+        def quota_key(target: ModelKind) -> str:
+            if target == ModelKind.DEEPSEEK_V4_PRO:
+                return target.value  # preserve the separate V4 Pro limit on existing runs
+            return target.harness
+
+        limits = {
+            "codex": ("Codex", policy.max_parallel_codex),
+            "dsh": ("DSH", policy.max_parallel_dsh),
+            ModelKind.DEEPSEEK_V4_PRO.value: ("DeepSeek V4 Pro", policy.max_parallel_dsh_pro),
+        }
+        key = quota_key(model)
+        if key in limits:
+            label, limit = limits[key]
+            active = sum(
+                1 for n in nodes.values() if quota_key(n.model) == key
+                and n.status in (NodeStatus.RUNNING, NodeStatus.MERGING)
             )
-        if model == ModelKind.DSH and active_of_model >= policy.max_parallel_dsh:
-            raise InvariantViolationError(
-                f"DSH parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh})"
-            )
-        if model == ModelKind.DSH_PRO and active_of_model >= policy.max_parallel_dsh_pro:
-            raise InvariantViolationError(
-                f"DSH-Pro parallel quota exceeded ({active_of_model}/{policy.max_parallel_dsh_pro})"
-            )
+            if active >= limit:
+                raise InvariantViolationError(f"{label} parallel quota exceeded ({active}/{limit})")
 
     def _auto_commit_worktree_if_dirty(self, node: AgentNode) -> str | None:
         """Auto-commit uncommitted changes inside a writable child Worktree on clean exit 0."""
@@ -783,7 +788,7 @@ class TreeRuntime:
         start = time.monotonic()
         try:
             node = self.store.get_node(run_id, node_id)
-            if (node and node.model in (ModelKind.DSH, ModelKind.DSH_PRO)
+            if (node and node.model.harness == "dsh"
                     and tree.suppress_stderr is True):
                 tree.stdout_guard = DshCommandGuard(context_budget=node.contract.context_budget)
             exit_code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
@@ -808,7 +813,7 @@ class TreeRuntime:
     ) -> ExecutionResult:
         node = self.store.get_node(run_id, node_id)
         issue = None
-        if node and node.model in (ModelKind.DSH, ModelKind.DSH_PRO):
+        if node and node.model.harness == "dsh":
             from baton.metrics import parse_dsh_usage
 
             parsed = parse_dsh_usage(stdout)
@@ -839,7 +844,7 @@ class TreeRuntime:
                         conn, run_id=run_id, node_id=node_id, event_type="WORKER_USAGE_WARNING",
                         payload={"attempt": node.retry_count + 1, "usage": issue, "guard": stopped},
                     )
-            if node.model == ModelKind.ANTIGRAVITY and exit_code == 0:
+            if node.model.harness == "agy" and exit_code == 0:
                 error = agy_result_error(stdout)
                 if error:
                     exit_code, clean_stdout = 1, error
@@ -1456,6 +1461,8 @@ class TreeRuntime:
         timeout_s: float = 180.0,
     ) -> tuple[AgentNode, HandoffRecord, ExecutionResult | None]:
         """Seamlessly hand off an active node (Worktree + Merge Buffer + compressed context) in-place."""
+        if "/" in to_model.value:
+            validate_assignment(to_model, root=node_id == "root")
         run_lock = self._get_run_lock(run_id)
         with run_lock:
             node = self.store.get_node(run_id, node_id)
@@ -1655,6 +1662,8 @@ class TreeRuntime:
         clean_locks: bool = True,
     ) -> dict[str, Any]:
         """Recover interrupted work without restarting agents or replaying completed subtrees."""
+        if new_root_agent is not None:
+            validate_assignment(new_root_agent, root=True)
         with self._get_run_lock(run_id):
             meta = self.store.get_run_meta(run_id)
             if meta is None:
@@ -1771,7 +1780,7 @@ class TreeRuntime:
         return self.handoff_node(
             run_id=run_id,
             node_id=node_id,
-            to_model=ModelKind.DSH_PRO,
+            to_model=ModelKind.DEEPSEEK_V4_PRO,
             to_effort=fallback_effort,
             reason=HandoffReason.QUOTA_EXHAUSTED,
             note="Codex subscription quota/rate-limit reached; auto-transferred Worktree & Merge Buffer to DeepSeek-V4-Pro.",
@@ -1845,7 +1854,7 @@ class TreeRuntime:
             if parsed_model not in avail_models:
                 avail_models.append(parsed_model)
         if node.model == ModelKind.CODEX and not meta["policy"].auto_handoff_codex_to_dsh_pro:
-            avail_models = [model for model in avail_models if model != ModelKind.DSH_PRO]
+            avail_models = [model for model in avail_models if model != ModelKind.DEEPSEEK_V4_PRO]
         local_cooled = self.get_cooled_down_models(run_id)
         decision = None
         pool = None

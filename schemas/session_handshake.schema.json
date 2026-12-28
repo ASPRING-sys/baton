@@ -24,7 +24,8 @@
     "base_commit": { "type": "string", "pattern": "^[0-9a-f]{7,40}$" },
     "root_agent": {
       "type": "string",
-      "enum": ["antigravity", "codex", "dsh", "human"]
+      "description": "Harness/model ID, built-in alias or human",
+      "pattern": "^(?:antigravity|codex|dsh|dsh_pro|claude|gemini|qwen|kimi|human|[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.+-]*)$"
     },
     "runtime_url": { "type": "string", "pattern": "^https?://.+" },
     "db_path": { "type": "string", "minLength": 1 },

@@ -67,7 +67,7 @@ def test_atree_setup_creates_config_and_installs_root_skill(
         "antigravity",
         "claude",
         "codex",
-        "dsh_pro",
+        "dsh/deepseek-v4-pro",
         "dsh",
         "baton doctor",
         "baton init-run",

@@ -44,10 +44,10 @@ DEFAULT_QUOTA_WEIGHTS: dict[tuple[ModelKind, EffortLevel | None], float] = {
     (ModelKind.DSH, EffortLevel.HIGH): 1.0,
     (ModelKind.DSH, EffortLevel.MAX): 2.5,
     (ModelKind.DSH, None): 1.0,
-    (ModelKind.DSH_PRO, EffortLevel.LOW): 1.5,
-    (ModelKind.DSH_PRO, EffortLevel.HIGH): 3.0,
-    (ModelKind.DSH_PRO, EffortLevel.MAX): 5.0,
-    (ModelKind.DSH_PRO, None): 3.0,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.LOW): 1.5,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.HIGH): 3.0,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.MAX): 5.0,
+    (ModelKind.DEEPSEEK_V4_PRO, None): 3.0,
     (ModelKind.QWEN, EffortLevel.LOW): 0.3,
     (ModelKind.QWEN, EffortLevel.MEDIUM): 0.8,
     (ModelKind.QWEN, EffortLevel.HIGH): 1.5,
@@ -813,6 +813,10 @@ def parse_token_rates(raw: object, *, source: str = "<rates>") -> dict[str, Mode
                     f"number (USD per 1M tokens), got {val!r}"
                 )
             parsed_fields[field_name] = fval
+        if model_key == "dsh_pro":
+            model_key = ModelKind.DEEPSEEK_V4_PRO.value
+        if model_key in rates:
+            raise ValueError(f"Duplicate rates for {model_key!r}")
         rates[model_key] = ModelTokenRate(**parsed_fields)
     return rates
 
@@ -1141,7 +1145,7 @@ def compute_run_efficiency(
     dsh_offload: float | None = None
     if accepted_non_root:
         dsh_done = sum(
-            1 for r in accepted_non_root if r.model in (ModelKind.DSH, ModelKind.DSH_PRO)
+            1 for r in accepted_non_root if r.model.harness == "dsh"
         )
         dsh_offload = round(dsh_done / len(accepted_non_root), 4)
 

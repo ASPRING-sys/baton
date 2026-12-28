@@ -195,12 +195,12 @@ def test_e2e_cli_resume_recovers_crashed_node_stale_lock_and_switches_root(tmp_p
     assert not lock.exists()
     assert "n-done" in result["preserved_completed"]
     assert "n-crashed" in result["recovered_nodes"]
-    assert result["root_agent"] == "dsh_pro"
+    assert result["root_agent"] == "dsh/deepseek-v4-pro"
     assert dirty.read_text(encoding="utf-8") == "interrupted"
     assert _git(work, "show", "HEAD:pending.txt") == "pending"
     assert _git(run.buffer, "show", "HEAD:done.txt") == "finished"
     nodes = {n["node_id"]: n for n in run.command("tree", "--json")["nodes"]}
-    assert nodes["root"]["model"] == "dsh_pro"
+    assert nodes["root"]["model"] == "dsh/deepseek-v4-pro"
     assert nodes["n-done"]["status"] == "COMPLETED"
     assert nodes["n-crashed"]["status"] == "PAUSED"
 
@@ -220,7 +220,7 @@ def test_e2e_cli_handoff_clean_rollback_vs_keep_wip_and_demo_api(tmp_path: Path)
 
     wip.write_text("keep me\n", encoding="utf-8")
     kept = run.command("handoff", "--node", "n-wip", "--to-model", "dsh_pro", "--keep-wip")
-    assert kept["active_model"] == "dsh_pro"
+    assert kept["active_model"] == "dsh/deepseek-v4-pro"
     assert kept["handoff"]["savepoint_commit"] == _git(work, "rev-parse", "HEAD")
     assert _git(work, "rev-parse", "HEAD^") == base
     assert _git(work, "show", "HEAD:draft.txt") == "keep me"

@@ -34,7 +34,7 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     assert cfg_path.is_file()
     assert cfg.codex_enabled is False
     assert cfg.default_leaf_model == "dsh"
-    assert cfg.heavy_task_model == "dsh_pro"
+    assert cfg.heavy_task_model == "dsh/deepseek-v4-pro"
 
     # Simulate both Codex and DSH binaries installed locally (no other CLIs)
     fake_codex = tmp_path / "codex.cmd"
@@ -63,9 +63,9 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     assert "codex" in info_off["disabled_by_config"]
     assert "codex" not in info_off["available_models"]
     assert "dsh" in info_off["available_models"]
-    assert "dsh_pro" in info_off["available_models"]
+    assert "dsh/deepseek-v4-pro" in info_off["available_models"]
     assert info_off["recommended_routing"]["leaf"]["model"] == "dsh"
-    assert info_off["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+    assert info_off["recommended_routing"]["heavy"]["model"] == "dsh/deepseek-v4-pro"
     assert info_off["recommended_routing"]["quota_fallback"]["model"] == "dsh"
 
     # Enable Codex via CLI `baton config --enable-codex`
@@ -85,7 +85,7 @@ def test_global_config_roundtrip_and_quota_routing(tmp_path: Path, monkeypatch: 
     )
     assert "codex" in info_on["available_models"]
     assert info_on["recommended_routing"]["heavy"]["model"] == "codex"
-    assert info_on["recommended_routing"]["quota_fallback"]["model"] == "dsh_pro"
+    assert info_on["recommended_routing"]["quota_fallback"]["model"] == "dsh/deepseek-v4-pro"
 
 
 def test_cli_config_preserves_saved_default_named_overrides_and_upgrades_old_config(
@@ -170,13 +170,13 @@ def test_cli_config_preserves_saved_default_named_overrides_and_upgrades_old_con
     capsys.readouterr()
 
     reloaded = load_global_config(cfg_path)
-    assert reloaded.heavy_task_model == "dsh_pro"
+    assert reloaded.heavy_task_model == "dsh/deepseek-v4-pro"
     assert reloaded.heavy_task_model_override is True
     assert reloaded.default_leaf_model == "dsh"
     assert reloaded.default_leaf_model_override is True
 
     info_pinned = detect_local_adapters(reloaded, **adapter_kwargs)
-    assert info_pinned["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+    assert info_pinned["recommended_routing"]["heavy"]["model"] == "dsh/deepseek-v4-pro"
     assert info_pinned["recommended_routing"]["leaf"]["model"] == "dsh"
     assert info_pinned["recommended_routing"]["quota_fallback"]["model"] == "antigravity"
 

@@ -79,27 +79,36 @@ class ModelKind(str, Enum):
     CLAUDE = "claude"
     CODEX = "codex"
     DSH = "dsh"
-    DSH_PRO = "dsh_pro"
+    DEEPSEEK_V4_PRO = "dsh/deepseek-v4-pro"
+    DSH_PRO = DEEPSEEK_V4_PRO  # Python compatibility for pre-registry clients
     QWEN = "qwen"
     KIMI = "kimi"
     GEMINI = "gemini"
     MOCK = "mock"
     HUMAN = "human"
 
+    @classmethod
+    def _missing_(cls, value: object) -> ModelKind | None:
+        # Persist identifiers, never commands. History remains readable after uninstall.
+        if not isinstance(value, str):
+            return None
+        key = value.strip().casefold()
+        if key in ("dsh_pro", "v4pro", "v4-pro", "deepseek-v4-pro"):
+            return cls.DEEPSEEK_V4_PRO
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.+-]*", key):
+            return None
+        target = str.__new__(cls, key)
+        target._name_ = key
+        target._value_ = key
+        return target
 
-ROOT_AGENT_KINDS: frozenset[ModelKind] = frozenset(
-    {
-        ModelKind.ANTIGRAVITY,
-        ModelKind.CLAUDE,
-        ModelKind.CODEX,
-        ModelKind.DSH,
-        ModelKind.DSH_PRO,
-        ModelKind.QWEN,
-        ModelKind.KIMI,
-        ModelKind.GEMINI,
-        ModelKind.HUMAN,
-    }
-)
+    @property
+    def harness(self) -> str:
+        return "agy" if self == ModelKind.ANTIGRAVITY else self.value.partition("/")[0]
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        return {"type": "string", "description": "Registered harness/model or built-in alias"}
 
 
 class EffortLevel(str, Enum):
@@ -286,7 +295,7 @@ class AgentNode(BaseModel):
             if self.depth < 1:
                 raise ValueError("Non-ROOT node must have depth >= 1")
 
-        if self.model in (ModelKind.DSH, ModelKind.DSH_PRO) and self.effort is not None:
+        if self.model.harness == "dsh" and self.effort is not None:
             if self.effort not in DSH_SUPPORTED_EFFORTS:
                 raise ValueError(
                     f"DSH does not support effort={self.effort.value!r}; "
@@ -373,11 +382,8 @@ class SessionHandshake(BaseModel):
     @field_validator("root_agent")
     @classmethod
     def _validate_root_agent(cls, value: ModelKind) -> ModelKind:
-        if value not in ROOT_AGENT_KINDS:
-            raise ValueError(
-                f"root_agent must be one of {[k.value for k in sorted(ROOT_AGENT_KINDS, key=lambda x: x.value)]}, "
-                f"got: {value.value!r}"
-            )
+        if value == ModelKind.MOCK:
+            raise ValueError("root_agent requires a registered target or human")
         return value
 
     @field_validator("base_commit")

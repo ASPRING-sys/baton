@@ -20,7 +20,7 @@ D:\my-app> baton chat
 [dsh/DeepSeek-V4-Pro:high] you> Build a Markdown-to-HTML CLI with unit tests
 
 ... running codex/GPT-6.3-Astra:high
-[Root Failover] codex:high -> dsh_pro:high (QUOTA_COOLDOWN)     <- usage limit hit, swapped in place
+[Root Failover] codex:high -> dsh/deepseek-v4-pro:high (QUOTA_COOLDOWN)     <- usage limit hit, swapped in place
 ... running dsh/DeepSeek-V4-Pro:high
 Done. 3 modules merged, 24/24 tests passing. Review with /report, apply with /finalize.
 ```
@@ -79,9 +79,9 @@ baton verify-asset cabin.png                         # check the real file is va
 
 Each attempt writes to a temporary file. Baton checks its format and modality before replacing the destination. Offline placeholders require an explicit `--provider mock`. Built-in image generation respects `--disable-antigravity` and shares the agy cooldown.
 
-The default `smart_hybrid` strategy prefers ready subscriptions for heavy tasks and DSH for bulk work. Use `baton config --routing-strategy subscription_first` to prefer subscriptions for leaf tasks too. An explicit `--heavy-model` or `--default-leaf` takes priority. Legacy configs cannot distinguish a manually selected DSH default from a generated one. To keep those pins, run `baton config --heavy-model dsh_pro --default-leaf dsh` once after upgrading. Use `baton config --heavy-model auto --default-leaf auto` to clear both pins.
+The default `smart_hybrid` strategy prefers ready subscriptions for heavy tasks and DSH for bulk work. Use `baton config --routing-strategy subscription_first` to prefer subscriptions for leaf tasks too. An explicit `--heavy-model` or `--default-leaf` takes priority. Legacy configs cannot distinguish a manually selected DSH default from a generated one. To keep those pins, run `baton config --heavy-model dsh/deepseek-v4-pro --default-leaf dsh` once after upgrading. Use `baton config --heavy-model auto --default-leaf auto` to clear both pins.
 
-Image generation works out of the box through `agy` (Nano-Banana). Add your own image / video / audio providers under `media_providers` in `~/.baton/config.yaml`.
+Image generation works out of the box through `agy` (Nano-Banana). Add your own image / video / audio providers under `profiles` in `~/.baton/config.yaml`.
 
 Inside `baton chat`:
 
@@ -115,7 +115,7 @@ A successful recording means the suite ran to completion. Existing failures are 
 
 `baton report` includes each execution attempt and lists unclassified pre-handoff usage separately. Incompatible or incomplete cache counters make the hit rate unavailable. Merged nodes with at least 100 inserted plus deleted lines receive a non-blocking review suggestion. Adjust the threshold with `--review-lines 200`.
 
-`baton report` shows per-model cache reads separately from fresh input. You can optionally pass `baton report --rates rates.json` with a JSON rates file such as `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`. These numbers are illustrative USD per million tokens, not built-in prices. Unknown rates or usage incompatible with the cache counters yield no cost estimate.
+`baton report` shows per-model cache reads separately from fresh input. You can optionally pass `baton report --rates rates.json` with a JSON rates file such as `{"dsh/deepseek-v4-pro":{"input":1,"cached_input":0.1,"output":2}}`. These numbers are illustrative USD per million tokens, not built-in prices. Unknown rates or usage incompatible with the cache counters yield no cost estimate.
 
 ## Detached cross-harness takeover (v0.17)
 
@@ -126,7 +126,7 @@ The host that starts a task is already its Root. To opt into unattended successi
 baton init-run --root-agent codex --goal "Fix the failing import tests" --daemon
 
 # Existing run with explicit successor order
-baton daemon start --takeover --targets antigravity,dsh_pro
+baton daemon start --takeover --targets antigravity,dsh/deepseek-v4-pro
 baton daemon status
 baton daemon stop
 ```
@@ -136,7 +136,7 @@ baton daemon stop
 - Other hosts can use PID mode. A trusted terminal hook may issue `baton daemon notify --instance <service.instance> --event quota_exhausted` only after the original model has stopped on quota failure. Only the current PID-only takeover instance accepts this event. No hooks are installed automatically.
 - Each run has one observer. A repeated start returns the existing instance without replacing its binding. Stop it and wait for `running: false` before rebinding. Defaults are 24 hours, 5 seconds between PID-only checks and 30 seconds for thread monitoring. Configure seconds with `--duration` and `--interval`. Stop takes effect between observations or model turns. No system service is installed. Logoff, shutdown or a platform killing the process group can terminate the monitor.
 
-The default order is `antigravity,dsh_pro,codex,dsh`. Only installed, enabled providers outside cooldown are eligible. A successor hitting quota can transfer to a different family. Already attempted families are excluded. Initial takeover waits for an eligible candidate, idle workers and settled merges. A dirty Root checkout stops takeover and preserves edits. Claimed transfers are never automatically replayed after a crash.
+The default order is `antigravity,dsh/deepseek-v4-pro,codex,dsh`. Only installed, enabled providers outside cooldown are eligible. A successor hitting quota can transfer to a different family. Already attempted families are excluded. Initial takeover waits for an eligible candidate, idle workers and settled merges. A dirty Root checkout stops takeover and preserves edits. Claimed transfers are never automatically replayed after a crash.
 
 Successors get the existing tree, checkout and Baton journal, without importing the desktop transcript. Each successor gets up to three turns by default (`--max-turns 1..10`). Another turn requires both a changed commit and a final line of `[BATON_CONTINUE]`. Inspect `root_agent`, `last_action`, `journal` and `events` in `daemon status`. Finalization still requires human confirmation. This does not replace the desktop chat model.
 
@@ -151,11 +151,34 @@ Baton uses the command-line tools you're already logged into — **no API keys n
 | **DeepSeek** (DSH NEXT: V4-Pro / V4.1-Flash) | Install the DSH NEXT desktop app and sign in. | Nothing else to do — auto-detected. |
 | **Google Antigravity** (`agy`: Gemini 4 Neon / Carbon / Helium / Hydrogen, Claude Opus / Sonnet 5.5) | **Windows:** `irm https://antigravity.google/cli/install.ps1 \| iex` → open a **new** terminal → `agy login`<br>**macOS / Linux:** install `agy` from [antigravity.google](https://antigravity.google) → `agy login` | ⚠️ Personal Google accounts can no longer sign in to the old `gemini` CLI — use `agy`. |
 | **OpenAI Codex** (GPT-6.3 Astra / GPT-6.2 Sol) | `npm install -g @openai/codex` → `codex login` | Uses your ChatGPT plan. |
-| **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `custom_providers` in `~/.baton/config.yaml`. |
+| **Claude Code / Qwen Code / Kimi Code** | Install the CLI and log in once (`claude`, `qwen`, `kimi`). | Any other CLI can be added via `profiles` in `~/.baton/config.yaml`. |
 
-Run `baton pool` afterwards to confirm everything was picked up. Media providers live under `media_providers` in `~/.baton/config.yaml`; `agy` also brings built-in image generation.
+Run `baton pool` afterwards to confirm everything was picked up. Media providers live under `profiles` in `~/.baton/config.yaml`; `agy` also brings built-in image generation.
 
 ---
+
+### Register models and tools in one table
+
+In `dsh/deepseek-v4-pro`, DSH NEXT runs the model DeepSeek V4 Pro. Flash uses the same executable. Old commands, runs, cooldowns and rate files using `dsh_pro` still load. New records use the full name.
+
+Add `profiles` to your machine's `~/.baton/config.yaml`. Replace these example commands and model IDs with ones your CLI supports.
+
+```yaml
+profiles:
+  dsh/extra:
+    model: my-deepseek-model
+    tier: 2
+  local/small:
+    command: ["my-agent", "--model", "{model}", "--effort", "{effort}", "--mode", "{write_mode}"]
+    model: vendor/model-small
+    tier: 2
+    billing: subscription
+    quota_patterns: ["daily ceiling"]
+```
+
+- The native `dsh`, `agy` and `codex` adapters can select additional models directly. For other tools, supply a trusted noninteractive program and argument list. The program reads stdin by default, writes results to stdout and exits with 0 on success. For argv prompts set `stdin_mode: false` and optionally place a standalone `"{prompt}"`. You can also use `{workspace}`.
+- The CLI must honor `{write_mode}` or `BATON_WRITE_MODE`. On failure, `quota_patterns` matches literal quota messages. Accurate usage and live quota probes depend on provider support.
+- Check discovery with `baton doctor`, then run `baton run --commander local/small "Check the tests"`. Use the same ID for `spawn --model`, `handoff --to-model` or daemon `--targets`. Set `enabled: false` to disable an entry. Code is the default modality. Use image, video or audio as the modality for media rows. Legacy custom_providers and media_providers tables are read together. Duplicate registrations are rejected.
 
 ## How it works (in plain words)
 
@@ -264,7 +287,7 @@ flowchart TB
 
 - **One pool, four modalities:** code is the default; `baton pool --modality all` also lists image, video and audio providers.
 - **Generate and check:** `baton generate --modality <image|video|audio> --out <path> "<prompt>"` creates an asset, and `baton verify-asset <file>` checks its real format, size and dimensions (PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG) before anything downstream relies on it.
-- **Bring your own providers:** declare them under `media_providers` in `~/.baton/config.yaml` — HTTP endpoints (`http_openai_image`, `http_generic`), local CLIs (`cli`), or built-in `agy` image generation (`agy_image`, Nano-Banana). Older configs without `media_providers` keep working unchanged.
+- **Bring your own providers:** declare them under `profiles` in `~/.baton/config.yaml` — HTTP endpoints (`http_openai_image`, `http_generic`), local CLIs (`cli`), or built-in `agy` image generation (`agy_image`, Nano-Banana). Older configs without `profiles` keep working unchanged.
 
 </details>
 
@@ -317,7 +340,7 @@ Automatic failover never picks `extreme` on its own. Unsupported levels are reje
 - `baton resume` recovers crashed runs: skips live workers, preserves interrupted files, rolls back unfinished merge trials, cleans stale locks; `--root-agent` swaps the lead.
 - To continue in a different host, check `root_agent` in `baton report --repo . --json`. From the incoming host run `baton resume --repo . --run-id <id> --root-agent antigravity --expect-root codex` to transfer the existing tree to agy Gemini. The default is `MANUAL_HANDOFF`. Use `--reason QUOTA_EXHAUSTED` for a confirmed quota failure. Opening another chat alone does not change ownership.
 - For `VERIFY_FAILED`, use `repairs` to fix only the scoped child checkout. From the repo run `baton merge --repo . --child <id> --retry-verify` to checkpoint edits and rerun all gates, counting the execution once. If the host cannot edit that checkout, use `delegate_repair` to start a new attempt inside the child and merge normally after `READY_TO_MERGE`. Both executions remain metered.
-- DSH and DSH-Pro accept `spawn --context-budget 24000`. A tool step exceeding this input limit including cache stops the worker and preserves its checkout. The default is unlimited. Check `usage_warnings` in `report --json` for missing steps, conflicting usage and guard stops before using totals for billing.
+- DSH accept `spawn --context-budget 24000`. A tool step exceeding this input limit including cache stops the worker and preserves its checkout. The default is unlimited. Check `usage_warnings` in `report --json` for missing steps, conflicting usage and guard stops before using totals for billing.
 - Transient network errors retry on the same model with jitter; quota/deprecated-model errors trigger failover.
 - Windows: Job Object process-tree termination, short worktree paths for `MAX_PATH`, safe junction cleanup, UTF-8 everywhere, `GIT_TERMINAL_PROMPT=0` so no agent hangs on a Git prompt.
 

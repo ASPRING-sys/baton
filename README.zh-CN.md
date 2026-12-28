@@ -20,7 +20,7 @@ D:\my-app> baton chat
 [dsh/DeepSeek-V4-Pro:high] you> 帮我写一个带单元测试的 Markdown 转 HTML 命令行工具
 
 ... running codex/GPT-6.3-Astra:high
-[Root Failover] codex:high -> dsh_pro:high (QUOTA_COOLDOWN)     <- 额度撞墙，同窗口原地换人
+[Root Failover] codex:high -> dsh/deepseek-v4-pro:high (QUOTA_COOLDOWN)     <- 额度撞墙，同窗口原地换人
 ... running dsh/DeepSeek-V4-Pro:high
 完成。3 个模块已合并，24/24 测试全绿。输入 /report 看详情，输入 /finalize 写入主分支。
 ```
@@ -79,9 +79,9 @@ baton verify-asset cabin.png                         # 校验生成文件真的�
 
 每次生成先写入临时文件，格式和模态校验通过后才替换目标文件。离线占位素材需显式指定 `--provider mock`。内置图片生成遵守 `--disable-antigravity` 开关，并与 agy 共用额度冷却状态。
 
-默认的 `smart_hybrid` 策略优先把重任务交给可用的订阅模型，批量任务优先用 DSH。运行 `baton config --routing-strategy subscription_first` 可让叶子任务也优先使用订阅。显式指定的 `--heavy-model` 和 `--default-leaf` 优先级最高。旧配置无法区分自动生成的 DSH 默认值和手动指定的同名模型。如需固定使用原来的 DSH 组合，升级后执行一次 `baton config --heavy-model dsh_pro --default-leaf dsh`。运行 `baton config --heavy-model auto --default-leaf auto` 恢复自动选择。
+默认的 `smart_hybrid` 策略优先把重任务交给可用的订阅模型，批量任务优先用 DSH。运行 `baton config --routing-strategy subscription_first` 可让叶子任务也优先使用订阅。显式指定的 `--heavy-model` 和 `--default-leaf` 优先级最高。旧配置无法区分自动生成的 DSH 默认值和手动指定的同名模型。如需固定使用原来的 DSH 组合，升级后执行一次 `baton config --heavy-model dsh/deepseek-v4-pro --default-leaf dsh`。运行 `baton config --heavy-model auto --default-leaf auto` 恢复自动选择。
 
-图片生成开箱即用：`agy` 自带 Nano-Banana 图像生成。想接自己的图片 / 视频 / 音频服务，在 `~/.baton/config.yaml` 的 `media_providers` 里声明即可。
+图片生成开箱即用：`agy` 自带 Nano-Banana 图像生成。想接自己的图片 / 视频 / 音频服务，在 `~/.baton/config.yaml` 的 `profiles` 里声明即可。
 
 进入 `baton chat` 后的 4 个高频指令：
 
@@ -115,7 +115,7 @@ baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::t
 
 `baton report` 按每次执行计量，单列交接前尚未判定用途的消耗。不同供应商的缓存口径无法对齐时，命中率显示不可用。默认提示审查增删合计至少 100 行的已合入节点，可用 `--review-lines 200` 调整。提示不阻断合并。
 
-`baton report` 会按模型分别列出缓存读取和全新输入。也可以选择传入 `baton report --rates rates.json` 指定费率 JSON，例如 `{"dsh_pro":{"input":1,"cached_input":0.1,"output":2}}`。这些数字只是示意性的每百万 Token 美元单价，并非内置价格。遇到未知费率或与缓存口径不兼容的用量时，不给出费用估算。
+`baton report` 会按模型分别列出缓存读取和全新输入。也可以选择传入 `baton report --rates rates.json` 指定费率 JSON，例如 `{"dsh/deepseek-v4-pro":{"input":1,"cached_input":0.1,"output":2}}`。这些数字只是示意性的每百万 Token 美元单价，并非内置价格。遇到未知费率或与缓存口径不兼容的用量时，不给出费用估算。
 
 ## 跨宿主后台接管（v0.17）
 
@@ -126,7 +126,7 @@ baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::t
 baton init-run --root-agent codex --goal "修复失败的导入测试" --daemon
 
 # 已有任务，限制接班顺序
-baton daemon start --takeover --targets antigravity,dsh_pro
+baton daemon start --takeover --targets antigravity,dsh/deepseek-v4-pro
 baton daemon status
 baton daemon stop
 ```
@@ -136,7 +136,7 @@ baton daemon stop
 - 其他宿主可用 PID 模式。若宿主有可靠的终止钩子，仅在原模型已经因额度失败停止时，才让钩子调用 `baton daemon notify --instance <service.instance> --event quota_exhausted`。仅接受本次启用接管的纯 PID 监控实例。不会自动安装钩子。
 - 同一任务只运行一个观察进程。重复 start 返回现有实例，不覆盖绑定。更改绑定先 stop，等待 status 的 `running` 变为 false。默认监控 24 小时，纯 PID 间隔 5 秒，线程监控间隔 30 秒，可配置 `--duration`、`--interval`（秒）。stop 在采样或模型轮次之间生效。关闭系统、注销或平台强制终止进程组时不保证存活，不安装系统服务。
 
-默认按 `antigravity,dsh_pro,codex,dsh` 顺序选择已启用、已安装且不在冷却期的模型。跳过已尝试的模型及其同族，接班模型再遇额度失败时可继续顺序移交。没有可用接班人、工作进程忙或合并未完成时，首次接管会等待。Root 工作树有未提交内容时停止并保留现场。已认领的交接不会在崩溃后自动重放。
+默认按 `antigravity,dsh/deepseek-v4-pro,codex,dsh` 顺序选择已启用、已安装且不在冷却期的模型。跳过已尝试的模型及其同族，接班模型再遇额度失败时可继续顺序移交。没有可用接班人、工作进程忙或合并未完成时，首次接管会等待。Root 工作树有未提交内容时停止并保留现场。已认领的交接不会在崩溃后自动重放。
 
 接班人使用原任务树、工作区和 Baton 日志，不读取桌面聊天全文。每位接班人默认最多执行三轮（`--max-turns 1..10`）。只有提交发生变化，且回复以单独一行 `[BATON_CONTINUE]` 结束才会继续。查看 `daemon status` 的 `root_agent`、`last_action`、`journal` 和 `events` 了解结果，合入仍由用户确认。原聊天窗口不会自动切换模型。
 
@@ -151,11 +151,34 @@ Baton 直接驱动你电脑上已登录的官方 CLI —— **订阅账号不需
 | **DeepSeek**（DSH NEXT：V4-Pro / V4.1-Flash） | 安装 DSH NEXT 桌面软件并登录。 | **不用做任何 CLI 配置**——自动发现、开箱即用。 |
 | **Google Antigravity**（`agy`：Gemini 4 Neon / Carbon / Helium / Hydrogen，Claude Opus / Sonnet 5.5） | **Windows PowerShell：** 运行 `irm https://antigravity.google/cli/install.ps1 \| iex` → **新开终端** → `agy login`<br>**macOS / Linux：** 从 [antigravity.google](https://antigravity.google) 安装 `agy` → `agy login` | ⚠️ Google 已停止个人账号登录旧版 `gemini` CLI，个人 Gemini 账号请用 `agy`。 |
 | **OpenAI Codex**（GPT-6.3 Astra / GPT-6.2 Sol） | `npm install -g @openai/codex` → `codex login` | 直接复用你的 ChatGPT 订阅。 |
-| **Claude Code / Qwen Code / Kimi Code** | 安装对应 CLI 并登录一次（`claude`、`qwen`、`kimi`）。 | 其他任意命令行 AI 也可通过 `~/.baton/config.yaml` 的 `custom_providers` 接入。 |
+| **Claude Code / Qwen Code / Kimi Code** | 安装对应 CLI 并登录一次（`claude`、`qwen`、`kimi`）。 | 其他任意命令行 AI 也可通过 `~/.baton/config.yaml` 的 `profiles` 接入。 |
 
-装完敲一行 `baton pool`，能看到列表就说明已经全部连上了。多媒体供应商写在 `~/.baton/config.yaml` 的 `media_providers` 中；`agy` 同时提供内置图像生成能力。
+运行 `baton pool` 查看本机发现的目标。能发现命令并不保证账号已登录或有可用额度。多媒体供应商写在 `~/.baton/config.yaml` 的 `profiles` 中；`agy` 同时提供内置图像生成能力。
 
 ---
+
+### 用一张表注册模型和运行工具
+
+`dsh/deepseek-v4-pro` 的前半段是运行工具 DSH NEXT，后半段才是模型。它和 Flash 共用一个程序。旧任务、冷却记录、费率表和命令中的 `dsh_pro` 仍能读取，新记录使用完整名称。
+
+在本机的 `~/.baton/config.yaml` 中添加 `profiles`。下面用占位名称演示两种接法，请替换成真实可用的命令和模型 ID。
+
+```yaml
+profiles:
+  dsh/extra:
+    model: my-deepseek-model
+    tier: 2
+  local/small:
+    command: ["my-agent", "--model", "{model}", "--effort", "{effort}", "--mode", "{write_mode}"]
+    model: vendor/model-small
+    tier: 2
+    billing: subscription
+    quota_patterns: ["daily ceiling"]
+```
+
+- `dsh`、`agy` 和 `codex` 支持直接复用原生选模参数。其他新工具提供非交互式命令，默认从标准输入读提示词，向标准输出写结果。需要参数传入时设 `stdin_mode: false`，可单独放置 `"{prompt}"`。还支持 `{workspace}`。
+- `command` 是本机信任的程序和参数列表。工具需自行遵守 `{write_mode}` 或 `BATON_WRITE_MODE`。成功时退出码为 0，失败时可用 `quota_patterns` 匹配额度错误文本。没有用量或额度探针的工具不会凭空获得精确计量或实时监控。
+- `baton doctor` 检查发现结果，`baton run --commander local/small "检查测试"` 运行一次任务。同一 ID 可用于 `spawn --model`、`handoff --to-model` 和守护进程 `--targets`。用 `enabled: false` 停用。编程模型默认使用 modality=code。图片、视频、音频也可填入同一张表，分别指定 modality 为 image、video、audio。旧表 custom_providers 和 media_providers 会按注册名合并读取，重名会报错。
 
 ## 它是怎么工作的（说人话版）
 
@@ -264,7 +287,7 @@ flowchart TB
 
 - **一个池子，四种模态：** 默认是代码；`baton pool --modality all` 会把图片、视频、音频供应商也一并列出。
 - **生成 + 校验：** `baton generate --modality <image|video|audio> --out <path> "<提示词>"` 生成素材，`baton verify-asset <文件>` 检查真实的格式、大小和尺寸（PNG / JPEG / GIF / WebP / MP4 / WebM / WAV / MP3 / SVG），确认没问题再往下游用。
-- **自带或自接供应商：** 在 `~/.baton/config.yaml` 的 `media_providers` 里声明——支持 HTTP 接口（`http_openai_image`、`http_generic`）、本地 CLI（`cli`）以及内置的 `agy` 图像生成（`agy_image`，Nano-Banana）。旧配置里没有 `media_providers` 也完全兼容。
+- **自带或自接供应商：** 在 `~/.baton/config.yaml` 的 `profiles` 里声明——支持 HTTP 接口（`http_openai_image`、`http_generic`）、本地 CLI（`cli`）以及内置的 `agy` 图像生成（`agy_image`，Nano-Banana）。旧配置里没有 `profiles` 也完全兼容。
 
 </details>
 
@@ -317,7 +340,7 @@ flowchart TB
 - `baton resume` 用于崩溃恢复：跳过仍在运行的节点、保留中断文件、按父保存点回滚未完成合并、清理陈旧锁；`--root-agent` 可直接更换总负责人。
 - 跨宿主接手已有任务时，先用 `baton report --repo . --json` 核对 `root_agent`。在新宿主执行 `baton resume --repo . --run-id <id> --root-agent antigravity --expect-root codex`，将同一棵树交给 agy 的 Gemini。手动切换默认记录为 `MANUAL_HANDOFF`，确认额度耗尽时可加 `--reason QUOTA_EXHAUSTED`。打开另一个聊天窗口不会自动转移所有权。
 - 遇到 `VERIFY_FAILED`，按 `repairs` 在子工作树契约范围内修复，然后从仓库根目录运行 `baton merge --repo . --child <id> --retry-verify`。它会保存修改并重跑全部门禁，成功后原执行只计一次。若宿主不能直接写子工作树，改用 `delegate_repair` 命令在原节点启动新执行，等到 `READY_TO_MERGE` 后正常合并。两次独立执行分别计量。
-- DSH 和 DSH-Pro 可加 `spawn --context-budget 24000`。单步输入（含缓存）超过限额且仍有工具调用时停止，保留现场。默认不限额。`report --json` 的 `usage_warnings` 会提示缺步、用量冲突或超限，缺失用量不作精确账单。
+- DSH 可加 `spawn --context-budget 24000`。单步输入（含缓存）超过限额且仍有工具调用时停止，保留现场。默认不限额。`report --json` 的 `usage_warnings` 会提示缺步、用量冲突或超限，缺失用量不作精确账单。
 - 临时网络波动会在同模型上带抖动短重试；额度耗尽或模型不可用则触发换帅/切池。
 - Windows 原生优化：Job Object 进程树清理、`BATON_WORKTREES_ROOT` 短路径防 `MAX_PATH`、安全的 `mklink /J` 目录联接清理、全链路 UTF-8、`GIT_TERMINAL_PROMPT=0` 防交互卡死。
 

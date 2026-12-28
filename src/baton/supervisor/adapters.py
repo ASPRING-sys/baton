@@ -235,6 +235,7 @@ class CodexAdapter:
     """OpenAI Codex CLI adapter aligned with ~/.agents/skills/codex-subagent/SKILL.md."""
 
     name = "codex"
+    model_id: str | None = None
 
     def __init__(self, codex_cmd: Path | None = None) -> None:
         self.codex_cmd = _resolve_codex_cmd(codex_cmd)
@@ -259,7 +260,7 @@ class CodexAdapter:
         )
 
         env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
-        override = (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
+        override = self.model_id or (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
         # Mandatory 5 process-local environment resets (case-insensitive on Windows)
         strip_upper = {k.upper() for k in CODEX_STRIP_ENV_VARS}
         for existing_key in list(env.keys()):
@@ -617,6 +618,7 @@ class AgyCliAdapter:
     """Google Antigravity CLI (`agy`) headless adapter."""
 
     name = "antigravity"
+    model_id: str | None = None
 
     def __init__(self, agy_cmd: Path | None = None) -> None:
         self.agy_cmd = _resolve_agy_cmd(agy_cmd)
@@ -640,7 +642,7 @@ class AgyCliAdapter:
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
         base_model = (
-            (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
+            self.model_id or (os.environ if base_env is None else base_env).get("BATON_MODEL_OVERRIDE", "").strip()
             or "gemini-4-neon"
         )
         if base_model.endswith(("-low", "-medium", "-high", "-xhigh", "-max")):
@@ -668,37 +670,49 @@ class AgyCliAdapter:
         )
 
 
-def get_adapter(
-    model: ModelKind,
-) -> (
-    MockAdapter
-    | CodexAdapter
-    | ClaudeCodeAdapter
-    | DshAdapter
-    | DshProAdapter
-    | QwenCodeAdapter
-    | KimiCodeAdapter
-    | GeminiCliAdapter
-    | AgyCliAdapter
-):
+_NATIVE_ADAPTERS = {
+    "codex": CodexAdapter,
+    "agy": AgyCliAdapter,
+    "qwen": QwenCodeAdapter,
+    "kimi": KimiCodeAdapter,
+    "gemini": GeminiCliAdapter,
+    "claude": ClaudeCodeAdapter,
+}
+
+
+def get_adapter(model: ModelKind):
+    """Bind a registered model to its harness. Never execute a persisted command."""
+    from baton.catalog import BUILTIN_PROFILES, default_profile_for_provider
+    from baton.config import load_global_config
+    from baton.supervisor.command_adapter import CommandAdapter
+
     if model == ModelKind.MOCK:
         return MockAdapter()
-    if model == ModelKind.CLAUDE:
-        return ClaudeCodeAdapter()
-    if model == ModelKind.CODEX:
-        return CodexAdapter()
-    if model == ModelKind.DSH:
-        return DshAdapter()
-    if model == ModelKind.DSH_PRO:
-        return DshProAdapter()
-    if model == ModelKind.QWEN:
-        return QwenCodeAdapter()
-    if model == ModelKind.KIMI:
-        return KimiCodeAdapter()
-    if model == ModelKind.GEMINI:
-        return GeminiCliAdapter()
-    if model == ModelKind.ANTIGRAVITY:
-        return AgyCliAdapter()
-    raise AdapterConfigError(
-        f"Model {model.value!r} is an entry/interactive role and has no headless subprocess adapter"
-    )
+    profile = default_profile_for_provider(model)
+    if profile is None:
+        raise AdapterConfigError(f"Model {model.value!r} has no registered headless adapter")
+    native_id = profile.provider_model_arg
+    if profile not in BUILTIN_PROFILES:
+        cfg = load_global_config()
+        row = cfg.row_for(model)
+        if not row or not row.enabled:
+            raise AdapterConfigError(f"Profile {model.value!r} is disabled or missing")
+        if row.command:
+            return CommandAdapter(command=row.command, model_id=native_id or profile.model_name,
+                                  env=row.env, stdin_mode=row.stdin_mode)
+        if not cfg.is_enabled(model):
+            raise AdapterConfigError(f"Harness {profile.harness!r} is disabled")
+    if profile.harness == "dsh":
+        if model == ModelKind.DEEPSEEK_V4_PRO:
+            native_id = os.environ.get("BATON_DSH_PRO_MODEL") or native_id
+        adapter = DshAdapter(model_id=native_id)
+        adapter.default_effort = profile.default_effort or EffortLevel.LOW
+        return adapter
+    adapter = _NATIVE_ADAPTERS[profile.harness]()
+    # The Commander can select a variant via BATON_MODEL_OVERRIDE on the
+    # primary adapter. An explicit worker target always binds its own model.
+    if isinstance(adapter, (CodexAdapter, AgyCliAdapter)) and (
+        model != profile.provider or profile not in BUILTIN_PROFILES
+    ):
+        adapter.model_id = native_id
+    return adapter

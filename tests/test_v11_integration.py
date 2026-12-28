@@ -297,7 +297,7 @@ def test_routing_automatically_skips_cooling_model_and_rejoins_on_expiry(
         agy_cmd=tmp_path / "missing-agy",
     )
     assert "codex" in during_cooldown["cooling_models"]
-    assert during_cooldown["recommended_routing"]["heavy"]["model"] == "dsh_pro"
+    assert during_cooldown["recommended_routing"]["heavy"]["model"] == "dsh/deepseek-v4-pro"
 
     # 2. Simulate cooldown expiry (no manual --enable-codex needed!).
     pool.record_failure(

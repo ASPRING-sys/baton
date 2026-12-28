@@ -10,7 +10,7 @@ def test_generated_root_skill_guidance_for_detached_daemon() -> None:
     assert "CODEX_THREAD_ID" in text
     assert "--turn-id" in text
     assert "--host-pid <actual long-lived host PID>" in text
-    assert "--targets antigravity,dsh_pro" in text
+    assert "--targets antigravity,dsh/deepseek-v4-pro" in text
     assert "baton daemon status --repo ." in text
     assert "baton daemon stop --repo ." in text
     assert "root_agent" in text

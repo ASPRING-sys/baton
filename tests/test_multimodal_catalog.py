@@ -418,7 +418,7 @@ def test_default_smart_hybrid_and_subscription_first_prefer_ready_subscriptions(
     r_skip = info_skip["recommended_routing"]
     assert r_skip["heavy"]["model"] == "claude"
     assert r_skip["leaf"]["model"] == "claude"
-    assert r_skip["quota_fallback"]["model"] == "dsh_pro"
+    assert r_skip["quota_fallback"]["model"] == "dsh/deepseek-v4-pro"
     assert r_skip["quota_fallback"]["model"] != r_skip["heavy"]["model"]
 
     # 4. Also verify smart_hybrid falls through agy -> codex -> claude before dsh_pro.
@@ -432,7 +432,7 @@ def test_default_smart_hybrid_and_subscription_first_prefer_ready_subscriptions(
     ]
     assert r_hybrid_skip["heavy"]["model"] == "claude"
     assert r_hybrid_skip["bulk"]["model"] == "dsh"
-    assert r_hybrid_skip["quota_fallback"]["model"] == "dsh_pro"
+    assert r_hybrid_skip["quota_fallback"]["model"] == "dsh/deepseek-v4-pro"
 
 
 def test_old_default_config_and_explicit_saved_overrides(
@@ -504,7 +504,7 @@ def test_old_default_config_and_explicit_saved_overrides(
     save_global_config(explicit_cfg, saved_path)
     reloaded = load_global_config(saved_path)
     r_exp = detect_local_adapters(reloaded, **kwargs)["recommended_routing"]
-    assert r_exp["heavy"]["model"] == "dsh_pro"
+    assert r_exp["heavy"]["model"] == "dsh/deepseek-v4-pro"
     assert r_exp["leaf"]["model"] == "dsh"
     assert r_exp["quota_fallback"]["model"] == "antigravity"
 
@@ -533,7 +533,7 @@ def test_preserve_flagship_keeps_dsh_defaults_and_distinct_fallback(
     )
     cfg = GlobalConfig(routing_strategy="preserve_flagship", codex_enabled=True)
     r = detect_local_adapters(cfg, **kwargs)["recommended_routing"]
-    assert r["heavy"]["model"] == "dsh_pro"
+    assert r["heavy"]["model"] == "dsh/deepseek-v4-pro"
     assert r["leaf"]["model"] == "dsh"
     assert r["standard"]["model"] == "dsh"
     assert r["bulk"]["model"] == "dsh"
@@ -549,7 +549,7 @@ def test_preserve_flagship_keeps_dsh_defaults_and_distinct_fallback(
         installed={"codex", "dsh"},
     )
     r_no_flash = detect_local_adapters(cfg, **kwargs_no_flash)["recommended_routing"]
-    assert r_no_flash["heavy"]["model"] == "dsh_pro"
+    assert r_no_flash["heavy"]["model"] == "dsh/deepseek-v4-pro"
     assert r_no_flash["quota_fallback"]["model"] == "codex"
     assert r_no_flash["quota_fallback"]["model"] != r_no_flash["heavy"]["model"]
 

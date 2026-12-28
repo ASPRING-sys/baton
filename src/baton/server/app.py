@@ -7,15 +7,16 @@ import json
 import secrets
 import subprocess
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
 
 from baton import __version__
+from baton.catalog import resolve_target
 from baton.handshake import clear_active_session, load_active_session
 from baton.metrics import NodeTelemetry
 from baton.models import (
@@ -60,11 +61,16 @@ def _is_loopback_origin(origin: str) -> bool:
     return parsed.scheme in ("http", "https") and (parsed.hostname in LOCAL_LOOPBACK_HOSTS)
 
 
+RegisteredTarget = Annotated[ModelKind, BeforeValidator(
+    lambda value: resolve_target(value.value if isinstance(value, ModelKind) else str(value))
+)]
+
+
 class CreateRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     goal: str = Field(min_length=1, max_length=2000)
-    root_agent: Literal["antigravity", "codex", "dsh", "dsh_pro", "human"] = "antigravity"
+    root_agent: RegisteredTarget = ModelKind.ANTIGRAVITY
     workflow_version: str = Field(default=f"v{__version__}", min_length=1, max_length=40)
     verify_timeout_s: int | None = Field(default=None, gt=0)
     max_depth: int = Field(default=3, ge=1, le=8)
@@ -99,7 +105,7 @@ class SpawnChildRequest(BaseModel):
 
     node_id: str
     role: NodeRole = NodeRole.LEAF
-    model: ModelKind = ModelKind.MOCK
+    model: RegisteredTarget = ModelKind.MOCK
     effort: EffortLevel | None = None
     title: str = Field(min_length=1, max_length=120)
     goal: str = Field(min_length=1, max_length=4000)
@@ -123,7 +129,7 @@ class ControlNodeRequest(BaseModel):
 class HandoffNodeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    to_model: ModelKind
+    to_model: RegisteredTarget
     to_effort: EffortLevel | None = None
     reason: HandoffReason = HandoffReason.MANUAL_HANDOFF
     note: str = Field(default="", max_length=500)
@@ -890,11 +896,11 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
             )
         runtime.merge_child(run_id=rid, child_node_id="n-core-1")
 
-        # Execute REAL in-place handoff on n-core: codex:high -> dsh_pro:high (transfers Worktree + Buffer!)
+        # Execute REAL in-place handoff on n-core: codex:high -> dsh/deepseek-v4-pro:high (transfers Worktree + Buffer!)
         runtime.handoff_node(
             run_id=rid,
             node_id="n-core",
-            to_model=ModelKind.DSH_PRO,
+            to_model=ModelKind.DEEPSEEK_V4_PRO,
             to_effort=EffortLevel.HIGH,
             reason=HandoffReason.QUOTA_EXHAUSTED,
             note="Codex 5h 额度耗尽，已自动封存 Savepoint 并将 n-core/work 与 n-core/buffer 验收权无缝移交给 DeepSeek-V4-Pro。",
@@ -905,7 +911,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
                 run_id=rid,
                 node_id="n-core",
                 attempt=2,
-                model=ModelKind.DSH_PRO,
+                model=ModelKind.DEEPSEEK_V4_PRO,
                 effort=EffortLevel.HIGH,
                 outcome="ACCEPTED",
                 prompt_bytes=1260,
@@ -950,7 +956,7 @@ def create_app(repo_root: str | Path, *, db_path: str | Path | None = None) -> F
         with runtime.store._write_tx() as conn:
             conn.execute(
                 "UPDATE nodes SET model = ?, effort = ? WHERE run_id = ? AND node_id = ?",
-                (ModelKind.DSH_PRO.value, EffortLevel.HIGH.value, rid, "n-ui"),
+                (ModelKind.DEEPSEEK_V4_PRO.value, EffortLevel.HIGH.value, rid, "n-ui"),
             )
         runtime.store.transition_node(rid, "n-ui", NodeStatus.WAITING_CHILDREN, reason="delegating")
 

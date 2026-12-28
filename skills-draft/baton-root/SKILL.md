@@ -10,15 +10,15 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 ## 1. 一键自动接管（零配置冷启动）
 
 1. **自动探测环境与路由策略**：在当前工作区运行 `baton doctor --repo .`，读取：
-   - `available_models`（当前本机已安装且启用的模型 CLI，例如 `claude`、`antigravity`、`codex`、`dsh_pro`、`dsh`、`mock`）；
+   - `available_models`（当前本机已安装且启用的注册目标，例如 `claude`、`antigravity`、`codex`、`dsh/deepseek-v4-pro`、`dsh`、`mock`）；
    - `disabled_by_config`（在 `~/.baton/config.yaml` 中显式关闭的模型，例如额度耗尽期间的 `codex` — **严禁擅自调用被关闭的模型**，除非用户明确要求开启 `baton config --enable-codex`）；
    - `recommended_routing`（默认叶子、重活、审计、额度兜底路由）。
-   - 支持的 CLI 池包括 `claude`、`codex`、`gemini`、`dsh_pro`、`dsh`、`qwen`、`kimi`、`antigravity` 与 `mock`（具体以 `available_models` 为准）。
+   - 支持的 CLI 池包括 `claude`、`codex`、`gemini`、`dsh/deepseek-v4-pro`、`dsh`、`qwen`、`kimi`、`antigravity` 与 `mock`（具体以 `available_models` 为准）。
    - 按任务复杂度、可用性和推荐路由直接选模型，无需用户点名。推荐 antigravity 时用 `--model antigravity` 调用 agy 的 Gemini，`--model gemini` 对应独立 Gemini CLI。明确的用户选择和已禁用的模型设置优先。
 2. **自动初始化或接管会话**：
    - 运行 `baton session --repo . --json`；
    - 若已有活跃会话，直接接管该 `run_id`；
-   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`claude` / `antigravity` / `codex` / `dsh_pro` / `dsh`），运行：
+   - 若尚无活跃会话，直接识别当前自身 Harness 身份（`claude` / `antigravity` / `codex` / `dsh`），运行：
      ```powershell
      baton init-run --repo . --root-agent <yourself> --goal "<用户本轮目标>"
      ```
@@ -37,10 +37,10 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
 
 ## 3. 标准编排与对话内闭环
 
-1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex 支持 `low|medium|high|xhigh|max`；DSH / DSH-Pro 仅支持 `low|high|max`）。
+1. **拆解契约**：把任务拆成路径尽量不重叠的子任务，派发时显式指定 `--title`、`--goal`、`--allow`、`--forbid`、`--verify-cmd`、`--write-mode`（`worktree-write` 或 `read-only`）、`--model`（遵循 `recommended_routing`）与 `--effort`（Codex 支持 `low|medium|high|xhigh|max`；DSH 仅支持 `low|high|max`）。
 2. **派发与交接**：
    - 派发：`baton spawn --repo . --parent <id> --node-id n-<id> --role manager|leaf --model <m> --effort <e> ...`；
-   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh_pro --to-effort high --reason QUOTA_EXHAUSTED --resume`。
+   - 节点遇额度耗尽、超时或任务超纲时，原地保留 Worktree 与 Buffer 权限无缝换帅：`baton handoff --repo . --node <id> --to-model dsh/deepseek-v4-pro --to-effort high --reason QUOTA_EXHAUSTED --resume`。
 3. **监控、异常与剪枝**：
    - 局部纠偏/重规划：`baton prune --repo . --node <id> --action REPLAN`；
    - 紧急止损/强杀进程树：`baton prune --repo . --node <id> --action PAUSE|CANCEL|KILL`；

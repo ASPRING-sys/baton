@@ -74,7 +74,7 @@ _EFFORT_STRENGTH: dict[EffortLevel, int] = {
 }
 _MODEL_PREF: dict[ModelKind, int] = {
     ModelKind.ANTIGRAVITY: 1,
-    ModelKind.DSH_PRO: 0,
+    ModelKind.DEEPSEEK_V4_PRO: 0,
     ModelKind.CLAUDE: 1,
     ModelKind.CODEX: 2,
     ModelKind.GEMINI: 3,
@@ -318,6 +318,14 @@ def _resolve_binary(names: tuple[str, ...]) -> Path | None:
 
 
 def _default_probe_executable(model: ModelKind) -> Path | None:
+    if "/" in model.value:
+        from baton.config import load_global_config
+
+        row = load_global_config().row_for(model)
+        if row and row.command:
+            return _resolve_binary((row.command[0],))
+        if model.harness in ("agy", "codex"):
+            model = ModelKind.ANTIGRAVITY if model.harness == "agy" else ModelKind.CODEX
     if model == ModelKind.CODEX:
         found = _resolve_binary(("codex", "codex.cmd"))
         if found is not None:
@@ -328,7 +336,7 @@ def _default_probe_executable(model: ModelKind) -> Path | None:
             if candidate.is_file():
                 return candidate
         return None
-    if model in (ModelKind.DSH, ModelKind.DSH_PRO):
+    if model.harness == "dsh":
         found = _resolve_binary(("dsh", "dsh.cmd"))
         if found is not None:
             return found
@@ -707,12 +715,6 @@ class GlobalComputePool:
             return self._status(models, now_ts)
 
     def _status(self, models: list[ModelKind], now_ts: float) -> dict[str, Any]:
-        if not models:
-            models = [
-                ModelKind(key)
-                for key in self._models
-                if key in {m.value for m in ModelKind}
-            ]
         changed = False
         all_models = list(models)
         for key in self._models:
@@ -1015,7 +1017,7 @@ class GlobalComputePool:
         # CLIs without a verified quota probe can rejoin after the deadline.
         # Their first real task is the health check. Keep the state HALF_OPEN
         # until that succeeds and never count a version string as evidence.
-        unprobed = {ModelKind.DSH, ModelKind.DSH_PRO, ModelKind.GEMINI, ModelKind.KIMI, ModelKind.QWEN}
+        unprobed = set(available) - {ModelKind.CODEX, ModelKind.CLAUDE, ModelKind.ANTIGRAVITY}
         cooled_for_fallback = {
             model for model in available
             if snapshot[model.value]["state"] != "HEALTHY"

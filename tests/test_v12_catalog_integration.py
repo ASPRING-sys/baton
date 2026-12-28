@@ -72,8 +72,8 @@ def test_commander_pool_renders_numbered_table_and_json(
     assert "Tip: /swap <#>" in table
 
     payload = json.loads(session.handle_slash_command("/pool --json"))
-    assert payload["commander"].startswith("dsh_pro")
-    assert payload["installed_pool"] == ["dsh_pro", "dsh"]
+    assert payload["commander"].startswith("dsh/deepseek-v4-pro")
+    assert payload["installed_pool"] == ["dsh/deepseek-v4-pro", "dsh"]
     assert run_id
 
 

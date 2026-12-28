@@ -193,7 +193,7 @@ def test_double_failover_with_wakeup_resurrection_hands_command_back(tmp_path: P
     assert second.assistant_message == "turn 2 completed by codex"
     assert ModelKind.CODEX in probe_calls
     assert "[ROOT FAILOVER TAKEOVER]" in calls[-1][1]
-    assert "DSH_PRO" in calls[-1][1] or "dsh_pro" in calls[-1][1]
+    assert "DSH_PRO" in calls[-1][1] or "dsh/deepseek-v4-pro" in calls[-1][1]
     assert "CODEX" in calls[-1][1] or "codex" in calls[-1][1]
 
     assert [m for m, _ in calls].count(ModelKind.CODEX) == 2
@@ -253,14 +253,14 @@ def test_slash_commands_and_journal_resume_across_restart(tmp_path: Path) -> Non
 
     pool_out = json.loads(session.handle_slash_command("/pool --json"))
     assert pool_out["commander"].startswith("codex")
-    assert "dsh_pro" in pool_out["available_models"]
+    assert "dsh/deepseek-v4-pro" in pool_out["available_models"]
     pool_table = session.handle_slash_command("/pool")
     assert "Harness / Model" in pool_table
     assert "1" in pool_table and "dsh / DeepSeek-V4-Pro" in pool_table
     assert "2" in pool_table and "codex / GPT-6.3-Astra" in pool_table
 
     swap_out = session.handle_slash_command("/swap dsh_pro:high")
-    assert "dsh_pro" in swap_out.lower()
+    assert "dsh/deepseek-v4-pro" in swap_out.lower()
     root = rt.store.get_node(rid, "root")
     assert root is not None
     assert root.model == ModelKind.DSH_PRO
@@ -276,7 +276,7 @@ def test_slash_commands_and_journal_resume_across_restart(tmp_path: Path) -> Non
     report_out = session.handle_slash_command("/report")
     assert "Run Report" in report_out
     assert rid in report_out
-    assert "dsh_pro" in report_out
+    assert "dsh/deepseek-v4-pro" in report_out
 
     journal_path = repo / ".baton" / f"commander_journal_{rid}.json"
     assert journal_path.is_file()
@@ -445,7 +445,7 @@ def test_swap_rejects_uninstalled_model_and_pool_shows_global_cooldown(tmp_path:
     assert session.commander_model == ModelKind.DSH_PRO
 
     pool_out = json.loads(session.handle_slash_command("/pool --json"))
-    assert pool_out["installed_pool"] == ["dsh_pro", "dsh", "codex"]
+    assert pool_out["installed_pool"] == ["dsh/deepseek-v4-pro", "dsh", "codex"]
     assert "codex" in pool_out["cooled_down_models"]
     assert pool_out["pool_states"]["codex"] == "COOLDOWN"
     pool_table = session.handle_slash_command("/pool")
@@ -455,4 +455,4 @@ def test_swap_rejects_uninstalled_model_and_pool_shows_global_cooldown(tmp_path:
 
     res = session.run_turn("ping", on_event=events.append)
     assert res.success is True
-    assert any("dsh_pro" in e for e in events)
+    assert any("dsh/deepseek-v4-pro" in e for e in events)

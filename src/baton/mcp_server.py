@@ -21,11 +21,11 @@ from baton.config import (
     load_global_config,
 )
 from baton.handshake import load_active_session
+from baton.catalog import resolve_target
 from baton.models import (
     ControlAction,
     EffortLevel,
     HandoffReason,
-    ModelKind,
     NodeContract,
     NodeRole,
     NodeStatus,
@@ -92,17 +92,6 @@ class BatonMCPServer:
                     "root_agent": {
                         "type": "string",
                         "description": "Root agent model (default: antigravity).",
-                        "enum": [
-                            "antigravity",
-                            "claude",
-                            "codex",
-                            "dsh",
-                            "dsh_pro",
-                            "gemini",
-                            "qwen",
-                            "kimi",
-                            "human",
-                        ],
                     },
                     "workflow_version": {
                         "type": "string",
@@ -148,16 +137,6 @@ class BatonMCPServer:
                     "model": {
                         "type": "string",
                         "description": "Model adapter for the child.",
-                        "enum": [
-                            "mock",
-                            "codex",
-                            "claude",
-                            "dsh",
-                            "dsh_pro",
-                            "qwen",
-                            "kimi",
-                            "gemini",
-                        ],
                     },
                     "title": {"type": "string", "description": "Short task title."},
                     "goal": {"type": "string", "description": "Task goal."},
@@ -235,17 +214,6 @@ class BatonMCPServer:
                     "to_model": {
                         "type": "string",
                         "description": "Target model.",
-                        "enum": [
-                            "dsh_pro",
-                            "dsh",
-                            "codex",
-                            "claude",
-                            "antigravity",
-                            "qwen",
-                            "kimi",
-                            "gemini",
-                            "mock",
-                        ],
                     },
                     "to_effort": {
                         "type": "string",
@@ -292,17 +260,6 @@ class BatonMCPServer:
                     "root_agent": {
                         "type": "string",
                         "description": "Optional new Root agent model for failover.",
-                        "enum": [
-                            "antigravity",
-                            "codex",
-                            "claude",
-                            "dsh",
-                            "dsh_pro",
-                            "gemini",
-                            "qwen",
-                            "kimi",
-                            "human",
-                        ],
                     },
                 },
                 "required": [],
@@ -421,7 +378,7 @@ class BatonMCPServer:
         policy = cfg.to_run_policy(verify_timeout_s=args.get("verify_timeout_s"))
         handshake = rt.init_run(
             goal=goal,
-            root_agent=ModelKind(str(root_agent_raw)),
+            root_agent=resolve_target(str(root_agent_raw)),
             run_id=run_id,
             policy=policy,
             workflow_version=str(workflow_version),
@@ -457,7 +414,7 @@ class BatonMCPServer:
             parent_id=str(args.get("parent_id") or "root"),
             node_id=str(args["node_id"]),
             role=NodeRole(str(args.get("role") or "leaf")),
-            model=ModelKind(str(args["model"])),
+            model=resolve_target(str(args["model"])),
             effort=EffortLevel(str(effort)) if effort else None,
             contract=contract,
             prompt=str(args["prompt"]),
@@ -508,7 +465,7 @@ class BatonMCPServer:
         node, record, exec_res = rt.handoff_node(
             run_id=run_id,
             node_id=str(node_id),
-            to_model=ModelKind(str(to_model)),
+            to_model=resolve_target(str(to_model)),
             to_effort=EffortLevel(str(to_effort)) if to_effort else None,
             reason=HandoffReason(str(args.get("reason") or "QUOTA_EXHAUSTED")),
             note=str(args.get("note") or ""),
@@ -532,8 +489,8 @@ class BatonMCPServer:
         root_agent = args.get("root_agent")
         result = rt.resume_run(
             run_id,
-            new_root_agent=ModelKind(str(root_agent)) if root_agent else None,
-            expect_root=ModelKind(str(args["expect_root"])) if args.get("expect_root") else None,
+            new_root_agent=resolve_target(str(root_agent)) if root_agent else None,
+            expect_root=resolve_target(str(args["expect_root"])) if args.get("expect_root") else None,
             reason=HandoffReason(args.get("reason", "MANUAL_HANDOFF")),
             clean_locks=True,
         )

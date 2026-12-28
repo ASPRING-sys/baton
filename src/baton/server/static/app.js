@@ -20,7 +20,7 @@ const MODEL_LABEL = {
   antigravity: "Antigravity",
   codex: "Codex",
   dsh: "V4.1-Flash",
-  dsh_pro: "V4-Pro",
+  "dsh/deepseek-v4-pro": "V4-Pro",
   mock: "Mock",
   human: "Human",
 };
@@ -610,7 +610,7 @@ function renderInspectorContract(detail) {
       <form id="form-handoff-node" style="display:flex;flex-direction:column;gap:6px;">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
           <select name="to_model" class="select-input">
-            <option value="dsh_pro" selected>V4-Pro (DeepSeek-V4-Pro)</option>
+            <option value="dsh/deepseek-v4-pro" selected>V4-Pro (DeepSeek-V4-Pro)</option>
             <option value="dsh">V4.1-Flash</option>
             <option value="codex">Codex (GPT)</option>
             <option value="antigravity">Antigravity (Gemini)</option>
@@ -652,7 +652,7 @@ function renderInspectorContract(detail) {
             <input name="node_id" type="text" required placeholder="node_id，如 n-feat-1" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}" />
             <select name="model" class="select-input">
               <option value="dsh" selected>V4.1-Flash</option>
-              <option value="dsh_pro">V4-Pro</option>
+              <option value="dsh/deepseek-v4-pro">V4-Pro</option>
               <option value="codex">Codex (GPT)</option>
               <option value="mock">Mock (0额度)</option>
             </select>

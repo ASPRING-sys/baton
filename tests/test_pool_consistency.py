@@ -125,9 +125,9 @@ def test_expired_dsh_is_eligible_but_only_real_success_restores_it(tmp_path):
                 probe_fn=lambda m: (False, "inconclusive: no quota probe"))
     assert registry.select_with_wakeup(**args, now=20).decision.to_model is None
     assert registry.select_with_wakeup(**args, now=90).decision.to_model == ModelKind.DSH_PRO
-    assert registry.get_status(None, now=90)["half_open"] == ["dsh_pro"]
+    assert registry.get_status(None, now=90)["half_open"] == ["dsh/deepseek-v4-pro"]
     registry.record_success("dsh_pro", only_half_open=True, now=91)
-    assert registry.get_status(None, now=92)["healthy"] == ["dsh_pro"]
+    assert registry.get_status(None, now=92)["healthy"] == ["dsh/deepseek-v4-pro"]
     registry.record_failure("dsh_pro", "429", cooldown_seconds=60, now=93)
     registry.record_success("dsh_pro", only_half_open=True, now=94)
-    assert registry.get_status(None, now=95)["cooldown"] == ["dsh_pro"]
+    assert registry.get_status(None, now=95)["cooldown"] == ["dsh/deepseek-v4-pro"]

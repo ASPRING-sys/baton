@@ -35,8 +35,13 @@ def is_provider_quota_exhausted(
 ) -> bool:
     if exit_code == 0:
         return False
-    del model
     combined = f"{stdout}\n{stderr}"
+    if "/" in model.value:
+        from baton.config import load_global_config
+
+        row = load_global_config().row_for(model)
+        if row and any(p and p.casefold() in combined.casefold() for p in row.quota_patterns):
+            return True
     return _QUOTA_EXHAUSTED_PATTERN.search(combined) is not None
 
 
@@ -88,8 +93,8 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     (ModelKind.CLAUDE, EffortLevel.HIGH): 1,
     (ModelKind.CLAUDE, EffortLevel.XHIGH): 1,
     (ModelKind.CLAUDE, EffortLevel.MAX): 1,
-    (ModelKind.DSH_PRO, EffortLevel.HIGH): 1,
-    (ModelKind.DSH_PRO, EffortLevel.MAX): 1,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.HIGH): 1,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.MAX): 1,
     (ModelKind.GEMINI, EffortLevel.HIGH): 1,
     (ModelKind.GEMINI, EffortLevel.MAX): 1,
     (ModelKind.ANTIGRAVITY, EffortLevel.HIGH): 1,
@@ -98,7 +103,7 @@ CAPABILITY_TIERS: dict[tuple[ModelKind, EffortLevel], int] = {
     # Tier 2 (Standard)
     (ModelKind.CODEX, EffortLevel.MEDIUM): 2,
     (ModelKind.CLAUDE, EffortLevel.MEDIUM): 2,
-    (ModelKind.DSH_PRO, EffortLevel.LOW): 2,
+    (ModelKind.DEEPSEEK_V4_PRO, EffortLevel.LOW): 2,
     (ModelKind.DSH, EffortLevel.HIGH): 2,
     (ModelKind.DSH, EffortLevel.MAX): 2,
     (ModelKind.GEMINI, EffortLevel.MEDIUM): 2,
@@ -127,7 +132,7 @@ FallbackStrategy = Literal[
 _ELIGIBLE_MODELS = (
     ModelKind.CODEX,
     ModelKind.CLAUDE,
-    ModelKind.DSH_PRO,
+    ModelKind.DEEPSEEK_V4_PRO,
     ModelKind.DSH,
     ModelKind.QWEN,
     ModelKind.KIMI,
@@ -139,7 +144,7 @@ _MODEL_PREF: dict[ModelKind, int] = {
     ModelKind.ANTIGRAVITY: 0,
     ModelKind.CLAUDE: 1,
     ModelKind.CODEX: 2,
-    ModelKind.DSH_PRO: 3,
+    ModelKind.DEEPSEEK_V4_PRO: 3,
     ModelKind.KIMI: 4,
     ModelKind.QWEN: 5,
     ModelKind.GEMINI: 6,
@@ -200,14 +205,15 @@ def select_handoff_candidate(
     eff = failed_effort or (
         EffortLevel.LOW if failed_model == ModelKind.DSH else EffortLevel.HIGH
     )
-    failed_tier = CAPABILITY_TIERS.get((failed_model, eff), 2)
+    failed_profile = default_profile_for_provider(failed_model)
+    failed_tier = CAPABILITY_TIERS.get((failed_model, eff), failed_profile.tier if failed_profile else 2)
 
     eligible = [
         m
         for m in available_models
         if m != failed_model
         and m not in cooled_down_models
-        and m in _ELIGIBLE_MODELS
+        and (m in _ELIGIBLE_MODELS or "/" in m.value)
     ]
 
     cands: list[tuple[ModelKind, EffortLevel, int]] = [
@@ -216,13 +222,19 @@ def select_handoff_candidate(
         if model in eligible
     ]
 
+    for model in eligible:
+        if model not in _ELIGIBLE_MODELS:
+            profile = default_profile_for_provider(model)
+            if profile:
+                cands.append((model, _catalog_supported_effort(model, eff), profile.tier))
+
     # Step 1: same-tier peer swap (avoid auto-picking MAX unless failed effort was MAX).
     peers = [c for c in cands if c[2] == failed_tier]
     peers.sort(
         key=lambda c: (
             0 if c[1] == eff else 1,
             1 if (c[1] == EffortLevel.MAX and eff != EffortLevel.MAX) else 0,
-            _MODEL_PREF[c[0]],
+            _MODEL_PREF.get(c[0], len(_MODEL_PREF)),
             -_EFFORT_STRENGTH[c[1]],
         )
     )
@@ -247,7 +259,7 @@ def select_handoff_candidate(
             c[2],
             1 if (c[1] == EffortLevel.MAX and eff != EffortLevel.MAX) else 0,
             -_EFFORT_STRENGTH[c[1]],
-            _MODEL_PREF[c[0]],
+            _MODEL_PREF.get(c[0], len(_MODEL_PREF)),
         )
     )
     stronger = [c for c in cands if c[2] < failed_tier]
@@ -255,7 +267,7 @@ def select_handoff_candidate(
         key=lambda c: (
             -c[2],
             _EFFORT_STRENGTH[c[1]],
-            _MODEL_PREF[c[0]],
+            _MODEL_PREF.get(c[0], len(_MODEL_PREF)),
         )
     )
 

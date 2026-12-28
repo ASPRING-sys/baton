@@ -18,7 +18,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from baton.models import EffortLevel, RunPolicy
+from baton.models import EffortLevel, ModelKind, RunPolicy
 
 _CONFIG_HEADER = (
     "# Baton Global User Configuration (~/.baton/config.yaml)\n"
@@ -32,8 +32,12 @@ class CustomProviderSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    modality: Literal["code"] = "code"
     tier: Literal[1, 2, 3] = 2
-    command: list[str]
+    model: str | None = Field(default=None, min_length=1)
+    enabled: bool = True
+    billing: Literal["subscription", "payg"] = "subscription"
+    command: list[str] | None = Field(default=None, min_length=1)
     stdin_mode: bool = True
     env: dict[str, str] = Field(default_factory=dict)
     quota_patterns: list[str] = Field(default_factory=list)
@@ -58,9 +62,7 @@ class MediaProviderSpec(BaseModel):
 
 RoutingStrategy = Literal["smart_hybrid", "subscription_first", "preserve_flagship"]
 
-ModelChoice = Literal[
-    "antigravity", "dsh", "dsh_pro", "claude", "codex", "qwen", "kimi", "gemini", "mock"
-]
+ModelChoice = str
 
 
 class GlobalConfig(BaseModel):
@@ -71,7 +73,7 @@ class GlobalConfig(BaseModel):
     routing_strategy: RoutingStrategy = "smart_hybrid"
     default_leaf_model: ModelChoice = "dsh"
     default_leaf_effort: EffortLevel = EffortLevel.LOW
-    heavy_task_model: ModelChoice = "dsh_pro"
+    heavy_task_model: ModelChoice = ModelKind.DEEPSEEK_V4_PRO.value
     heavy_task_effort: EffortLevel = EffortLevel.HIGH
     default_leaf_model_override: bool = False
     heavy_task_model_override: bool = False
@@ -97,8 +99,91 @@ class GlobalConfig(BaseModel):
     max_parallel_dsh: int = Field(default=4, ge=0, le=32)
     max_parallel_dsh_pro: int = Field(default=2, ge=0, le=16)
     default_timeout_s: float = Field(default=180.0, ge=10.0, le=1800.0)
-    custom_providers: dict[str, CustomProviderSpec] = Field(default_factory=dict)
-    media_providers: dict[str, MediaProviderSpec] = Field(default_factory=dict)
+    profiles: dict[str, CustomProviderSpec | MediaProviderSpec] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_tables(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        merged = dict(data)
+        profiles = {}
+        for table in ("profiles", "custom_providers", "media_providers"):
+            rows = merged.pop(table, {})
+            if not isinstance(rows, dict):
+                raise ValueError(f"{table} must be a mapping")
+            for name, row in rows.items():
+                if name in profiles:
+                    raise ValueError(f"Duplicate registration for {name!r}")
+                if table == "media_providers":
+                    row = MediaProviderSpec.model_validate(row)
+                elif table == "custom_providers":
+                    row = CustomProviderSpec.model_validate(row)
+                profiles[name] = row
+        return {**merged, "profiles": profiles}
+
+    @property
+    def custom_providers(self) -> dict[str, CustomProviderSpec]:
+        return {k: v for k, v in self.profiles.items() if isinstance(v, CustomProviderSpec)}
+
+    @property
+    def media_providers(self) -> dict[str, MediaProviderSpec]:
+        return {k: v for k, v in self.profiles.items() if isinstance(v, MediaProviderSpec)}
+
+    def is_enabled(self, target: ModelKind) -> bool:
+        row = self.row_for(target)
+        if row and not row.enabled:
+            return False
+        if target == ModelKind.DEEPSEEK_V4_PRO:
+            return self.dsh_pro_enabled
+        switch = "antigravity" if target.harness == "agy" else target.harness
+        return getattr(self, f"{switch}_enabled", row is not None)
+
+    def public_config(self) -> dict[str, Any]:
+        return self.model_dump(mode="json", exclude={"profiles": {"__all__": {"env", "command"}}})
+
+    def row_for(self, target: ModelKind) -> CustomProviderSpec | None:
+        row = self.profiles.get(target.value)
+        if target.value == f"{target.harness}/{target.harness}":
+            row = row or self.profiles.get(target.harness)
+        return row if isinstance(row, CustomProviderSpec) else None
+
+    @model_validator(mode="after")
+    def _validate_registry(self) -> GlobalConfig:
+        from baton.catalog import BUILTIN_MEDIA_PROFILES, BUILTIN_PROFILES, resolve_profile, resolve_target
+        from baton.supervisor.adapters import AdapterConfigError, _validate_dsh_model_id
+        from baton.supervisor.command_adapter import CommandAdapter
+
+        seen = {p.profile_id for p in (*BUILTIN_PROFILES, *BUILTIN_MEDIA_PROFILES)} | set(self.media_providers)
+        for name, row in self.custom_providers.items():
+            key = name if "/" in name else f"{name}/{name}"
+            target = ModelKind(key)
+            if (key != target.value or key in seen or target.harness in {"human", "mock", "auto", "antigravity"}
+                    or resolve_profile(name, BUILTIN_PROFILES)):
+                raise ValueError(f"Duplicate or reserved profile: {name!r}")
+            seen.add(key)
+            if target.harness == "dsh":
+                try:
+                    _validate_dsh_model_id(row.model or key.split("/", 1)[1])
+                except AdapterConfigError as exc:
+                    raise ValueError(f"Invalid model for {key}") from exc
+            if row.command is not None:
+                if any(p.harness == target.harness for p in BUILTIN_PROFILES):
+                    raise ValueError(f"Cannot replace a native harness command: {name!r}")
+                try:
+                    CommandAdapter(command=row.command, model_id=row.model or key.split("/", 1)[1],
+                                   stdin_mode=row.stdin_mode, env=row.env)
+                except AdapterConfigError as exc:
+                    raise ValueError(f"Invalid command for profile {name!r}: {exc}") from exc
+            elif target.harness not in {"agy", "codex", "dsh"} or row.env or not row.stdin_mode:
+                raise ValueError(f"Profile {name!r} needs a CLI command")
+        for field in ("default_leaf_model", "heavy_task_model"):
+            kind = resolve_target(getattr(self, field), self)
+            if kind == ModelKind.HUMAN:
+                raise ValueError("human is not a worker")
+            if getattr(self, field) != kind.value:
+                setattr(self, field, kind.value)
+        return self
 
     @model_validator(mode="after")
     def _sync_explicit_model_overrides(self) -> GlobalConfig:
@@ -120,7 +205,7 @@ class GlobalConfig(BaseModel):
         return None
 
     def explicit_heavy_model(self) -> ModelChoice | None:
-        if self.heavy_task_model_override or self.heavy_task_model != "dsh_pro":
+        if self.heavy_task_model_override or self.heavy_task_model != ModelKind.DEEPSEEK_V4_PRO.value:
             return self.heavy_task_model
         return None
 
@@ -172,7 +257,7 @@ def load_global_config(path: Path | None = None) -> GlobalConfig:
         )
     if "heavy_task_model_override" not in data:
         data["heavy_task_model_override"] = (
-            "heavy_task_model" in data and data["heavy_task_model"] != "dsh_pro"
+            "heavy_task_model" in data and data["heavy_task_model"] not in ("dsh_pro", ModelKind.DEEPSEEK_V4_PRO.value)
         )
     return GlobalConfig.model_validate(data)
 
@@ -359,48 +444,46 @@ def detect_local_adapters(
     available: list[str] = []
     disabled_by_config: list[str] = []
 
-    if codex_installed:
-        if cfg.codex_enabled:
-            available.append("codex")
-        else:
-            disabled_by_config.append("codex")
+    from baton.catalog import registered_profiles
 
-    if claude_installed:
-        if cfg.claude_enabled:
-            available.append("claude")
-        else:
-            disabled_by_config.append("claude")
-
-    if dsh_installed and dsh_profiles_ready:
-        if cfg.dsh_enabled:
-            available.append("dsh")
-        else:
-            disabled_by_config.append("dsh")
-
-    if dsh_installed:
-        if cfg.dsh_pro_enabled:
-            available.append("dsh_pro")
-        else:
-            disabled_by_config.append("dsh_pro")
-
-    for name, installed, enabled in (
-        ("qwen", qwen_installed, cfg.qwen_enabled),
-        ("kimi", kimi_installed, cfg.kimi_enabled),
-        ("gemini", gemini_installed, cfg.gemini_enabled),
-        ("antigravity", agy_installed, cfg.antigravity_enabled),
-    ):
-        if installed:
-            if enabled:
-                available.append(name)
-            else:
-                disabled_by_config.append(name)
-
+    # Probe a harness once. Its registered models inherit the binary, not the
+    # identity or quota history of a different model on that same harness.
+    installed = {
+        "codex": codex_installed,
+        "claude": claude_installed,
+        "dsh": dsh_installed,
+        "qwen": qwen_installed,
+        "kimi": kimi_installed,
+        "gemini": gemini_installed,
+        "agy": agy_installed,
+    }
+    registry = registered_profiles(cfg)
+    registered: list[str] = []
+    seen: set[ModelKind] = set()
+    for profile in registry:
+        target = profile.provider
+        if target in seen:
+            continue
+        seen.add(target)
+        row = cfg.row_for(target)
+        if row and row.command:
+            if not shutil.which(row.command[0]):
+                continue
+        elif not installed.get(profile.harness):
+            continue
+        if target == ModelKind.DSH and not dsh_profiles_ready:
+            continue
+        if not cfg.is_enabled(target):
+            disabled_by_config.append(target.value)
+            continue
+        available.append(target.value)
+        if row:
+            registered.append(target.value)
     available.append("mock")
 
     # Consult the machine-global live pool (0 tokens, passive file read) so
     # actively cooling models are skipped automatically and rejoin automatically
     # once their reset window expires (HALF_OPEN / HEALTHY) — no manual toggles!
-    from baton.models import ModelKind
     from baton.pool import GlobalComputePool
 
     cooling_models: set[str] = set()
@@ -411,21 +494,23 @@ def detect_local_adapters(
         cooling_models.update(pool_status["unavailable"])
 
     ready_now = [m for m in available if m not in cooling_models]
+    by_target = {p.target.value: p for p in registry}
+    for p in registry:
+        if p.provider.value in ready_now and p.target.value not in cooling_models:
+            if p.target.value not in ready_now:
+                ready_now.append(p.target.value)
 
     def _pick(preferred: str | None, fallbacks: tuple[str, ...]) -> str:
         # First pass: prefer models that are HEALTHY or HALF_OPEN right now.
         if preferred and preferred in ready_now:
             return preferred
-        for fb in fallbacks:
-            if fb in ready_now:
-                return fb
-        return "mock"
+        return next((key for key in fallbacks if key in ready_now), "mock")
 
     subscription_heavy_order = (
         "antigravity",
         "codex",
         "claude",
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "gemini",
         "kimi",
         "qwen",
@@ -439,7 +524,7 @@ def detect_local_adapters(
         "kimi",
         "qwen",
         "dsh",
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "gemini",
         "mock",
     )
@@ -450,12 +535,12 @@ def detect_local_adapters(
         "antigravity",
         "codex",
         "claude",
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "gemini",
         "mock",
     )
     preserve_heavy_order = (
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "codex",
         "antigravity",
         "dsh",
@@ -467,7 +552,7 @@ def detect_local_adapters(
     )
     preserve_leaf_order = (
         "dsh",
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "codex",
         "antigravity",
         "claude",
@@ -477,7 +562,7 @@ def detect_local_adapters(
         "mock",
     )
     preserve_fallback_order = (
-        "dsh_pro",
+        ModelKind.DEEPSEEK_V4_PRO.value,
         "dsh",
         "claude",
         "antigravity",
@@ -488,14 +573,28 @@ def detect_local_adapters(
         "mock",
     )
 
+    # Keep policy tie-breaks for the built-ins. All registered rows participate
+    # before mock, with the same billing policy and tier ordering.
+    def include_registered(order: tuple[str, ...], *, heavy: bool = False) -> tuple[str, ...]:
+        keys = [key for key in order if key != "mock"]
+        keys.extend(registered)
+        if heavy and registered:
+            keys.sort(key=lambda key: by_target[key].tier)
+        return (*keys, "mock")
+
+    subscription_heavy_order = include_registered(subscription_heavy_order, heavy=True)
+    subscription_standard_order = include_registered(subscription_standard_order)
+    bulk_payg_order = include_registered(bulk_payg_order)
+    preserve_leaf_order = include_registered(preserve_leaf_order)
+    preserve_heavy_order = include_registered(preserve_heavy_order)
+    preserve_fallback_order = include_registered(preserve_fallback_order)
     strategy = cfg.routing_strategy
     if strategy == "subscription_first":
-        from baton.catalog import default_profile_for_provider
 
         # Stable within each billing group. Hybrid may still prefer a higher
         # capability PAYG model over a lower tier subscription.
         def subscription_rank(name: str) -> int:
-            profile = default_profile_for_provider(ModelKind(name))
+            profile = by_target.get(name)
             if profile is None:
                 return 2
             return 0 if profile.billing == "subscription" else 1
@@ -575,6 +674,10 @@ def detect_local_adapters(
         "cooling_models": sorted(cooling_models),
         "disabled_by_config": disabled_by_config,
         "desktop_harnesses": desktop_harnesses,
+        "profiles": [
+            {"id": p.profile_id, "harness": p.harness, "model": p.provider_model_arg or p.model_name}
+            for p in registry if p.provider.value in available
+        ],
         "custom_providers": sorted(cfg.custom_providers.keys()),
         "media_providers": sorted(cfg.media_providers.keys()),
         "recommended_routing": {

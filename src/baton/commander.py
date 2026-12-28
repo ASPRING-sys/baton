@@ -449,7 +449,7 @@ class CommanderSession:
         if self.journal.commander_model == model:
             if self.journal.commander_profile_id:
                 profile = resolve_profile(self.journal.commander_profile_id)
-                if profile is None or profile.provider != model:
+                if profile is None or model not in (profile.provider, profile.target):
                     raise ValueError("Invalid saved Commander profile for root model")
             if root.effort is None:
                 effort = self.journal.commander_effort
@@ -503,7 +503,7 @@ class CommanderSession:
         elif target_model not in self.available_models:
             raise ValueError(f"{target_model.value} is not installed/enabled")
         profile = resolve_profile(profile_id) if profile_id else default_profile_for_provider(target_model)
-        if profile_id and (profile is None or profile.provider != target_model):
+        if profile_id and (profile is None or target_model not in (profile.provider, profile.target)):
             raise ValueError(f"Invalid Commander profile {profile_id!r}")
 
         with self.rt._get_run_lock(self.run_id):

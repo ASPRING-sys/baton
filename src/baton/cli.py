@@ -20,6 +20,8 @@ from baton.catalog import (
     format_pool_table,
     list_installed_profiles,
     resolve_profile,
+    resolve_target,
+    registered_profiles,
     translate_effort,
 )
 from baton.commander import CommanderExecOutcome, CommanderSession
@@ -42,7 +44,6 @@ from baton.models import (
     NodeContract,
     NodeRole,
     NodeStatus,
-    ROOT_AGENT_KINDS,
     RequestedAction,
     RunPolicy,
     SeverityLevel,
@@ -263,25 +264,34 @@ def _prepare_commander_session(
         if existing:
             blocked.update(m.value for m in rt.get_cooled_down_models(run_id))
         enabled = [
-            m for m in ModelKind
-            if m in ROOT_AGENT_KINDS and m != ModelKind.HUMAN
-            and m.value in info["available_models"] and m.value not in disabled
-            and getattr(cfg, f"{m.value}_enabled", False)
+            ModelKind(name) for name in info["available_models"]
+            if name not in {"human", "mock"} and name not in disabled
+            and cfg.is_enabled(ModelKind(name))
         ]
+        if root and root.model not in enabled and "/" in root.model.value:
+            active = default_profile_for_provider(root.model)
+            if active and active.provider in enabled and active.provider.value not in blocked:
+                enabled.append(root.model)
         # Cooling is transient. Keep enabled providers visible for later wake-up.
         ready = [m for m in enabled if m.value not in blocked]
         if auto:
             preferred = info.get("recommended_routing", {}).get("heavy", {}).get("model")
+            preferred_profile = resolve_profile(preferred, list_installed_profiles(ready)) if preferred else None
+            if preferred_profile and preferred_profile.target.value in blocked:
+                preferred_profile = None
             if root and root.model in ready:
                 model = root.model
+            elif preferred_profile:
+                profile = preferred_profile
+                model = profile.provider
             elif ready:
-                model = next((m for m in ready if m.value == preferred), ready[0])
+                model = ready[0]
             else:
                 raise SystemExit("No available Commander (disabled, missing or cooling). Use --commander mock for offline runs.")
-            profile = default_profile_for_provider(model)
+            profile = profile or default_profile_for_provider(model)
         else:
             profile = resolve_profile(raw, list_installed_profiles(ready))
-            if profile is None:
+            if profile is None or profile.target.value in blocked:
                 raise SystemExit(f"Commander {raw!r} unavailable (unknown, disabled, not installed or cooling).")
             model = profile.provider
 
@@ -456,16 +466,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def _pool_model_kinds() -> list[ModelKind]:
-    return [
-        ModelKind.CODEX,
-        ModelKind.CLAUDE,
-        ModelKind.DSH_PRO,
-        ModelKind.DSH,
-        ModelKind.QWEN,
-        ModelKind.KIMI,
-        ModelKind.GEMINI,
-        ModelKind.ANTIGRAVITY,
-    ]
+    return list(dict.fromkeys(p.provider for p in registered_profiles()))
 
 
 def cmd_pool(args: argparse.Namespace) -> int:
@@ -484,7 +485,7 @@ def cmd_pool(args: argparse.Namespace) -> int:
             reset_models: list[str] = []
             for name in names:
                 try:
-                    model_kind = ModelKind(name.casefold())
+                    model_kind = resolve_target(name)
                 except ValueError:
                     print(
                         f"Unknown model {name!r}. Valid: {[m.value for m in ModelKind]}",
@@ -745,7 +746,7 @@ def cmd_doctor(repo: Path) -> int:
         "git": _check_cmd(["git", "--version"]),
         "node": _check_cmd(["node", "--version"]) if shutil.which("node") else "not found",
         "global_config_path": str(cfg_path),
-        "global_config": cfg.model_dump(mode="json"),
+        "global_config": cfg.public_config(),
         "shared_skills_dir": {
             "path": str(skills_root),
             "exists": skills_root.is_dir(),
@@ -754,6 +755,7 @@ def cmd_doctor(repo: Path) -> int:
             else [],
         },
         "adapters_detected": adapter_info["detected"],
+        "profiles": adapter_info.get("profiles", []),
         "available_models": adapter_info["available_models"],
         "disabled_by_config": adapter_info["disabled_by_config"],
         "recommended_routing": adapter_info["recommended_routing"],
@@ -799,7 +801,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         updates["default_leaf_effort"] = EffortLevel(args.default_leaf_effort)
     if args.heavy_model:
         updates["heavy_task_model_override"] = args.heavy_model != "auto"
-        updates["heavy_task_model"] = args.heavy_model if args.heavy_model != "auto" else "dsh_pro"
+        updates["heavy_task_model"] = args.heavy_model if args.heavy_model != "auto" else ModelKind.DEEPSEEK_V4_PRO.value
     if args.heavy_effort:
         updates["heavy_task_effort"] = EffortLevel(args.heavy_effort)
     if args.auto_init_git is not None:
@@ -814,7 +816,7 @@ def cmd_config(args: argparse.Namespace) -> int:
         json.dumps(
             {
                 "config_path": str(cfg_path),
-                "config": cfg.model_dump(mode="json"),
+                "config": cfg.public_config(),
                 "available_models": adapter_info["available_models"],
                 "disabled_by_config": adapter_info["disabled_by_config"],
                 "recommended_routing": adapter_info["recommended_routing"],
@@ -960,6 +962,24 @@ def cmd_session(repo: Path) -> int:
         return 0
     print(session.model_dump_json(indent=2))
     return 0
+
+
+def _target_arg(raw: str) -> str:
+    try:
+        return resolve_target(raw).value
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+
+
+def _worker_arg(raw: str) -> str:
+    value = _target_arg(raw)
+    if value == "human":
+        raise argparse.ArgumentTypeError("human is not a worker")
+    return value
+
+
+def _routing_arg(raw: str) -> str:
+    return raw if raw == "auto" else _worker_arg(raw)
 
 
 def cmd_init_run(args: argparse.Namespace) -> int:
@@ -1656,13 +1676,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cfg.add_argument(
         "--default-leaf",
-        choices=["auto", "antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        type=_routing_arg,
         default=None,
     )
     p_cfg.add_argument("--default-leaf-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
     p_cfg.add_argument(
         "--heavy-model",
-        choices=["auto", "antigravity", "dsh", "dsh_pro", "codex", "claude", "qwen", "kimi", "gemini", "mock"],
+        type=_routing_arg,
         default=None,
     )
     p_cfg.add_argument("--heavy-effort", choices=["low", "medium", "high", "xhigh", "max"], default=None)
@@ -1777,7 +1797,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument(
         "--root-agent",
         default="antigravity",
-        choices=["antigravity", "claude", "codex", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
+        type=_target_arg,
     )
     from baton.daemon import add_binding_options
 
@@ -1791,7 +1811,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--max-depth", type=int, default=None)
     p_init.add_argument("--max-parallel-codex", type=int, default=None)
     p_init.add_argument("--max-parallel-dsh", type=int, default=None)
-    p_init.add_argument("--max-parallel-dsh-pro", type=int, default=None)
+    p_init.add_argument("--max-parallel-v4-pro", "--max-parallel-dsh-pro", dest="max_parallel_dsh_pro", type=int, default=None)
     p_init.add_argument("--no-auto-git", action="store_true", help="Fail instead of auto-initializing Git on an empty folder")
 
     p_spawn = sub.add_parser("spawn", help="Spawn a child node in an isolated Git Worktree")
@@ -1808,17 +1828,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument(
         "--model",
         required=True,
-        choices=[
-            "mock",
-            "codex",
-            "claude",
-            "dsh",
-            "dsh_pro",
-            "qwen",
-            "kimi",
-            "gemini",
-            "antigravity",
-        ],
+        type=_worker_arg,
     )
     p_spawn.add_argument("--effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_spawn.add_argument("--title", required=True)
@@ -1878,7 +1888,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_handoff.add_argument(
         "--to-model",
         required=True,
-        choices=["dsh_pro", "dsh", "codex", "claude", "antigravity", "qwen", "kimi", "gemini", "mock"],
+        type=_target_arg,
     )
     p_handoff.add_argument("--to-effort", default=None, choices=["low", "medium", "high", "xhigh", "max"])
     p_handoff.add_argument(
@@ -1897,10 +1907,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_resume.add_argument("--run-id", default=None)
     p_resume.add_argument(
         "--root-agent",
-        choices=["antigravity", "codex", "claude", "dsh", "dsh_pro", "gemini", "qwen", "kimi", "human"],
+        type=_target_arg,
         default=None,
     )
-    p_resume.add_argument("--expect-root", choices=[m.value for m in ModelKind],
+    p_resume.add_argument("--expect-root", type=_target_arg,
                           help="Reject a takeover from an unexpected owner")
     p_resume.add_argument("--reason", choices=["MANUAL_HANDOFF", "QUOTA_EXHAUSTED"], default="MANUAL_HANDOFF")
     p_resume.add_argument("--no-clean-locks", action="store_true")

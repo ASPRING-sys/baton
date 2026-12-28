@@ -129,7 +129,6 @@ def test_discover_local_ecosystem_from_extra_dirs(
         "codex": "codex.cmd",
         "claude": "claude.cmd",
         "dsh": "dsh.cmd",
-        "dsh_pro": "dsh_pro.cmd",
         "gemini": "gemini.cmd",
         "qwen": "qwen.cmd",
         "kimi": "kimi.cmd",
@@ -141,7 +140,6 @@ def test_discover_local_ecosystem_from_extra_dirs(
     desktop_names = {
         "antigravity": ("antigravity", "Antigravity.exe"),
         "cursor": ("cursor", "Cursor.exe"),
-        "dsh_next": ("dsh_next", "DSH NEXT.exe"),
     }
     for folder, filename in desktop_names.values():
         app_dir = extra / folder
@@ -307,9 +305,9 @@ def test_pool_failure_success_persistence_and_reset(tmp_path: Path) -> None:
     )
     assert status["models"]["codex"]["state"] == "COOLDOWN"
     assert status["models"]["codex"]["cooldown_until"] == 2380.0
-    assert status["models"]["dsh_pro"]["state"] == "HEALTHY"
+    assert status["models"]["dsh/deepseek-v4-pro"]["state"] == "HEALTHY"
     assert status["codex"]["state"] == "COOLDOWN"
-    assert status["healthy"] == ["dsh_pro"]
+    assert status["healthy"] == ["dsh/deepseek-v4-pro"]
     assert status["cooldown"] == ["codex"]
     assert status["earliest_reset_at"] == 2380.0
 
@@ -532,7 +530,7 @@ def test_select_with_wakeup_exact_codex_to_dsh_pro_to_codex_scenario(
         [ModelKind.CODEX, ModelKind.DSH_PRO], now=t25
     )
     assert status["models"]["codex"]["state"] == "HEALTHY"
-    assert status["models"]["dsh_pro"]["state"] == "COOLDOWN"
+    assert status["models"]["dsh/deepseek-v4-pro"]["state"] == "COOLDOWN"
 
     reloaded = GlobalComputePool(state_path)
     reloaded_status = reloaded.get_status([ModelKind.CODEX], now=t25)

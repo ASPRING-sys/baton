@@ -190,6 +190,6 @@ def test_in_place_codex_to_dsh_pro_handoff_preserves_wip_buffer_and_split_ledger
     )
     rep = rt.get_run_metrics(rid)
     assert rep.by_model["codex"].total_tokens == 2200
-    assert rep.by_model["dsh_pro"].total_tokens == 1200
+    assert rep.by_model["dsh/deepseek-v4-pro"].total_tokens == 1200
     assert rep.by_node["n-core"].total_tokens == 3400
-    assert rep.by_node["n-core"].by_model == {"codex": 2200, "dsh_pro": 1200}
+    assert rep.by_node["n-core"].by_model == {"codex": 2200, "dsh/deepseek-v4-pro": 1200}

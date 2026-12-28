@@ -5,20 +5,8 @@ from baton.models import ModelKind
 
 _SKIPPED_MODELS: frozenset[ModelKind] = frozenset({ModelKind.HUMAN, ModelKind.MOCK})
 
-_MODEL_FAMILIES: tuple[frozenset[ModelKind], ...] = (
-    frozenset({ModelKind.DSH, ModelKind.DSH_PRO}),
-    frozenset({ModelKind.GEMINI, ModelKind.ANTIGRAVITY}),
-)
-
-
-def _expand_family_exclusions(current: ModelKind, excluded: set[ModelKind]) -> set[ModelKind]:
-    triggers = set(excluded)
-    triggers.add(current)
-    expanded = set(triggers)
-    for family in _MODEL_FAMILIES:
-        if triggers & family:
-            expanded.update(family)
-    return expanded
+def _family(model: ModelKind) -> str:
+    return "agy" if model.harness == "gemini" else model.harness
 
 
 def _codex_eligible(snapshot: dict) -> bool:
@@ -79,7 +67,8 @@ def candidate_models(
     blocked: set[ModelKind],
 ) -> list[ModelKind]:
     """Return ordered, unique eligible successor models without side effects."""
-    disallowed = _expand_family_exclusions(current, excluded) | set(blocked) | _SKIPPED_MODELS
+    disallowed = set(blocked) | _SKIPPED_MODELS
+    families = {_family(m) for m in {*excluded, current}}
     selected: list[ModelKind] = []
     seen: set[ModelKind] = set()
 
@@ -87,11 +76,11 @@ def candidate_models(
         if model in seen:
             continue
         seen.add(model)
-        if model not in available or model in disallowed:
+        if model not in available or model in disallowed or _family(model) in families:
             continue
-        if model == ModelKind.ANTIGRAVITY and not _antigravity_eligible(snapshot):
+        if model.harness == "agy" and not _antigravity_eligible(snapshot):
             continue
-        if model == ModelKind.CODEX and not _codex_eligible(snapshot):
+        if model.harness == "codex" and not _codex_eligible(snapshot):
             continue
         selected.append(model)
 

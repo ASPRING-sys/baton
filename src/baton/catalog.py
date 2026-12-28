@@ -82,6 +82,14 @@ class ComputeProfile(BaseModel):
         return self
 
     @property
+    def target(self) -> ModelKind:
+        """Primary targets retain their short persistent key. Variants keep the full ID."""
+        primary = next((p for p in BUILTIN_PROFILES if p.provider == self.provider), None)
+        if primary and primary.profile_id != self.profile_id:
+            return ModelKind(self.profile_id)
+        return self.provider
+
+    @property
     def display_name(self) -> str:
         return f"{self.harness} / {self.model_name}"
 
@@ -97,7 +105,8 @@ BUILTIN_PROFILES: tuple[ComputeProfile, ...] = (
         profile_id="dsh/deepseek-v4-pro",
         harness="dsh",
         model_name="DeepSeek-V4-Pro",
-        provider=ModelKind.DSH_PRO,
+        provider=ModelKind.DEEPSEEK_V4_PRO,
+        provider_model_arg="deepseek-v4-pro",
         tier=1,
         billing="payg",
         supported_efforts=(_LOW, _HIGH, _MAX),
@@ -275,27 +284,12 @@ BUILTIN_MEDIA_PROFILES: tuple[ComputeProfile, ...] = (
     ),
 )
 
-_PRIMARY_PROFILE_BY_PROVIDER: dict[ModelKind, str] = {
-    ModelKind.DSH_PRO: "dsh/deepseek-v4-pro",
-    ModelKind.DSH: "dsh/deepseek-v4.1-flash",
-    ModelKind.CODEX: "codex/gpt-6.3-astra",
-    ModelKind.CLAUDE: "claude/claude-opus",
-    ModelKind.GEMINI: "gemini/gemini-cli",
-    ModelKind.KIMI: "kimi/kimi-code",
-    ModelKind.QWEN: "qwen/qwen-code",
-    ModelKind.ANTIGRAVITY: "agy/gemini-4-neon",
-}
-
-
 def default_profile_for_provider(provider: ModelKind) -> ComputeProfile | None:
-    """Return the primary catalog profile for a given provider enum."""
-
-    profile_id = _PRIMARY_PROFILE_BY_PROVIDER.get(provider)
-    if profile_id is None:
-        return None
     for profile in BUILTIN_PROFILES:
-        if profile.profile_id == profile_id:
+        if profile.provider == provider or profile.profile_id == provider.value:
             return profile
+    if "/" in provider.value:
+        return resolve_profile(provider.value)
     return None
 
 
@@ -307,47 +301,78 @@ def _coerce_available_models(
         if isinstance(item, ModelKind):
             values.add(item.value.casefold())
         else:
-            values.add(str(item).strip().casefold())
+            key = str(item).strip().casefold()
+            try:
+                key = ModelKind(key).value
+            except ValueError:
+                pass
+            values.add(key)
     values.discard("")
     return values
 
 
-def _custom_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
+def _custom_profile_from_spec(name: str, spec: Any) -> ComputeProfile:
     if isinstance(spec, ComputeProfile):
         return spec
-    tier_raw: Any = 2
-    if isinstance(spec, Mapping):
-        tier_raw = spec.get("tier", 2)
-    else:
-        tier_raw = getattr(spec, "tier", 2)
-    try:
-        tier = int(tier_raw)
-    except (TypeError, ValueError):
-        tier = 2
-    if tier not in (1, 2, 3):
-        tier = 2
-    provider: ModelKind
-    try:
-        provider = ModelKind(name)
-    except ValueError:
-        try:
-            provider = ModelKind(name.casefold())
-        except ValueError:
-            provider = ModelKind.MOCK
+    from baton.config import CustomProviderSpec
+
+    row = CustomProviderSpec.model_validate(spec, from_attributes=True)
     profile_id = name if "/" in name else f"{name}/{name}"
-    model_name = name.split("/", 1)[-1]
-    aliases: tuple[str, ...] = (name,) if name != profile_id else ()
+    harness, model = profile_id.split("/", 1)
+    native = next((p for p in BUILTIN_PROFILES if p.harness == harness), None)
+    accepts_effort = any("{effort}" in arg for arg in row.command or [])
+    effort_map = dict(_FIXED_EFFORT_MAP)
+    if accepts_effort:
+        effort_map.update(fast=_LOW, balanced=_MEDIUM, deep=_HIGH, extreme=_XHIGH)
     return ComputeProfile(
         profile_id=profile_id,
-        harness=name.split("/", 1)[0],
-        model_name=model_name,
-        provider=provider,
-        tier=tier,  # type: ignore[arg-type]
-        supported_efforts=(),
-        effort_map=dict(_FIXED_EFFORT_MAP),
-        default_effort=None,
-        aliases=aliases,
+        harness=harness,
+        model_name=model,
+        provider=ModelKind(profile_id),
+        provider_model_arg=row.model or model,
+        tier=row.tier,
+        billing=row.billing,
+        supported_efforts=native.supported_efforts if native else (tuple(EffortLevel) if accepts_effort else ()),
+        effort_map=dict(native.effort_map) if native else effort_map,
+        default_effort=native.default_effort if native else (_MEDIUM if accepts_effort else None),
+        aliases=(name,) if name != profile_id else (),
     )
+
+
+def registered_profiles(cfg=None) -> list[ComputeProfile]:
+    """Bind machine-local rows to the same contract as built-in code profiles."""
+    if cfg is None:
+        from baton.config import load_global_config
+
+        cfg = load_global_config()
+    custom = [_custom_profile_from_spec(name, row) for name, row in cfg.custom_providers.items()]
+    return [*BUILTIN_PROFILES, *custom]
+
+
+def resolve_target(name: str, cfg=None) -> ModelKind:
+    """Validate new dispatches separately from historical deserialization."""
+    key = name.strip().casefold()
+    if key in ("human", "mock"):
+        return ModelKind(key)
+    profiles = registered_profiles(cfg)
+    profile = resolve_profile(key, profiles)
+    if profile is None or _INDEX_RE.match(key):
+        raise ValueError(f"Unknown model {name!r}. Choose a registered harness/model.")
+    return profile.target
+
+
+def validate_assignment(target: ModelKind, *, root: bool) -> None:
+    """Validate new assignments before changing the run, independently of history reads."""
+    if (root and target == ModelKind.MOCK) or (not root and target == ModelKind.HUMAN):
+        raise ValueError(f"Invalid {'root' if root else 'worker'} target {target.value!r}")
+    if "/" not in target.value or target == ModelKind.DEEPSEEK_V4_PRO:
+        return
+    from baton.config import load_global_config
+
+    cfg = load_global_config()
+    profile = resolve_profile(target.value, registered_profiles(cfg))
+    if profile is None or not cfg.is_enabled(profile.target):
+        raise ValueError(f"Unknown or disabled profile {target.value!r}")
 
 
 def _media_profile_from_spec(name: str, spec: Any) -> ComputeProfile | None:
@@ -436,6 +461,11 @@ def list_installed_profiles(
     indexed.sort(key=lambda item: (item[0], item[1]))
     result = [profile for _tier, _index, profile in indexed]
 
+    known = {p.provider.value for p in BUILTIN_PROFILES} | {"mock", "human"}
+    if custom_providers is None and installed - known:
+        for profile in registered_profiles():
+            if profile.profile_id in installed and profile not in result:
+                result.append(profile)
     if custom_providers:
         for name, spec in custom_providers.items():
             custom = _custom_profile_from_spec(str(name), spec)
@@ -470,7 +500,7 @@ def resolve_profile(
     text = str(spec).strip()
     if not text:
         return None
-    candidates = list(BUILTIN_PROFILES) if profiles is None else list(profiles)
+    candidates = registered_profiles() if profiles is None else list(profiles)
 
     index_match = _INDEX_RE.match(text)
     if index_match:
@@ -487,18 +517,15 @@ def resolve_profile(
     for profile in candidates:
         if _normalize_spec_text(profile.profile_id) == normalized:
             return profile
-    # Priority 2: display name / harness + model name.
+    # A user row such as local/codex must not shadow a built-in CLI alias.
     for profile in candidates:
-        if _normalize_spec_text(profile.display_name) == normalized:
+        if normalized in profile.aliases:
             return profile
-        if profile.model_name.strip().casefold() == normalized:
-            return profile
-    # Priority 3: aliases.
-    for profile in candidates:
-        for alias in profile.aliases:
-            if alias.strip().casefold() == normalized:
-                return profile
-    return None
+    matches = [
+        p for p in candidates
+        if normalized in (_normalize_spec_text(p.display_name), p.model_name.strip().casefold())
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def to_thinking_tier(
