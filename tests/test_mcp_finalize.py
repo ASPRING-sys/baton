@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import types
 from pathlib import Path
 from typing import Any
@@ -36,12 +35,7 @@ def _payload(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mock_finalize(monkeypatch: pytest.MonkeyPatch, fn: Any) -> None:
-    try:
-        import baton.finalization as mod
-    except ModuleNotFoundError:
-        mod = types.ModuleType("baton.finalization")
-        monkeypatch.setitem(sys.modules, "baton.finalization", mod)
-    monkeypatch.setattr(mod, "finalize", fn, raising=False)
+    monkeypatch.setattr("baton.finalization.finalize", fn)
 
 
 def _fake_session(run_id: str) -> Any:
@@ -109,6 +103,7 @@ def test_finalize_authorization_requires_matching_active_session_unless_resume_d
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    GitWorktreeManager.ensure_git_repo(tmp_path)
     calls: list[tuple[str, dict[str, Any]]] = []
 
     def fake_finalize(rt: Any, run_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -155,6 +150,7 @@ def test_finalize_dispatches_to_shared_finalize_with_defaults_and_options(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    GitWorktreeManager.ensure_git_repo(tmp_path)
     captured: list[tuple[Any, str, dict[str, Any]]] = []
 
     def fake_finalize(rt: Any, run_id: str, **kwargs: Any) -> dict[str, Any]:
@@ -213,7 +209,7 @@ def test_report_exposes_delivery_status_after_active_session_cleared(tmp_path: P
     repo.mkdir()
     GitWorktreeManager.ensure_git_repo(repo)
     rt = TreeRuntime(repo)
-    hs = rt.init_run(goal="Test report delivery status", root_agent=ModelKind.MOCK)
+    hs = rt.init_run(goal="Test report delivery status", root_agent=ModelKind.CODEX)
     run_id = hs.run_id
 
     with rt.store._write_tx() as conn:
