@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import argparse
 import os
+import uuid
 from pathlib import Path
 from typing import Any
-import uuid
 
 from baton import daemon
-from baton.daemon_routing import routing_order
 from baton.models import ModelKind
+from baton.registry import routing_order
 
 _RECOVERY_CMD = "Run created. Retry baton daemon start --takeover with a valid binding."
 _NO_HINT_RECOVERY = (
@@ -84,20 +84,7 @@ def arm_init_monitor(
         }
         return 0
 
-    if mode is True:
-        args.takeover = True
-        args.auto_bind = False
-        try:
-            payload["daemon"] = daemon.start_service(daemon.Monitor(repo, run_id), args)
-        except (OSError, ValueError, RuntimeError) as exc:
-            # The run already exists. Never create a second one when repairing a binding.
-            payload["daemon_error"] = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
-            payload["recovery"] = _RECOVERY_CMD
-            return 1
-        return 0
-
-    # Auto mode (daemon=None)
-    if (os.getenv("BATON_NODE_ID") or "").strip():
+    if mode is None and (os.getenv("BATON_NODE_ID") or "").strip():
         payload["daemon"] = {
             "started": False,
             "mode": "auto",
@@ -112,7 +99,7 @@ def arm_init_monitor(
         (getattr(args, "thread_id", None) or "").strip()
         or (os.getenv("CODEX_THREAD_ID") or "").strip()
     )
-    if not (has_host_pid or has_codex_thread):
+    if mode is None and not (has_host_pid or has_codex_thread):
         payload["daemon"] = {
             "started": False,
             "mode": "auto",
@@ -122,15 +109,19 @@ def arm_init_monitor(
         return 0
 
     args.takeover = True
-    args.auto_bind = True
+    args.auto_bind = mode is None
     try:
         payload["daemon"] = daemon.start_service(daemon.Monitor(repo, run_id), args)
     except (OSError, ValueError, RuntimeError) as exc:
+        error = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        if mode is True:
+            payload.update(daemon_error=error, recovery=_RECOVERY_CMD)
+            return 1
         payload["daemon"] = {
             "started": False,
             "mode": "auto",
             "reason": "bind_failed",
-            "error": str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+            "error": error,
             "recovery": _RECOVERY_CMD,
         }
     return 0
