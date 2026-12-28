@@ -2,13 +2,35 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.0](https://github.com/ASPRING-sys/baton/tree/v0.18.0)
 
-**One task. Any agent. Keep going.**
+**Stretch your frontier quota. Never stop mid-task.**
 
-Baton coordinates the coding agents you already use. They can work in parallel in separate Git worktrees, and another agent can pick up unfinished work when one reaches its quota.
+Baton dynamically delegates scoped subtasks from your lead coding agent to right-sized models in isolated Git worktrees—so frontier models spend tokens on architecture and review instead of grinding through repetitive implementation—and seamlessly hands unfinished work to another model when a quota runs out.
 
-## A handoff in practice
+## 1. Dynamic delegation & token efficiency
 
-During a test building an in-memory SQL engine, Codex ran out of quota. DeepSeek continued in the same checkout.
+Instead of letting one frontier model drag the whole repo and multi-round debug traces through a single bloated context, Baton splits work by complexity and keeps every worker's context narrow:
+
+```text
+Lead (Frontier)  ── plan, split contracts, gate-check & merge
+                      ├── Module A  ──► right-sized worker (isolated worktree, narrow context)
+                      ├── Module B  ──► right-sized worker (isolated worktree, narrow context)
+                      └── Bulk/Tests ──► fast, low-cost model (protects 5h subscription quota)
+```
+
+In a controlled three-module comparison (same task, same lead model, 18 hidden tests):
+
+| Metric | Single agent | Baton | Change |
+| --- | ---: | ---: | ---: |
+| Hidden tests passed | 18/18 | 18/18 | same pass count |
+| Flagship-model quota used | 185,037 tok | 52,870 tok | **71% less** |
+| Elapsed time | 94.0 s | 72.4 s | **23% less time** |
+| Total tokens | 185,037 | 170,362 | **8% less** |
+
+Uncached start-up input was higher due to orchestration overhead; this was a single comparison run. [Read the full comparison and caveats](docs/en/benchmarks.md).
+
+## 2. Seamless quota handoff
+
+When a model still hits its limit mid-run, another agent inherits the exact task tree, saved worktree commits, and journal:
 
 ```text
 Codex     ── implementation ── quota reached
@@ -16,16 +38,16 @@ Codex     ── implementation ── quota reached
 DeepSeek                        └── continued ── 101/101 tests passed
 ```
 
-[Read the test results and limitations](docs/en/benchmarks.md)
+[Read the handoff test details](docs/en/benchmarks.md)
 
 ## What Baton handles
 
-- **Routing.** Register models and command-line tools in one local configuration file.
-- **Parallel work.** Agents can split independent tasks and verify changes in isolated worktrees.
-- **Recovery.** A successor inherits the task tree, saved work and Baton journal.
-- **Review.** Inspect changes and token use before you authorize a merge.
+- **Dynamic tiered delegation.** Keep high-tier models on planning and review while routing bounded coding, tests, and bulk edits to faster or lower-cost models (`smart_hybrid` prioritizes resetting subscriptions for core work and cheap high-cache models for high-volume bulk tasks).
+- **Isolated parallel worktrees.** Each worker gets its own Git worktree, narrow file scope, and isolated Python/test environment—cutting context bloat and preventing conflicts.
+- **Cross-vendor recovery.** A successor inherits the task tree, saved work, and Baton journal when a provider hits cooldown or a host exits.
+- **Merge gates & cost review.** Enforce path-scope and test gates before merging, and inspect per-model tokens, cache splits, and optional cost estimates via `baton report`.
 
-Baton runs on Windows without WSL or tmux. It also supports macOS and Linux.
+Baton runs natively on Windows without WSL or tmux, and also supports macOS and Linux.
 
 ## Quick start
 
@@ -43,15 +65,15 @@ If Codex is your only CLI, enable it before starting chat with `baton config --e
 
 ### In a terminal
 
-Try a small task in `baton chat`.
+Try a multi-part task in `baton chat`.
 
-> Fix the failing import test, run the relevant tests and show me the diff.
+> Refactor the parser, add edge-case tests, run the test suite and show me the diff.
 
 | In chat | Action |
 | --- | --- |
-| `/pool` | See available models and cooldowns |
+| `/pool` | See available models, tiers, and cooldowns |
 | `/swap 2` | Switch to the second entry in the pool |
-| `/tree` · `/report` | Review progress, changes and usage |
+| `/tree` · `/report` | Review task delegation, diff, and per-model usage |
 | `/finalize` | Merge into the base branch and clean up this run’s worktrees |
 
 For a single turn, run `baton run "Fix the failing import test"`.
@@ -65,12 +87,6 @@ Run `baton setup` to install the Root skill for detected hosts. You can also [co
 Ask the host to run your task with Baton. The host stays in charge.
 For unattended handoff, [enable the background observer](docs/en/handoff.md) before the host exits or reaches its limit.
 Monitoring does not start a second copy of your current agent.
-
-## What does it cost?
-
-In one three-module comparison, both approaches passed all 18 hidden tests.
-Baton used **71% fewer lead-model tokens** and **8% fewer tokens overall**.
-Uncached input increased. [See the full comparison](docs/en/benchmarks.md) before extrapolating to your project.
 
 ## Guides
 
