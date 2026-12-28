@@ -1271,31 +1271,19 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_finalize(args: argparse.Namespace) -> int:
-    from baton.daemon import Monitor
-    from baton.detached import state as service_state
+    from baton.finalization import finalize
 
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
     try:
-        monitor = Monitor(rt.repo_root, run_id)
-        armed = (service_state(monitor).get("takeover") and monitor.lock.locked()
-                 and not monitor.stop.exists())
-        if args.resume_delivery or args.tag is not None or args.push or args.release or args.detach or armed:
-            from baton import delivery
-
-            if args.resume_delivery:
-                if (not args.run_id or args.tag is not None or args.push or args.release
-                        or args.verify_cmd or not args.cleanup or args.detach):
-                    raise ValueError("Use --resume-delivery with --run-id and no new delivery options")
-                state = delivery.execute(rt, run_id)
-            else:
-                state = delivery.start(rt, run_id, args)
-            res = {**state["result"], "delivery": state["step"]}
-        else:
-            res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
+        if args.resume_delivery and not args.run_id:
+            raise ValueError("--resume-delivery requires --run-id")
+        result = finalize(rt, run_id, tag=args.tag, push=args.push, release=args.release,
+                          verify_cmd=args.verify_cmd, cleanup=args.cleanup, detach=args.detach,
+                          resume_delivery=args.resume_delivery)
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(str(exc)) from exc
-    print(json.dumps({"run_id": run_id, **res}, indent=2, ensure_ascii=False))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -1948,23 +1936,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin = sub.add_parser("finalize", help="Human-confirmed merge of verified root/buffer onto base_branch")
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
-    p_fin.add_argument("--verify-cmd", help="Additional test command for the final combined commit")
-    p_fin.add_argument("--detach", action="store_true",
-                       help="Run finalize in an independent worker and wait for its result")
-    p_fin.add_argument("--tag", help="Authorize an annotated local tag on the verified commit")
-    p_fin.add_argument("--push", action="store_true",
-                       help="Authorize pushing the verified base branch and selected tag to origin")
-    p_fin.add_argument("--release", action="store_true",
-                       help="Authorize a GitHub Release with generated notes (requires --tag and --push)")
-    p_fin.add_argument("--resume-delivery", action="store_true",
-                       help="Reconcile only the authorized post-merge steps for --run-id")
-    cleanup = p_fin.add_mutually_exclusive_group()
-    cleanup.add_argument(
-        "--keep-worktrees", dest="cleanup", action="store_false",
-        help="Keep this run's worktrees and temporary branches after merging",
-    )
-    cleanup.add_argument("--cleanup", action="store_true", help=argparse.SUPPRESS)
-    p_fin.set_defaults(cleanup=True)
+    from baton.finalization import add_options
+    add_options(p_fin)
 
     p_rep = sub.add_parser("report", help="Render compact Chat-First Markdown summary (tree, tokens, diff, finalize status)")
     p_rep.add_argument("--repo", type=Path, default=Path.cwd())

@@ -165,13 +165,12 @@ def execute(rt, rid, *, request=None, expected=None):
         lock.release()
 
 
-def start(rt, rid, args):
+def start(rt, rid, approved, *, cleanup, verify_cmd):
     from baton.detached import launch_module
 
-    approved = plan(rt, rid, tag=args.tag, push=args.push, release=args.release)
-    if args.release and not (os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")):
-        raise ValueError("--release requires GH_TOKEN or GITHUB_TOKEN")
-    request = dict(plan=approved, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
+    if approved["github"]:
+        github.require_release_auth(approved["github"])
+    request = dict(plan=approved, cleanup=cleanup, verify_cmd=verify_cmd)
     # One-shot stdin avoids storing/replaying the verification command. The child
     # has no output pipes that could break if its calling harness disappears.
     proc = launch_module(rt.repo_root, "baton.delivery", rid, stdin=subprocess.PIPE)

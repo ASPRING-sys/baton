@@ -988,7 +988,7 @@ class CommanderSession:
                 "  /swap <# | harness/model> [fast|balanced|deep|extreme|<native>]  "
                 "Manually hand off Root to another model\n"
                 "  /report               Show run efficiency report\n"
-                "  /finalize [--keep-worktrees]  Merge and clean up this run by default\n"
+                "  /finalize [--keep-worktrees] [--detach] [--tag NAME] [--push] [--release] [--verify-cmd CMD] or --resume-delivery\n"
                 "  /exit                 Close the commander REPL"
             )
 
@@ -1125,12 +1125,14 @@ class CommanderSession:
                 return f"Report unavailable: {type(exc).__name__}: {exc}"
 
         if cmd == "/finalize":
-            if args not in ([], ["--cleanup"], ["--keep-worktrees"]):
-                return "Usage: /finalize [--keep-worktrees]"
+            from baton.finalization import finalize, slash_options
+
             try:
-                with self.rt._get_run_lock(self.run_id):
-                    self._assert_owner()
-                    result = self.rt.finalize_run_to_base(self.run_id, cleanup="--keep-worktrees" not in args)
+                options = slash_options(text[len(cmd):])
+            except ValueError as exc:
+                return f"Usage: /finalize (see /help). {exc}"
+            try:
+                result = finalize(self.rt, self.run_id, check_owner=self._assert_owner, **options)
             except Exception as exc:
                 return f"Finalize failed: {type(exc).__name__}: {exc}"
             self.exit_requested = True
