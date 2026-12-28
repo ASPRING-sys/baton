@@ -45,6 +45,19 @@ DSH_PROFILE_FILES: dict[EffortLevel, str] = {
 }
 
 DEFAULT_DSH_PRO_MODEL = "deepseek-v4-pro"
+_DSH_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+
+
+def _validate_dsh_model_id(model_id: str) -> str:
+    if (
+        not isinstance(model_id, str)
+        or ".." in model_id
+        or not _DSH_MODEL_ID_PATTERN.match(model_id)
+    ):
+        raise AdapterConfigError(
+            f"Invalid DSH model_id {model_id!r}: must match [A-Za-z0-9][A-Za-z0-9._-]{{0,127}} without '..'"
+        )
+    return model_id
 
 
 def is_codex_quota_exhausted(exit_code: int, stdout: str, stderr: str) -> bool:
@@ -278,6 +291,8 @@ class DshAdapter:
     """DeepSeek DSH NEXT headless adapter aligned with ~/.agents/skills/dsh-subagent/SKILL.md."""
 
     name = "dsh"
+    default_effort: EffortLevel = EffortLevel.LOW
+    _legacy_pro_compat: bool = False
 
     def __init__(
         self,
@@ -285,10 +300,14 @@ class DshAdapter:
         dsh_exe: Path | None = None,
         dsh_cli_js: Path | None = None,
         skills_dir: Path | None = None,
+        model_id: str | None = None,
+        overlay_dir: Path | None = None,
     ) -> None:
         self.dsh_exe, self.dsh_cli_js = _resolve_dsh_paths(dsh_exe, dsh_cli_js)
         self._explicit_skills_dir = skills_dir is not None
         self.skills_dir = skills_dir or (Path.home() / ".agents" / "skills" / "dsh-subagent")
+        self.model_id = _validate_dsh_model_id(model_id) if model_id is not None else None
+        self.overlay_dir = overlay_dir
 
     def resolve_patch_file(self, effort: EffortLevel) -> Path:
         if effort not in DSH_SUPPORTED_EFFORTS:
@@ -315,69 +334,6 @@ class DshAdapter:
             )
         return patch
 
-    def prepare(
-        self,
-        node: AgentNode,
-        worktree_path: Path,
-        prompt: str,
-        *,
-        base_env: dict[str, str] | None = None,
-        require_binary: bool = True,
-    ) -> PreparedInvocation:
-        if require_binary and not self.dsh_exe.is_file():
-            raise AdapterConfigError(f"DSH NEXT executable not found at {self.dsh_exe}")
-
-        effort = node.effort or EffortLevel.LOW
-        patch = self.resolve_patch_file(effort)
-
-        # Default strictly to read-only; only allow worktree writes when contract explicitly requests it.
-        perm_mode = (
-            "workspace-write"
-            if node.contract.write_mode == WriteMode.WORKTREE_WRITE
-            else "read-only"
-        )
-
-        env = _inject_atree_env(base_env if base_env is not None else dict(os.environ), node, worktree_path)
-        env["ELECTRON_RUN_AS_NODE"] = "1"
-
-        cmd = [
-            str(self.dsh_exe),
-            str(self.dsh_cli_js),
-            "--profile",
-            "headless",
-            "--patch",
-            str(patch),
-            "--permission-mode",
-            perm_mode,
-            "--approval-policy",
-            "never",
-            "--json",
-        ]
-        if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
-            cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
-        cmd.append("-")
-        # Pass prompt via stdin (`-`) to avoid argv length/flag-injection hazards;
-        # --json emits per-step real measured token usage; never expose stderr reasoning/credentials.
-        return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
-
-
-class DshProAdapter(DshAdapter):
-    """DeepSeek-V4-Pro headless adapter using a self-contained local overlay (never mutates ~/.agents)."""
-
-    name = "dsh_pro"
-
-    def __init__(
-        self,
-        *,
-        dsh_exe: Path | None = None,
-        dsh_cli_js: Path | None = None,
-        overlay_dir: Path | None = None,
-        model_id: str | None = None,
-    ) -> None:
-        super().__init__(dsh_exe=dsh_exe, dsh_cli_js=dsh_cli_js)
-        self.model_id = model_id or os.environ.get("BATON_DSH_PRO_MODEL", DEFAULT_DSH_PRO_MODEL)
-        self.overlay_dir = overlay_dir
-
     def _resolve_overlay_dir(self, worktree_path: Path, node: AgentNode) -> Path:
         """Keep generated overlays outside the child Git worktree and isolated per run/node."""
         if self.overlay_dir is not None:
@@ -388,14 +344,24 @@ class DshProAdapter(DshAdapter):
                 return parent / "overlays" / node.run_id / node.node_id
         return Path(tempfile.gettempdir()) / "baton-overlays" / node.run_id / node.node_id
 
-    def _ensure_pro_patch(self, effort: EffortLevel, worktree_path: Path, node: AgentNode) -> Path:
+    def _patch_filename(self, model_id: str, effort: EffortLevel) -> str:
+        if self._legacy_pro_compat or model_id == DEFAULT_DSH_PRO_MODEL:
+            return f"dsh-pro-{effort.value}.yml"
+        return f"dsh-{model_id}-{effort.value}.yml"
+
+    def _ensure_model_patch(
+        self, effort: EffortLevel, worktree_path: Path, node: AgentNode
+    ) -> Path:
         if effort not in DSH_SUPPORTED_EFFORTS:
             raise AdapterConfigError(
-                f"DSH V4 Pro does not support effort={effort.value!r}; allowed: low, high, max"
+                f"DSH does not support effort={effort.value!r}; allowed: low, high, max"
             )
+        if self.model_id is None:
+            raise AdapterConfigError("DSH model_id is required to generate a model overlay")
+        model_id = _validate_dsh_model_id(self.model_id)
         base_dir = self._resolve_overlay_dir(worktree_path, node)
         base_dir.mkdir(parents=True, exist_ok=True)
-        patch = base_dir / f"dsh-pro-{effort.value}.yml"
+        patch = base_dir / self._patch_filename(model_id, effort)
         content = (
             "- id: credentials\n"
             "  disabled: false\n"
@@ -406,11 +372,11 @@ class DshProAdapter(DshAdapter):
             "- id: agent-default-model\n"
             "  config:\n"
             "    provider: deepseek-account\n"
-            f"    model: {self.model_id}\n"
+            f"    model: {model_id}\n"
             f"    reasoningEffort: {effort.value}\n"
         )
         # Atomic write via temporary file in the same directory to prevent partial reads under concurrency
-        fd, tmp_name = tempfile.mkstemp(prefix=".dsh-pro-", suffix=".tmp", dir=str(base_dir))
+        fd, tmp_name = tempfile.mkstemp(prefix=".dsh-overlay-", suffix=".tmp", dir=str(base_dir))
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(content)
@@ -435,8 +401,13 @@ class DshProAdapter(DshAdapter):
         if require_binary and not self.dsh_exe.is_file():
             raise AdapterConfigError(f"DSH NEXT executable not found at {self.dsh_exe}")
 
-        effort = node.effort or EffortLevel.HIGH
-        patch = self._ensure_pro_patch(effort, worktree_path, node)
+        effort = node.effort or self.default_effort
+        if self.model_id is not None:
+            patch = self._ensure_model_patch(effort, worktree_path, node)
+        else:
+            patch = self.resolve_patch_file(effort)
+
+        # Default strictly to read-only; only allow worktree writes when contract explicitly requests it.
         perm_mode = (
             "workspace-write"
             if node.contract.write_mode == WriteMode.WORKTREE_WRITE
@@ -447,7 +418,10 @@ class DshProAdapter(DshAdapter):
             base_env if base_env is not None else dict(os.environ), node, worktree_path
         )
         env["ELECTRON_RUN_AS_NODE"] = "1"
-        env["BATON_DSH_PRO_MODEL"] = self.model_id
+        if self.model_id is not None and (
+            self._legacy_pro_compat or self.model_id == DEFAULT_DSH_PRO_MODEL
+        ):
+            env["BATON_DSH_PRO_MODEL"] = self.model_id
 
         cmd = [
             str(self.dsh_exe),
@@ -465,7 +439,37 @@ class DshProAdapter(DshAdapter):
         if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
             cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
         cmd.append("-")
+        # Pass prompt via stdin (`-`) to avoid argv length/flag-injection hazards;
+        # --json emits per-step real measured token usage; never expose stderr reasoning/credentials.
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=True)
+
+
+class DshProAdapter(DshAdapter):
+    """Thin compatibility wrapper defaulting DshAdapter to DeepSeek-V4-Pro."""
+
+    name = "dsh_pro"
+    default_effort: EffortLevel = EffortLevel.HIGH
+    _legacy_pro_compat: bool = True
+
+    def __init__(
+        self,
+        *,
+        dsh_exe: Path | None = None,
+        dsh_cli_js: Path | None = None,
+        overlay_dir: Path | None = None,
+        model_id: str | None = None,
+    ) -> None:
+        resolved_model = (
+            model_id
+            if model_id is not None
+            else (os.environ.get("BATON_DSH_PRO_MODEL") or DEFAULT_DSH_PRO_MODEL)
+        )
+        super().__init__(
+            dsh_exe=dsh_exe,
+            dsh_cli_js=dsh_cli_js,
+            overlay_dir=overlay_dir,
+            model_id=resolved_model,
+        )
 
 
 class ClaudeCodeAdapter:
