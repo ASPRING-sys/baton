@@ -8,15 +8,16 @@ In `baton chat`, check `/pool` and use `/swap 2 balanced` to transfer the lead t
 
 ## Unattended handoff
 
-The host that starts a task is already its Root. To opt into unattended succession, choose one of these entry points in the original repository. The observer does not start a second inference session for that Root.
+The host that starts a task is already its Root. `baton init-run` and MCP `atree_init_run` arm detached takeover by default only when a verifiable Codex active turn (`CODEX_THREAD_ID`) is present or an explicit long-lived `--host-pid` is provided—Baton never guesses a binding. Pass `--no-daemon` (MCP `daemon: false`) to disable it, or `--daemon` (MCP `daemon: true`) for strict mode. If daemon startup fails, the run is kept; retry `baton daemon start --takeover` instead of running `init-run` again. Manual `baton daemon start` and `baton daemon watch` stay opt-in for takeover. The observer does not start a second inference session for that Root.
 
 ```sh
-# New run inside Codex with CODEX_THREAD_ID
-baton init-run --root-agent codex --goal "Fix the failing import tests" --daemon
+# New run inside Codex with CODEX_THREAD_ID (arms detached takeover by default)
+baton init-run --root-agent codex --goal "Fix the failing import tests"
+# Strict mode: --daemon | Disable: --no-daemon
 ```
 
 ```sh
-# Existing run with explicit successor order
+# Existing run with explicit successor order (manual start/watch stay opt-in)
 baton daemon start --takeover --targets antigravity,dsh/deepseek-v4-pro
 baton daemon status
 ```
@@ -32,7 +33,7 @@ Use `baton daemon stop` to stop observing. With `--host-pid`, even a normal exit
 
 ## Successor selection and context
 
-With the bundled registry the default order is `antigravity,dsh/deepseek-v4-pro,codex,dsh`. Only installed, enabled providers outside cooldown are eligible. A successor hitting quota can transfer to a different family. Already attempted families are excluded. Initial takeover waits for an eligible candidate, idle workers and settled merges. A dirty Root checkout stops takeover and preserves edits. Claimed transfers are never automatically replayed after a crash.
+With the bundled registry the default order is `antigravity,dsh/deepseek-v4-pro,codex,dsh`. Only installed, enabled providers outside cooldown are eligible. A successor hitting quota can transfer to a different family. Already attempted families are excluded. Initial takeover waits for an eligible candidate, idle workers and settled merges. A stable dirty Root buffer is automatically saved via the existing handoff savepoint only after confirmed terminal quota exhaustion on the bound turn or verified host exit; a live PID notification alone is insufficient with dirty files, and active workers, unstable edits or conflicted buffers hold takeover and preserve edits. Claimed transfers are never automatically replayed after a crash.
 
 Successors get the existing tree, checkout and Baton journal, without importing the desktop transcript. Each successor gets up to three turns by default (`--max-turns 1..10`). Another turn requires both a changed commit and a final line of `[BATON_CONTINUE]`. Inspect `root_agent`, `last_action`, `journal` and `events` in `daemon status`. Finalization still requires human confirmation. This does not replace the desktop chat model.
 

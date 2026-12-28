@@ -39,7 +39,7 @@ Commander 直接写入的文件会在成功退出后通过 Git 差异检查，�
 
 ## 从现有编程助手发起任务
 
-执行 `baton setup`，把 Root 技能安装到检测到的技能目录。也可用 `--skill-dir <目录>` 指定位置。让宿主使用 Baton 后，在仓库里运行 `baton session` 核对任务。宿主可以直接担任 Root，无需重复启动 CLI 会话。[无人值守接管](handoff.md)需另外启用。
+执行 `baton setup`，把 Root 技能安装到检测到的技能目录。也可用 `--skill-dir <目录>` 指定位置。让宿主使用 Baton 后，在仓库里运行 `baton session` 核对任务。宿主可以直接担任 Root，无需重复启动 CLI 会话。存在可验证的 Codex 活跃轮次（`CODEX_THREAD_ID`）或显式传入长生命周期 `--host-pid` 时，`baton init-run` 与 `atree_init_run` 默认启用[无人值守接管](handoff.md)（`--no-daemon` / `daemon: false` 关闭，`--daemon` / `daemon: true` 为严格模式）；手动 `daemon start` 和 `daemon watch` 仍需显式启用接管。
 
 只安装或刷新技能可用 `baton setup --skills-only`，它不会改模型配置或注册 MCP。默认检查 `~/.agents/skills`、`~/.codex/skills`、`~/.claude/skills` 以及 [Antigravity 共享目录](https://antigravity.google/docs/skills/?tab=ide) `~/.gemini/config/skills`。其他宿主可用 `--skill-dir` 指定技能目录。
 

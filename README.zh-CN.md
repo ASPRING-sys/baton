@@ -1,6 +1,6 @@
 # Baton
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.2](https://github.com/ASPRING-sys/baton/tree/v0.18.2)
+[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.3](https://github.com/ASPRING-sys/baton/tree/v0.18.3)
 
 **省着用高阶额度，跨模型接力续跑。**
 
@@ -85,7 +85,7 @@ baton chat
 运行 `baton setup`，给检测到的宿主安装 Root 技能。也可以[通过 MCP 接入](docs/zh-CN/getting-started.md#mcp)。
 
 在原来的聊天框里说“用 Baton 完成这个任务”，当前宿主就可以负责调度。
-如果希望在宿主退出或额度耗尽后自动接管，请提前[启用后台监控](docs/zh-CN/handoff.md)。
+存在可验证的 Codex 活跃轮次（`CODEX_THREAD_ID`）或显式传入长生命周期 `--host-pid` 时，`baton init-run` 与 `atree_init_run` 默认启用[无人值守接管](docs/zh-CN/handoff.md)；其他情况需手动启用后台监控。
 监控本身不会再启动一份当前智能体。
 
 ## 使用指南

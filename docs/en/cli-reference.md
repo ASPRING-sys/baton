@@ -18,6 +18,8 @@
 
 Run `baton --help` for the command list or `baton spawn --help` for a command’s flags. For baselines, see [pytest-gate](troubleshooting.md). For monitoring, see [daemon](handoff.md).
 
+`baton init-run` and MCP `atree_init_run` arm detached takeover by default only with a verifiable Codex active turn (`CODEX_THREAD_ID`) or explicit long-lived `--host-pid` (no guessing). Pass `--no-daemon` (MCP `daemon: false`) to disable, or `--daemon` (MCP `daemon: true`) for strict mode; if startup fails, the run stays intact—retry `baton daemon start --takeover` without repeating `init-run`. Manual `baton daemon start` and `baton daemon watch` stay opt-in for `--takeover`.
+
 ## Chat commands
 
 | Type | What happens |
