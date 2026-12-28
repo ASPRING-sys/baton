@@ -9,7 +9,6 @@ import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -769,7 +768,6 @@ def cmd_doctor(repo: Path) -> int:
         report["active_session"] = {
             "run_id": session.run_id,
             "root_agent": session.root_agent.value,
-            "runtime_url": session.runtime_url,
         }
 
     print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -933,45 +931,6 @@ def cmd_setup(args: argparse.Namespace) -> int:
     print("- Next Steps:")
     print("    1. Run `baton chat` to start the single-terminal Commander session.")
     print("    2. Run `baton pool` to inspect global provider health and wake-up state.")
-    print("    3. Run `baton demo` to explore the interactive zero-token GUI.")
-    return 0
-
-
-def cmd_demo(args: argparse.Namespace) -> int:
-    """Launch the interactive GUI backed by a clean zero-token demo sandbox repo."""
-    import threading
-    import webbrowser
-
-    from fastapi.testclient import TestClient
-
-    from baton.server.app import create_app
-
-    demo_repo = Path(tempfile.gettempdir()) / "baton-demo-sandbox"
-    GitWorktreeManager.ensure_git_repo(demo_repo)
-    app = create_app(demo_repo)
-
-    rt = TreeRuntime(demo_repo)
-    with rt.store._read_conn() as conn:
-        row = conn.execute("SELECT COUNT(*) AS cnt FROM runs").fetchone()
-    has_runs = bool(row is not None and int(row["cnt"]) > 0)
-    if not has_runs:
-        client = TestClient(app)
-        response = client.post("/api/demo/mock-tree")
-        if response.status_code != 200:
-            raise SystemExit(
-                f"Failed to build demo tree: HTTP {response.status_code} {response.text}"
-            )
-
-    url = f"http://{args.host}:{args.port}"
-    print(f"Baton interactive demo running at {url} (sandbox={demo_repo})")
-    if not args.no_browser:
-        timer = threading.Timer(1.0, webbrowser.open, args=(url,))
-        timer.daemon = True
-        timer.start()
-
-    import uvicorn
-
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 
@@ -1624,17 +1583,6 @@ def cmd_metrics(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_serve(args: argparse.Namespace) -> int:
-    import uvicorn
-
-    from baton.server.app import create_app
-
-    app = create_app(args.repo)
-    print(f"Baton Parallel GUI running at http://{args.host}:{args.port} (repo={args.repo.resolve()})")
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
-    return 0
-
-
 def cmd_mcp(args: argparse.Namespace) -> int:
     from baton.mcp_server import BatonMCPServer
 
@@ -1651,7 +1599,6 @@ Quickstart:
   baton daemon watch                          Record provider quota changes
   baton pool                                  Show the zero-token global compute pool
   baton setup                                 Configure Baton and install the root skill
-  baton demo                                  Launch the zero-token demo GUI
   baton --help                                Show all commands and options
 """
 
@@ -1659,8 +1606,8 @@ HELP_EPILOG = """\
 Core Commands (Start Here):
   chat, run, pool, setup
 
-GUI & IDE Integration:
-  demo, serve, mcp
+IDE Integration:
+  mcp
 
 Orchestration & Runtime Primitives:
   init-run, spawn, merge, handoff, resume, finalize, report, tree, prune,
@@ -1808,11 +1755,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--provider", default=None, help="use only this provider (mock requires explicit selection)")
     p_gen.add_argument("--model", default=None, help="provider model override")
     p_gen.add_argument("--json", action="store_true", help="emit result as JSON")
-
-    p_demo = sub.add_parser("demo", help="Launch the interactive GUI with a zero-token demo sandbox tree")
-    p_demo.add_argument("--host", default="127.0.0.1")
-    p_demo.add_argument("--port", type=int, default=18731)
-    p_demo.add_argument("--no-browser", action="store_true")
 
     p_sess = sub.add_parser("session", help="Inspect active workspace handshake session")
     p_sess.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1970,11 +1912,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_metrics.add_argument("--run-id", default=None)
     p_metrics.add_argument("--trend", action="store_true")
 
-    p_serve = sub.add_parser("serve", help="Start local FastAPI/WebSocket daemon & Parallel Worktree GUI")
-    p_serve.add_argument("--repo", type=Path, default=Path.cwd())
-    p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=18731)
-
     p_mcp = sub.add_parser("mcp", help="Start zero-dependency MCP JSON-RPC 2.0 stdio server")
     p_mcp.add_argument("--repo", type=Path, default=Path.cwd())
 
@@ -2016,8 +1953,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_verify_asset(args)
     if args.command == "generate":
         return cmd_generate(args)
-    if args.command == "demo":
-        return cmd_demo(args)
     if args.command == "session":
         return cmd_session(args.repo)
     if args.command == "init-run":
@@ -2042,8 +1977,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_report(args)
     if args.command == "metrics":
         return cmd_metrics(args)
-    if args.command == "serve":
-        return cmd_serve(args)
     if args.command == "mcp":
         return cmd_mcp(args)
     return 2

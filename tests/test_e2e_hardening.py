@@ -9,12 +9,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
 def isolated_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Both the CLI subprocesses and the in-process demo inherit this environment.
+    # CLI subprocesses inherit this environment.
     for key in list(os.environ):
         # Windows cannot restore an empty GIT_CONFIG_VALUE_n via os.environ.
         # Leave inherited indexed Git configuration intact across the test suite.
@@ -209,9 +208,7 @@ def test_e2e_cli_resume_recovers_crashed_node_stale_lock_and_switches_root(tmp_p
     assert nodes["n-crashed"]["status"] == "PAUSED"
 
 
-def test_e2e_cli_handoff_clean_rollback_vs_keep_wip_and_demo_api(tmp_path: Path) -> None:
-    from baton.server import create_app
-
+def test_e2e_cli_handoff_clean_rollback_vs_keep_wip(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     work = run.spawn("n-wip", "draft.txt", "initial\n")
     base = _git(work, "rev-parse", "HEAD^")
@@ -229,24 +226,6 @@ def test_e2e_cli_handoff_clean_rollback_vs_keep_wip_and_demo_api(tmp_path: Path)
     assert _git(work, "rev-parse", "HEAD^") == base
     assert _git(work, "show", "HEAD:draft.txt") == "keep me"
     assert not _git(work, "status", "--porcelain")
-
-    before = _git(run.repo, "worktree", "list", "--porcelain")
-    with TestClient(create_app(run.repo)) as client:
-        response = client.post("/api/demo/mock-tree")
-        assert response.status_code == 200, response.text
-        demo = response.json()
-        assert demo["run_id"] != run.rid
-        nodes = {n["node_id"]: n for n in demo["nodes"]}
-        assert len(nodes) == 7
-        assert {n["depth"] for n in nodes.values()} == {0, 1, 2}
-        assert nodes["root"]["parent_id"] is None
-        for node in nodes.values():
-            if node["depth"]:
-                assert nodes[node["parent_id"]]["depth"] == node["depth"] - 1
-        cleanup = client.post(f"/api/runs/{demo['run_id']}/cleanup")
-        assert cleanup.status_code == 200, cleanup.text
-        assert set(cleanup.json()["cleaned_nodes"]) == set(nodes)
-    assert _git(run.repo, "worktree", "list", "--porcelain") == before
 
 
 def test_process_death_during_verify_blocks_finalize_and_recovers_parent(tmp_path: Path) -> None:

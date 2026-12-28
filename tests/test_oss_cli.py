@@ -1,8 +1,9 @@
-"""Tests for OSS setup/demo CLI, Claude Code adapter, and cross-vendor handoff."""
+"""Tests for OSS setup CLI, Claude Code adapter, and cross-vendor handoff."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -222,7 +223,27 @@ def test_bare_atree_prints_quickstart_and_version_matches_pyproject(
         "baton run --commander <model>",
         "baton pool",
         "baton setup",
-        "baton demo",
         "baton --help",
     ):
         assert token in out
+    assert "baton demo" not in out
+    assert "baton serve" not in out
+
+
+@pytest.mark.parametrize("removed_cmd", ["demo", "serve"])
+def test_removed_web_gui_commands_are_rejected(
+    removed_cmd: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("BATON_SKILL_AUTO_SYNC", "0")
+    with pytest.raises(SystemExit) as exc:
+        cli_main([removed_cmd])
+    assert exc.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
+
+    with pytest.raises(SystemExit) as help_exc:
+        cli_main(["--help"])
+    assert help_exc.value.code == 0
+    help_out = capsys.readouterr().out
+    assert re.search(r"\b(?:demo|serve)\b", help_out) is None

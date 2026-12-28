@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from packaging.requirements import Requirement
 
 
-def test_wheel_includes_gui_and_demo_dependencies() -> None:
+def test_wheel_excludes_web_gui_and_retains_runtime_dependencies() -> None:
     root = Path(__file__).resolve().parents[1]
     # pytest's configured basetemp is inside the checkout.
     with TemporaryDirectory() as temp:
@@ -36,12 +36,13 @@ def test_wheel_includes_gui_and_demo_dependencies() -> None:
 
         wheel, = (project / "dist").glob("*.whl")
         with ZipFile(wheel) as archive:
-            assert "baton/registry.json" in archive.namelist()
-            for name in ("index.html", "styles.css", "app.js"):
-                assert f"baton/server/static/{name}" in archive.namelist()
-            metadata, = (n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
+            names = archive.namelist()
+            assert "baton/registry.json" in names
+            assert not any(name.startswith("baton/server/") for name in names)
+            metadata, = (n for n in names if n.endswith(".dist-info/METADATA"))
             headers = BytesParser().parsebytes(archive.read(metadata))
 
     requirements = map(Requirement, headers.get_all("Requires-Dist", []))
     runtime = {req.name.lower() for req in requirements if req.marker is None}
-    assert {"fastapi", "httpx", "uvicorn", "wsproto"} <= runtime
+    assert {"httpx", "pydantic", "pyyaml"} <= runtime
+    assert {"fastapi", "uvicorn", "wsproto"}.isdisjoint(runtime)
