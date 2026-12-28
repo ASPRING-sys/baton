@@ -1,6 +1,6 @@
 # Baton
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.2](https://github.com/ASPRING-sys/baton/tree/v0.18.2)
+[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.3](https://github.com/ASPRING-sys/baton/tree/v0.18.3)
 
 **Stretch your frontier quota. Continue work across models.**
 
@@ -85,7 +85,7 @@ For a single turn, run `baton run "Fix the failing import test"`.
 Run `baton setup` to install the Root skill for detected hosts. You can also [connect through MCP](docs/en/getting-started.md#mcp).
 
 Ask the host to run your task with Baton. The host stays in charge.
-For unattended handoff, [enable the background observer](docs/en/handoff.md) before the host exits or reaches its limit.
+With a verifiable Codex active turn (`CODEX_THREAD_ID`) or explicit long-lived `--host-pid`, `baton init-run` and `atree_init_run` arm [unattended handoff](docs/en/handoff.md) by default; otherwise enable the background observer manually.
 Monitoring does not start a second copy of your current agent.
 
 ## Guides
