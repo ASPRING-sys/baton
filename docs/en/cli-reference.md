@@ -1,0 +1,36 @@
+[Baton](../../README.md) · [简体中文](../zh-CN/cli-reference.md)
+
+# CLI reference
+
+| Command | Purpose |
+| --- | --- |
+| `baton chat` | Interactive session in one terminal (auto Git init, auto-detects AIs, live failover) |
+| `baton run "<task>"` | One-shot task with a final report |
+| `baton pool [--modality all] [--probe] [--reset] [--json]` | Show / probe / reset the AI pool (add `--modality all` for code + media providers) |
+| `baton generate --modality image\|video\|audio --out <path> "<prompt>"` | Generate a media asset with the best available provider |
+| `baton verify-asset <file>` | Verify a generated asset's real format, size and dimensions |
+| `baton setup [--install-mcp]` | Detect CLIs, write `~/.baton/config.yaml`, optionally register MCP |
+| `baton demo` · `baton serve` | Zero-key demo · local dashboard |
+| `baton mcp --repo .` | MCP server for IDE chats |
+| `baton init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | Low-level orchestration primitives |
+| `baton report` · `tree` · `metrics` | Progress, token ledger, efficiency trend |
+| `baton prune` · `escalate` · `config` · `doctor` · `session` | Control, escalation, configuration, diagnostics |
+
+Run `baton --help` for the command list or `baton spawn --help` for a command’s flags. For baselines, see [pytest-gate](troubleshooting.md). For monitoring, see [daemon](handoff.md).
+
+## Chat commands
+
+| Type | What happens |
+| --- | --- |
+| `/pool` | Numbered list of every AI you can use, with live status |
+| `/swap 3` | Switch the lead to row #3 of `/pool` (add `fast` / `balanced` / `deep` / `extreme` to set thinking depth) |
+| `/tree` · `/report` | See progress, files changed, and tokens spent per model |
+| `/finalize` | Merge the verified result and clean up this run's merged worktrees and temporary branches |
+
+`baton tree` groups children under each parent. Both `baton tree --json` and the chat command `/tree` retain the original JSON order.
+
+## Finalization and cleanup
+
+Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
+
+`finalize` replays merged workers' verification commands in merge order in a separate checkout, running each distinct command once. Add a combined check with `baton finalize --verify-cmd "python -m pytest -q"`. Use repeatable commands with available dependencies and no publishing side effects. Diverging branches require a verification command. Failed checks leave the target branch and task worktrees in place. A fast-forward without configured checks still performs Git checks only.

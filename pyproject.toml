@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "baton-ai"
-version = "0.17.0"
+version = "0.18.0"
 description = "Vendor-Agnostic Multi-Agent Quota Router & Git Worktree Transaction Engine"
 readme = "README.md"
 license = {text = "MIT"}
