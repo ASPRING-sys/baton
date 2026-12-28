@@ -192,18 +192,6 @@ _CLI_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "DeepSeek DSH NEXT CLI",
     ),
     (
-        "dsh_pro",
-        (
-            "dsh_pro",
-            "dsh-pro",
-            "dsh_pro.cmd",
-            "dsh-pro.cmd",
-            "dsh_pro.exe",
-            "dsh-pro.exe",
-        ),
-        "DeepSeek V4 Pro CLI profile",
-    ),
-    (
         "gemini",
         ("gemini", "gemini.cmd", "gemini.exe", "gemini.bat", "gemini.ps1"),
         "Google Gemini CLI",
@@ -251,18 +239,6 @@ _DESKTOP_SPECS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "cursor",
         ("Cursor.exe", "cursor.exe", "cursor", "Cursor"),
         "Cursor desktop harness",
-    ),
-    (
-        "dsh_next",
-        (
-            "DSH NEXT.exe",
-            "dsh next.exe",
-            "dsh_next",
-            "dsh-next",
-            "dsh_next.exe",
-            "dsh-next.exe",
-        ),
-        "DeepSeek DSH NEXT desktop harness",
     ),
 )
 
@@ -353,9 +329,7 @@ def _registry_keywords(app_name: str) -> tuple[str, ...]:
         return ("antigravity",)
     if app_name == "cursor":
         return ("cursor",)
-    if app_name == "dsh_next":
-        return ("dsh next", "dsh_next", "dsh-next")
-    if app_name in ("dsh", "dsh_pro"):
+    if app_name == "dsh":
         return ("dsh next", "deepseek harness", "deepseek dsh")
     # Do not match pure CLI tools (gemini/claude/codex/qwen/kimi/opencode) against
     # Windows Uninstall registry entries, which may point to unrelated desktop GUIs.
@@ -450,7 +424,7 @@ def discover_local_ecosystem(
             known_candidates.extend(
                 [appdata / "npm" / "codex.cmd", appdata / "npm" / "codex"]
             )
-        if app_name in ("dsh", "dsh_pro", "dsh_next"):
+        if app_name == "dsh":
             known_candidates.append(Path(r"D:\DSH\DSH NEXT\DSH NEXT.exe"))
             if localappdata is not None:
                 known_candidates.append(
@@ -488,7 +462,6 @@ def discover_local_ecosystem(
             bundle_specs = {
                 "antigravity": ("Antigravity", "Antigravity"),
                 "cursor": ("Cursor", "Cursor"),
-                "dsh_next": ("DSH NEXT", "DSH NEXT"),
             }
             if app_name in bundle_specs:
                 bundle_name, binary_name = bundle_specs[app_name]
@@ -568,58 +541,6 @@ def discover_local_ecosystem(
     desktop_apps: list[DiscoveredApp] = [
         detect(name, "desktop_harness", aliases, notes)
         for name, aliases, notes in _DESKTOP_SPECS
-    ]
-
-    cli_by_name = {app.name: app for app in cli_apps}
-    desktop_by_name = {app.name: app for app in desktop_apps}
-
-    # DSH NEXT provides both the `dsh` and `dsh_pro` routing profiles.
-    dsh_app = cli_by_name["dsh"]
-    dsh_pro_app = cli_by_name["dsh_pro"]
-    dsh_next_app = desktop_by_name["dsh_next"]
-    if dsh_app.installed and not dsh_pro_app.installed:
-        cli_by_name["dsh_pro"] = DiscoveredApp(
-            name="dsh_pro",
-            category="cli_provider",
-            installed=True,
-            executable=dsh_app.executable,
-            source=dsh_app.source,
-            notes="DeepSeek V4 Pro profile available through the DSH CLI",
-        )
-    elif dsh_pro_app.installed and not dsh_app.installed:
-        cli_by_name["dsh"] = DiscoveredApp(
-            name="dsh",
-            category="cli_provider",
-            installed=True,
-            executable=dsh_pro_app.executable,
-            source=dsh_pro_app.source,
-            notes="DeepSeek DSH profile available through the DSH Pro CLI",
-        )
-    if dsh_next_app.installed:
-        if not cli_by_name["dsh"].installed:
-            cli_by_name["dsh"] = DiscoveredApp(
-                name="dsh",
-                category="cli_provider",
-                installed=True,
-                executable=dsh_next_app.executable,
-                source=f"desktop:{dsh_next_app.source}",
-                notes="DeepSeek DSH CLI shares the installed DSH NEXT desktop binary",
-            )
-        if not cli_by_name["dsh_pro"].installed:
-            cli_by_name["dsh_pro"] = DiscoveredApp(
-                name="dsh_pro",
-                category="cli_provider",
-                installed=True,
-                executable=dsh_next_app.executable,
-                source=f"desktop:{dsh_next_app.source}",
-                notes="DeepSeek V4 Pro shares the installed DSH NEXT desktop binary",
-            )
-
-    cli_apps = [
-        cli_by_name[name] for name, _aliases, _notes in _CLI_SPECS
-    ]
-    desktop_apps = [
-        desktop_by_name[name] for name, _aliases, _notes in _DESKTOP_SPECS
     ]
 
     return {
