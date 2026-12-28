@@ -215,7 +215,7 @@ def ensure_release(slug: str, tag: str, head: str) -> None:
         ref_response = _request(
             client,
             "GET",
-            f"/repos/{slug}/git/refs/tags/{encoded_tag}",
+            f"/repos/{slug}/git/ref/tags/{encoded_tag}",
         )
         if ref_response.status_code != 200:
             raise RuntimeError(

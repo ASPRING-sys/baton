@@ -142,7 +142,7 @@ def _tag_ref_handler(requests, *, object_type="commit", sha=HEAD, peel_sha=HEAD)
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.method == "GET" and request.url.path.endswith(
-            f"/git/refs/tags/{TAG}"
+            f"/git/ref/tags/{TAG}"
         ):
             return httpx.Response(
                 200,
@@ -228,7 +228,7 @@ class TestEnsureRelease:
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
-            if request.url.path.endswith(f"/git/refs/tags/{TAG}"):
+            if request.url.path.endswith(f"/git/ref/tags/{TAG}"):
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -319,7 +319,7 @@ class TestEnsureRelease:
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -334,7 +334,7 @@ class TestEnsureRelease:
         _install_token(monkeypatch)
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -350,7 +350,7 @@ class TestEnsureRelease:
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -365,7 +365,7 @@ class TestEnsureRelease:
         _install_token(monkeypatch)
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -381,7 +381,7 @@ class TestEnsureRelease:
         _install_token(monkeypatch)
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -397,7 +397,7 @@ class TestEnsureRelease:
         _install_token(monkeypatch)
 
         def handler(request: httpx.Request) -> httpx.Response:
-            if "/git/refs/tags/" in request.url.path:
+            if "/git/ref/tags/" in request.url.path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )
@@ -430,7 +430,7 @@ class TestEnsureRelease:
 
         def handler(request: httpx.Request) -> httpx.Response:
             requests.append(request)
-            if b"/git/refs/tags/release%2F1.0" in request.url.raw_path:
+            if b"/git/ref/tags/release%2F1.0" in request.url.raw_path:
                 return httpx.Response(
                     200, json={"object": {"type": "commit", "sha": HEAD}}
                 )

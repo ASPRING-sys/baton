@@ -81,6 +81,7 @@ description: Chat-First 总负责人薄协议。当用户在任意本地项目�
      - **Token 效率指标与跨版本趋势对比**（`Workflow Efficiency Trend`，验证“越用越省”飞轮效果）；
      - 明确询问用户是否确认执行 `baton finalize` 合入主分支。
    - **仅在用户明确确认后**，执行 `baton finalize --repo .` 将已验收的 `root/buffer` 合入主分支。成功后默认清理本次已合入的工作树及临时分支。用户要求保留时加 `--keep-worktrees`。如返回 `cleanup_warnings`，说明哪些节点未完全清理。
+   - 收尾交接：用 `baton finalize --detach` 让后台负责验证、合入和清理。若用户还明确授权了打标、推送或创建 GitHub Release，在同一条 finalize 命令上按授权加 `--tag <名称>`、`--push`、`--release`（最后一项需前两项）。不得从版本号推定发布授权。宿主中断后先用 `baton report --run-id <id> --json` 查 delivery，运行中只等待；已合入但交付中断时用 `baton finalize --run-id <id> --resume-delivery` 核对并续办，禁止重新合入。
 """.replace("{heavy_target}", default_target("heavy"))
 
 _HARNESS_SUBDIRS: tuple[str, ...] = (".agents", ".claude", ".codex")

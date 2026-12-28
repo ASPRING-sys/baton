@@ -55,7 +55,7 @@ from baton.models import (
 from baton.store import InvariantViolationError
 from baton.supervisor.runner import TreeRuntime
 from baton.setup_installer import install_root_skill
-from baton.worktree import GitWorktreeError, GitWorktreeManager
+from baton.worktree import GitWorktreeManager
 
 _ORIGINAL_REGISTER_ANTIGRAVITY_MCP = register_antigravity_mcp
 
@@ -1274,8 +1274,20 @@ def cmd_finalize(args: argparse.Namespace) -> int:
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
     try:
-        res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
-    except GitWorktreeError as exc:
+        if args.resume_delivery or args.tag is not None or args.push or args.release or args.detach:
+            from baton import delivery
+
+            if args.resume_delivery:
+                if (not args.run_id or args.tag is not None or args.push or args.release
+                        or args.verify_cmd or not args.cleanup or args.detach):
+                    raise ValueError("Use --resume-delivery with --run-id and no new delivery options")
+                state = delivery.execute(rt, run_id)
+            else:
+                state = delivery.start(rt, run_id, args)
+            res = {**state["result"], "delivery": state["step"]}
+        else:
+            res = rt.finalize_run_to_base(run_id, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
+    except (ValueError, RuntimeError) as exc:
         raise SystemExit(str(exc)) from exc
     print(json.dumps({"run_id": run_id, **res}, indent=2, ensure_ascii=False))
     return 0
@@ -1394,6 +1406,8 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     warnings = rt.store.usage_warnings(run_id)
     repairs = rt.recovery_actions(run_id)
+    from baton.delivery import status as delivery_status
+    delivery = delivery_status(rt, run_id)
     if args.json:
         report_payload: dict[str, object] = {
             "run_id": run_id,
@@ -1401,6 +1415,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             "base_branch": base_branch,
             "commits_ahead": commits_ahead,
             "ready_to_finalize": ready_to_finalize,
+            "delivery": delivery or None,
             "root_agent": root_node.model.value if root_node else None,
             "repairs": repairs,
             "usage_warnings": warnings,
@@ -1568,6 +1583,12 @@ def cmd_report(args: argparse.Namespace) -> int:
             )
 
     lines.append("")
+    if delivery:
+        lines.append(f"**Delivery**: {delivery['step']} (worker running: {delivery['running']})")
+        if delivery.get("failure"):
+            lines.append(f"Failed at {delivery['failure']} ({delivery['error']}).")
+        if not delivery['running'] and delivery['step'] != 'completed' and root_node and root_node.status == NodeStatus.COMPLETED:
+            lines.append(f"Reconcile approved steps with `baton finalize --run-id {run_id} --resume-delivery`.")
     if root_node is not None and root_node.status == NodeStatus.COMPLETED:
         lines.append(f"**Finalize Status**: Already finalized onto `{base_branch}`.")
     elif ready_to_finalize:
@@ -1922,6 +1943,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_fin.add_argument("--repo", type=Path, default=Path.cwd())
     p_fin.add_argument("--run-id", default=None)
     p_fin.add_argument("--verify-cmd", help="Additional test command for the final combined commit")
+    p_fin.add_argument("--detach", action="store_true",
+                       help="Run finalize in an independent worker and wait for its result")
+    p_fin.add_argument("--tag", help="Authorize an annotated local tag on the verified commit")
+    p_fin.add_argument("--push", action="store_true",
+                       help="Authorize pushing the verified base branch and selected tag to origin")
+    p_fin.add_argument("--release", action="store_true",
+                       help="Authorize a GitHub Release with generated notes (requires --tag and --push)")
+    p_fin.add_argument("--resume-delivery", action="store_true",
+                       help="Reconcile only the authorized post-merge steps for --run-id")
     cleanup = p_fin.add_mutually_exclusive_group()
     cleanup.add_argument(
         "--keep-worktrees", dest="cleanup", action="store_false",

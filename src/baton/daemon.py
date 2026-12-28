@@ -169,8 +169,11 @@ class Monitor:
         service = state(self)
         session = load_active_session(self.repo)
         from baton.commander import commander_journal_path
+        from baton.delivery import status as delivery_status
+        from baton.supervisor.runner import TreeRuntime
 
         return {"running": self.lock.locked(), "latest": latest, "last": last,
+                "delivery": delivery_status(TreeRuntime(self.repo), self.run_id) or None,
                 "journal": str(commander_journal_path(self.repo, self.run_id)),
                 "service": service, "last_action": action, "stop_requested": self.stop.exists(),
                 "root_agent": session.root_agent.value if session and session.run_id == self.run_id else None,

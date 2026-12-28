@@ -129,10 +129,16 @@ class Relay:
 
     def watch(self) -> None:
         previous = None
-        while self.current():
-            decision, snapshot = self.observe()
+        while not self.m.stop.exists() and time.monotonic() < self.deadline:
+            # Finalization clears the active session and removes the Root checkout.
+            # A matching approved delivery can still be running at that point.
+            if self.opts["takeover"] and self._watch_delivery():
+                return
             if not self.current():
                 return
+            decision, snapshot = self.observe()
+            if not self.current():
+                continue
             self.m.record("sample", decision=decision, **snapshot)
             if decision in ("finished", "turn_changed"):
                 return
@@ -150,6 +156,42 @@ class Relay:
             wake = min(self.deadline, time.monotonic() + self.opts["interval"])
             while time.monotonic() < wake and not self.m.stop.exists():
                 time.sleep(min(1, max(0, wake - time.monotonic())))
+
+    def _watch_delivery(self) -> bool:
+        """Wait out a live writer. Only reconcile a verified, orphaned plan."""
+        from baton import delivery
+
+        waiting = False
+        while not self.m.stop.exists() and time.monotonic() < self.deadline:
+            state = delivery.status(self.rt, self.rid)
+            if (not state or state["owner"] != self.owner.value
+                    or state["generation"] != self.generation):
+                return False
+            if state["step"] in ("completed", "failed"):
+                if state.get("failure") == "finalize":
+                    return False
+                self.m.record("delivery_" + state["step"], delivery_id=state["id"])
+                return True
+            if state["running"]:
+                if not waiting:
+                    self.m.record("delivery_wait", delivery_id=state["id"])
+                    waiting = True
+                time.sleep(0.25)
+                continue
+            if load_active_session(self.m.repo):
+                self.m.record("delivery_held", reason="session_active")
+                return True
+            # Fixed steps already have explicit authorization. No new model or
+            # quota probe is needed to replace a crashed delivery worker.
+            self.m.record("delivery_takeover", delivery_id=state["id"])
+            try:
+                delivery.execute(self.rt, self.rid, expected=state["id"])
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.m.record("delivery_held", reason=type(exc).__name__)
+            else:
+                self.m.record("delivery_completed", delivery_id=state["id"])
+            return True
+        return True
 
     def _claim(self, reason: str, session: CommanderSession, target: ModelKind) -> str:
         """Check out-of-process workers under the same lock order as normal merges."""
