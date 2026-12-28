@@ -198,3 +198,24 @@ def test_one_table_for_code_and_media_without_cross_dispatch(tmp_path):
         resolve_target("local/picture", loaded)
     with pytest.raises(ValueError, match="Duplicate registration"):
         GlobalConfig(profiles=loaded.profiles, media_providers=loaded.media_providers)
+
+def test_cli_mcp_share_public_doctor_and_run_report(repo, registry, monkeypatch, capsys):
+    from baton import cli, discovery
+    from baton.mcp_server import BatonMCPServer
+
+    monkeypatch.setattr(discovery, "discover_local_ecosystem", lambda **_: {})
+    rid = TreeRuntime(repo).init_run(goal="compare reports", root_agent=ModelKind.CODEX).run_id
+    server = BatonMCPServer(repo)
+    capsys.readouterr()
+    assert cli.cmd_doctor(repo) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert server._tool_doctor() == info
+    assert info["active_session"] == {"run_id": rid, "root_agent": "codex"}
+    assert "never-display" not in json.dumps(info)
+    assert {"command", "env"}.isdisjoint(info["global_config"]["profiles"]["local/small"])
+
+    assert cli.main(["report", "--repo", str(repo), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload.pop("review_nodes") == {}
+    assert not payload["ready_to_finalize"]
+    assert server._tool_report({"run_id": rid}) == payload

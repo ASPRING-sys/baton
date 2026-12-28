@@ -51,27 +51,13 @@ from baton.models import (
     WriteMode,
     validate_node_id_str,
 )
-from baton.store import InvariantViolationError
+from baton.reports import RunReport, doctor_report
+from baton.store import InvariantViolationError, RunNotFoundError
 from baton.supervisor.runner import TreeRuntime
 from baton.setup_installer import sync_root_skills
 from baton.worktree import GitWorktreeManager
 
 _ORIGINAL_REGISTER_ANTIGRAVITY_MCP = register_antigravity_mcp
-
-
-def _check_cmd(cmd: list[str]) -> str:
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        out = (proc.stdout or proc.stderr).strip().splitlines()
-        return out[0] if out else f"exit={proc.returncode}"
-    except Exception as exc:  # pragma: no cover
-        return f"unavailable ({exc})"
 
 
 def _resolve_run_id(repo: Path, explicit_run_id: str | None) -> str:
@@ -735,41 +721,7 @@ def cmd_generate(args: argparse.Namespace) -> int:
 
 
 def cmd_doctor(repo: Path) -> int:
-    home = Path.home()
-    skills_root = home / ".agents" / "skills"
-    cfg, cfg_path = ensure_global_config()
-    adapter_info = detect_local_adapters(cfg)
-
-    report = {
-        "baton_version": __version__,
-        "repo": str(repo.resolve()),
-        "is_git_repo": (repo.resolve() / ".git").exists(),
-        "python": sys.version.split()[0],
-        "git": _check_cmd(["git", "--version"]),
-        "node": _check_cmd(["node", "--version"]) if shutil.which("node") else "not found",
-        "global_config_path": str(cfg_path),
-        "global_config": cfg.public_config(),
-        "shared_skills_dir": {
-            "path": str(skills_root),
-            "exists": skills_root.is_dir(),
-            "installed": sorted(p.name for p in skills_root.iterdir() if p.is_dir())
-            if skills_root.is_dir()
-            else [],
-        },
-        "adapters_detected": adapter_info["detected"],
-        "profiles": adapter_info.get("profiles", []),
-        "available_models": adapter_info["available_models"],
-        "disabled_by_config": adapter_info["disabled_by_config"],
-        "recommended_routing": adapter_info["recommended_routing"],
-        "active_session": None,
-    }
-    session = load_active_session(repo)
-    if session is not None:
-        report["active_session"] = {
-            "run_id": session.run_id,
-            "root_agent": session.root_agent.value,
-        }
-
+    report = doctor_report(repo)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0
 
@@ -1274,18 +1226,11 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
-    meta = rt.store.get_run_meta(run_id)
-    if meta is None:
-        raise SystemExit(f"Run {run_id!r} not found")
-
-    nodes = rt.store.list_nodes(run_id)
-    handoffs = rt.store.list_handoffs(run_id)
-    ho_by_node: dict[str, list[str]] = {}
-    for ho in handoffs:
-        ho_by_node.setdefault(ho.node_id, []).append(
-            f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
-        )
-    metrics = rt.get_run_metrics(run_id)
+    try:
+        report = RunReport(rt, run_id)
+    except RunNotFoundError as exc:
+        raise SystemExit(str(exc)) from exc
+    metrics = report.metrics
     cost_estimate = estimate_run_costs(metrics, rates) if rates is not None else None
     review_nodes = {
         rec.node_id: rec.accepted_lines_changed
@@ -1293,118 +1238,41 @@ def cmd_report(args: argparse.Namespace) -> int:
         if rec.outcome == "ACCEPTED" and not rec.is_root
         and rec.accepted_lines_changed >= args.review_lines
     }
-    trend = rt.get_version_trend()
-
-    # Check unresolved escalations
-    with rt.store._read_conn() as conn:
-        esc_rows = conn.execute(
-            """
-            SELECT event_type, payload_json
-            FROM events
-            WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
-            ORDER BY seq ASC
-            """,
-            (run_id,),
-        ).fetchall()
-    resolved_eids: set[str] = set()
-    recorded_escs: list[dict[str, object]] = []
-    for row in esc_rows:
-        payload = json.loads(row["payload_json"])
-        if row["event_type"] == "ESCALATION_RESOLVED":
-            eid = payload.get("event_id")
-            if isinstance(eid, str):
-                resolved_eids.add(eid)
-        else:
-            recorded_escs.append(payload.get("escalation", {}))
-    pending_escs = [e for e in recorded_escs if e.get("severity") != "L0" and e.get("event_id") not in resolved_eids]
-
-    # Collect diff stat of root/buffer ahead of base_branch
-    base_branch = str(meta["base_branch"])
-    root_node = nodes.get("root")
-    diff_stat = ""
-    commits_ahead = 0
-    if root_node and root_node.buffer_branch:
-        cnt_proc = subprocess.run(
-            ["git", "rev-list", "--count", f"{base_branch}..{root_node.buffer_branch}"],
-            cwd=str(rt.repo_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        if cnt_proc.returncode == 0:
-            commits_ahead = int((cnt_proc.stdout or "0").strip() or "0")
-        stat_proc = subprocess.run(
-            ["git", "diff", "--stat", f"{base_branch}...{root_node.buffer_branch}", "--"],
-            cwd=str(rt.repo_root),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-        )
-        if stat_proc.returncode == 0:
-            diff_stat = (stat_proc.stdout or "").strip()
-
-    active_children = [
-        n.node_id
-        for n in nodes.values()
-        if n.node_id != "root"
-        and (n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED) or rt.has_worker(run_id, n.node_id))
-    ]
-    ready_to_finalize = (
-        commits_ahead > 0
-        and not active_children
-        and not pending_escs
-        and root_node is not None
-        and root_node.status == NodeStatus.RUNNING
-        and not root_node.terminating
-        and not rt.has_worker(run_id, "root")
-        and not rt.store.pending_merges(run_id)
-    )
-
-    warnings = rt.store.usage_warnings(run_id)
-    repairs = rt.recovery_actions(run_id)
-    delivery = rt.delivery_status(run_id)
     if args.json:
-        report_payload: dict[str, object] = {
-            "run_id": run_id,
-            "workflow_version": meta["workflow_version"],
-            "base_branch": base_branch,
-            "commits_ahead": commits_ahead,
-            "ready_to_finalize": ready_to_finalize,
-            "delivery": delivery or None,
-            "root_agent": root_node.model.value if root_node else None,
-            "repairs": repairs,
-            "usage_warnings": warnings,
-            "review_nodes": review_nodes,
-            "active_children": active_children,
-            "pending_escalations": pending_escs,
-            "diff_stat": diff_stat,
-            "root_usage_recorded": "root" in metrics.by_node,
-            "metrics": metrics.model_dump(mode="json"),
-            "version_trend": trend,
-        }
+        data = report.as_dict()
+        data["review_nodes"] = review_nodes
         if cost_estimate is not None:
-            report_payload["cost_estimate"] = cost_estimate.model_dump(mode="json")
-        print(
-            json.dumps(
-                report_payload,
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
+            data["cost_estimate"] = cost_estimate.model_dump(mode="json")
+        print(json.dumps(data, indent=2, ensure_ascii=False))
         return 0
 
+    nodes = report.nodes
+    root_node = nodes.get("root")
+    data = report.data
+    base_branch = data["base_branch"]
+    commits_ahead = data["commits_ahead"]
+    pending_escs = data["pending_escalations"]
+    active_children = data["active_children"]
+    warnings = data["usage_warnings"]
+    trend = data["version_trend"]
+    diff_stat = data["diff_stat"]
+    delivery = data["delivery"]
+    handoffs = rt.store.list_handoffs(run_id)
+    ho_by_node: dict[str, list[str]] = {}
+    for ho in handoffs:
+        ho_by_node.setdefault(ho.node_id, []).append(
+            f"{ho.from_model.value}->{ho.to_model.value}({ho.reason.value})"
+        )
+
     lines: list[str] = [
-        f"## Baton Run Report · `{run_id}` ({meta['workflow_version']})",
+        f"## Baton Run Report · `{run_id}` ({data['workflow_version']})",
         f"- **Base Branch**: `{base_branch}` | **Commits Ahead in `root/buffer`**: `{commits_ahead}`",
         "- Root usage is absent. Totals cover recorded workers only." if "root" not in metrics.by_node else "- Root usage recorded.",
         f"- **Total Tokens**: `{metrics.total_tokens:,}` tok (Wasted: `{metrics.wasted_tokens:,}` | Measured Coverage: `{_fmt_pct(metrics.measured_token_coverage)}`)",
     ]
     if root_node:
         lines.append(f"- Current Root: `{root_node.model.value}`")
-    for repair in repairs:
+    for repair in data["repairs"]:
         lines.append(f"- Failed verification ({repair['node_id']}). After repair: `{repair['after_repair']}`")
     for warning in warnings:
         details = " ".join(filter(None, (warning["usage"], warning["guard"])))
@@ -1550,7 +1418,7 @@ def cmd_report(args: argparse.Namespace) -> int:
             lines.append(f"Reconcile approved steps with `baton finalize --run-id {run_id} --resume-delivery`.")
     if root_node is not None and root_node.status == NodeStatus.COMPLETED:
         lines.append(f"**Finalize Status**: Already finalized onto `{base_branch}`.")
-    elif ready_to_finalize:
+    elif data["ready_to_finalize"]:
         lines.append(
             f"**Finalize Status**: Ready — ask user for confirmation, then run `baton finalize --run-id {run_id}`."
         )

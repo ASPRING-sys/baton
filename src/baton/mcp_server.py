@@ -8,18 +8,13 @@ third-party MCP SDK dependency (pure Python standard library).
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, TextIO
 
 from baton import __version__
-from baton.config import (
-    detect_local_adapters,
-    ensure_global_config,
-    load_global_config,
-)
+from baton.config import load_global_config
+from baton.reports import RunReport, doctor_report
 from baton.handshake import load_active_session
 from baton.catalog import resolve_target
 from baton.models import (
@@ -28,28 +23,12 @@ from baton.models import (
     HandoffReason,
     NodeContract,
     NodeRole,
-    NodeStatus,
     WriteMode,
 )
 from baton.supervisor.runner import TreeRuntime
 from baton.worktree import GitWorktreeManager
 
 PROTOCOL_VERSION = "2024-11-05"
-
-
-def _check_cmd(cmd: list[str]) -> str:
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        out = (proc.stdout or proc.stderr).strip().splitlines()
-        return out[0] if out else f"exit={proc.returncode}"
-    except Exception as exc:  # pragma: no cover
-        return f"unavailable ({exc})"
 
 
 def _as_list(value: Any) -> list[str]:
@@ -415,42 +394,7 @@ class BatonMCPServer:
         return session.run_id
 
     def _tool_doctor(self) -> dict[str, Any]:
-        home = Path.home()
-        skills_root = home / ".agents" / "skills"
-        cfg, cfg_path = ensure_global_config()
-        adapter_info = detect_local_adapters(cfg)
-        report: dict[str, Any] = {
-            "baton_version": __version__,
-            "repo": str(self.repo_root),
-            "is_git_repo": (self.repo_root / ".git").exists(),
-            "python": sys.version.split()[0],
-            "git": _check_cmd(["git", "--version"]),
-            "node": _check_cmd(["node", "--version"]) if shutil.which("node") else "not found",
-            "global_config_path": str(cfg_path),
-            "global_config": cfg.model_dump(mode="json"),
-            "shared_skills_dir": {
-                "path": str(skills_root),
-                "exists": skills_root.is_dir(),
-                "installed": (
-                    sorted(p.name for p in skills_root.iterdir() if p.is_dir())
-                    if skills_root.is_dir()
-                    else []
-                ),
-            },
-            "adapters_detected": adapter_info["detected"],
-            "available_models": adapter_info["available_models"],
-            "disabled_by_config": adapter_info["disabled_by_config"],
-            "recommended_routing": adapter_info["recommended_routing"],
-            "active_session": None,
-        }
-        session = load_active_session(self.repo_root)
-        if session is not None:
-            report["active_session"] = {
-                "run_id": session.run_id,
-                "root_agent": session.root_agent.value,
-                "runtime_url": session.runtime_url,
-            }
-        return report
+        return doctor_report(self.repo_root)
 
     def _tool_init_run(self, args: dict[str, Any]) -> dict[str, Any]:
         from baton.auto_monitor import arm_init_monitor, build_mcp_monitor_args
@@ -590,98 +534,8 @@ class BatonMCPServer:
         return result
 
     def _tool_report(self, args: dict[str, Any]) -> dict[str, Any]:
-        rt = TreeRuntime(self.repo_root)
         run_id = self._resolve_run_id(args.get("run_id"))
-        meta = rt.store.get_run_meta(run_id)
-        if meta is None:
-            raise RuntimeError(f"Run {run_id!r} not found")
-
-        nodes = rt.store.list_nodes(run_id)
-        metrics = rt.get_run_metrics(run_id)
-        trend = rt.get_version_trend()
-
-        with rt.store._read_conn() as conn:
-            esc_rows = conn.execute(
-                """
-                SELECT event_type, payload_json
-                FROM events
-                WHERE run_id = ? AND event_type IN ('ESCALATION_RECORDED', 'ESCALATION_RESOLVED')
-                ORDER BY seq ASC
-                """,
-                (run_id,),
-            ).fetchall()
-        resolved_eids: set[str] = set()
-        recorded_escs: list[dict[str, Any]] = []
-        for row in esc_rows:
-            payload = json.loads(row["payload_json"])
-            if row["event_type"] == "ESCALATION_RESOLVED":
-                eid = payload.get("event_id")
-                if isinstance(eid, str):
-                    resolved_eids.add(eid)
-            else:
-                recorded_escs.append(payload.get("escalation", {}))
-        pending_escs = [e for e in recorded_escs if e.get("severity") != "L0" and e.get("event_id") not in resolved_eids]
-
-        base_branch = str(meta["base_branch"])
-        root_node = nodes.get("root")
-        diff_stat = ""
-        commits_ahead = 0
-        if root_node and root_node.buffer_branch:
-            cnt_proc = subprocess.run(
-                ["git", "rev-list", "--count", f"{base_branch}..{root_node.buffer_branch}"],
-                cwd=str(rt.repo_root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            if cnt_proc.returncode == 0:
-                commits_ahead = int((cnt_proc.stdout or "0").strip() or "0")
-            stat_proc = subprocess.run(
-                ["git", "diff", "--stat", f"{base_branch}...{root_node.buffer_branch}", "--"],
-                cwd=str(rt.repo_root),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            )
-            if stat_proc.returncode == 0:
-                diff_stat = (stat_proc.stdout or "").strip()
-
-        active_children = [
-            n.node_id
-            for n in nodes.values()
-            if n.node_id != "root"
-            and (n.status not in (NodeStatus.COMPLETED, NodeStatus.CANCELLED) or rt.has_worker(run_id, n.node_id))
-        ]
-        ready_to_finalize = (
-            commits_ahead > 0
-            and not active_children
-            and not pending_escs
-            and root_node is not None
-            and root_node.status == NodeStatus.RUNNING
-            and not root_node.terminating
-            and not rt.has_worker(run_id, "root")
-            and not rt.store.pending_merges(run_id)
-        )
-        return {
-            "run_id": run_id,
-            "workflow_version": meta["workflow_version"],
-            "base_branch": base_branch,
-            "commits_ahead": commits_ahead,
-            "ready_to_finalize": ready_to_finalize,
-            "delivery": rt.delivery_status(run_id) or None,
-            "root_agent": root_node.model.value if root_node else None,
-            "repairs": rt.recovery_actions(run_id),
-            "usage_warnings": rt.store.usage_warnings(run_id),
-            "active_children": active_children,
-            "pending_escalations": pending_escs,
-            "diff_stat": diff_stat,
-            "root_usage_recorded": "root" in metrics.by_node,
-            "metrics": metrics.model_dump(mode="json"),
-            "version_trend": trend,
-        }
+        return RunReport(TreeRuntime(self.repo_root), run_id).as_dict()
 
     def _tool_prune(self, args: dict[str, Any]) -> dict[str, Any]:
         target_node_id = args.get("target_node_id")
