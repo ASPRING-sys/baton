@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import time
 import uuid
 
 from baton import daemon
@@ -81,26 +80,42 @@ def _eligible(rt, rid, current, targets, snapshot, attempted):
     )
 
 
+_RETRYABLE = ("busy", "writer_unconfirmed", "buffer_changed")
+
+
 class Relay:
     def __init__(self, monitor: daemon.Monitor, options: dict):
-        self.m = monitor
-        self.opts = options
-        self.rt = TreeRuntime(monitor.repo)
-        self.rid = monitor.run_id
+        self.m, self.opts = monitor, options
+        self.rt, self.rid = TreeRuntime(monitor.repo), monitor.run_id
         self.owner = ModelKind(options["owner"])
-        self.generation = options["generation"]
-        self.deadline = time.monotonic() + options["duration"]
+        root = None if "generation" in options else self.rt.store.get_node(self.rid, "root")
+        self.generation = options.get("generation", root.retry_count if root else -1)
+        self._initial_generation = self.generation
+        duration = options.get("duration")
+        self.deadline = options.get(
+            "deadline", float("inf") if duration is None else daemon.time.monotonic() + duration
+        )
         self.attempted = {self.owner}
         self.targets = [ModelKind(x) for x in options["targets"]]
 
-    def current(self) -> bool:
-        if self.m.stop.exists() or time.monotonic() >= self.deadline:
-            return False
+    def same_owner(self) -> bool:
         session = load_active_session(self.m.repo)
         root = self.rt.store.get_node(self.rid, "root")
         return bool(session and session.run_id == self.rid and session.root_agent == self.owner
-                    and root and root.model == self.owner and root.retry_count == self.generation
-                    and root.status == NodeStatus.RUNNING and not root.terminating)
+                    and root and root.model == self.owner and root.retry_count == self.generation)
+
+    def _inactive_reason(self) -> str | None:
+        if self.m.stop.exists():
+            return "stopped"
+        if daemon.time.monotonic() >= self.deadline:
+            return "expired"
+        if not self.same_owner():
+            return "root_changed"
+        root = self.rt.store.get_node(self.rid, "root")
+        return "root_not_running" if not root or root.status != NodeStatus.RUNNING or root.terminating else None
+
+    def current(self) -> bool:
+        return self._inactive_reason() is None
 
     def _snapshot(self, thread: str | None) -> dict:
         providers = set()
@@ -133,7 +148,7 @@ class Relay:
 
     def watch(self) -> None:
         previous = None
-        while not self.m.stop.exists() and time.monotonic() < self.deadline:
+        while not self.m.stop.exists() and daemon.time.monotonic() < self.deadline:
             # Finalization clears the active session and removes the Root checkout.
             # A matching approved delivery can still be running at that point.
             if self.opts["takeover"] and self._watch_delivery():
@@ -149,24 +164,19 @@ class Relay:
             if self.opts["takeover"] and decision in ("host_exited", "quota_exhausted"):
                 # Host exit is kernel evidence. A quota failure needs consecutive observations.
                 if decision == "host_exited" or not self.opts["turn_id"] or previous == decision:
-                    lock = self.rt._commander_lease(self.rid)
-                    if lock.acquire(blocking=False):
-                        try:
-                            if self.takeover(decision, snapshot, confirmed=True) != "retry":
-                                return
-                        finally:
-                            lock.release()
+                    if self.takeover(decision, snapshot, confirmed=True) != "retry":
+                        return
             previous = decision
-            wake = min(self.deadline, time.monotonic() + self.opts["interval"])
-            while time.monotonic() < wake and not self.m.stop.exists():
-                time.sleep(min(1, max(0, wake - time.monotonic())))
+            wake = min(self.deadline, daemon.time.monotonic() + self.opts["interval"])
+            while daemon.time.monotonic() < wake and not self.m.stop.exists():
+                daemon.time.sleep(min(1, max(0, wake - daemon.time.monotonic())))
 
     def _watch_delivery(self) -> bool:
         """Wait out a live writer. Only reconcile a verified, orphaned plan."""
         from baton import delivery
 
         waiting = False
-        while not self.m.stop.exists() and time.monotonic() < self.deadline:
+        while not self.m.stop.exists() and daemon.time.monotonic() < self.deadline:
             state = self.rt.delivery_status(self.rid)
             if (not state or state["owner"] != self.owner.value
                     or state["generation"] != self.generation):
@@ -175,7 +185,7 @@ class Relay:
                 if not waiting:
                     self.m.record("delivery_wait", delivery_id=state["id"])
                     waiting = True
-                time.sleep(0.25)
+                daemon.time.sleep(0.25)
                 continue
             if state["step"] in ("completed", "failed"):
                 if state.get("failure") == "finalize" and self.current():
@@ -203,7 +213,7 @@ class Relay:
         return True
 
     def _reconfirm(self, reason: str, dirty: bool) -> bool:
-        if self.generation != self.opts["generation"]:
+        if self.generation != self._initial_generation:
             # Our own successor CLI returned a terminal quota failure.
             return reason == "quota_exhausted"
         if not self.current() or self.observe()[0] != reason:
@@ -216,8 +226,17 @@ class Relay:
             ))
         return True
 
+    def _session(self, models: list[ModelKind]) -> CommanderSession:
+        from baton.cli import _invoke_commander_cli
+
+        session = CommanderSession(
+            self.rt, self.rid, available_models=models, max_failovers=0,
+            executor_fn=lambda m, e, p: _invoke_commander_cli(session, m, e, p, timeout_s=300),
+        )
+        return session
+
     def _claim(self, reason: str, session: CommanderSession, target: ModelKind,
-               *, confirmed: bool) -> str:
+               *, confirmed: bool, reconfirm=None, note: str | None = None) -> str:
         """Check out-of-process workers under the same lock order as normal merges."""
         rt, rid = self.rt, self.rid
         buf, run = rt._get_buffer_lock(rid, "root"), rt._get_run_lock(rid)
@@ -227,25 +246,29 @@ class Relay:
             if not run.acquire(blocking=False):
                 return "busy"
             try:
-                if not self.current():
-                    return "inactive"
-                if rt.store.pending_merges(rid) or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid)):
-                    return "busy"
-                root = rt.store.get_node(rid, "root")
-                hold = preflight(rt, rid, root, lambda: session._require_available(target),
-                                 (lambda dirty: self._reconfirm(reason, dirty)) if confirmed else None)
-                if hold:
-                    return hold
-                if not self.current():
-                    return "inactive"
-                if self.generation == self.opts["generation"] and self.opts["turn_id"]:
+                if state := self._inactive_reason():
+                    return state
+                if self.generation == self._initial_generation and self.opts.get("turn_id"):
                     # Same claim as foreground watch, including across daemon restarts.
                     key = self.opts["turn_id"]
                 else:
-                    ident = f"{self.generation}:{self.owner.value}:{self.opts['host_token']}"
+                    ident = f"{self.generation}:{self.owner.value}:{self.opts.get('host_token')}"
                     key = hashlib.sha256(ident.encode()).hexdigest()
+                claim = self.m.directory / f"{key}.claim"
+                if claim.exists():
+                    return "already_claimed"
+                if rt.store.pending_merges(rid) or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid)):
+                    return "busy"
+                root = rt.store.get_node(rid, "root")
+                check = (reconfirm or (lambda dirty: self._reconfirm(reason, dirty))) if confirmed else None
+                hold = preflight(rt, rid, root, lambda: session._require_available(target), check)
+                if state := self._inactive_reason():
+                    return state
+                if hold:
+                    return hold
+                claim.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    (self.m.directory / f"{key}.claim").touch(exist_ok=False)
+                    claim.touch(exist_ok=False)
                 except FileExistsError:
                     return "already_claimed"
                 self.m.record("handoff_requested", source=self.owner.value, target=target.value,
@@ -254,7 +277,7 @@ class Relay:
                     target, EffortLevel.LOW,
                     reason=(HandoffReason.HOST_EXITED if reason == "host_exited"
                             else HandoffReason.QUOTA_EXHAUSTED),
-                    note=f"Detached Baton daemon: {reason}",
+                    note=note or f"Detached Baton daemon: {reason}",
                 )
                 self.owner, self.generation = target, node.retry_count
                 self.attempted.add(target)
@@ -271,30 +294,67 @@ class Relay:
             buf.release()
 
     def takeover(self, reason: str, snapshot: dict, *, confirmed: bool = False) -> str:
-        from baton.cli import _invoke_commander_cli
+        lease = self.rt._commander_lease(self.rid)
+        if not lease.acquire(blocking=False):
+            self.m.record("handoff_held", reason="busy")
+            return "retry"
+        try:
+            # The daemon alone controls the fallback list. No wake-up probes or implicit retries.
+            while self.current():
+                choices = _eligible(self.rt, self.rid, self.owner, self.targets, snapshot, self.attempted)
+                if not choices:
+                    self.m.record("handoff_held", reason="no_successor")
+                    return "retry" if len(self.attempted) == 1 else "held"
+                session = self._session(choices)
+                claim = self._claim(reason, session, choices[0], confirmed=confirmed)
+                if claim != "claimed":
+                    self.m.record("handoff_held", reason=claim)
+                    return "retry" if claim in _RETRYABLE and len(self.attempted) == 1 else "held"
+                result = self._continue(session)
+                if result != "quota_exhausted":
+                    return result
+                reason, snapshot = result, self._snapshot(None)
+            return "inactive"
+        finally:
+            lease.release()
 
-        # The daemon alone controls the fallback list. No wake-up probes or implicit retries.
-        def execute(model, effort, prompt):
-            return _invoke_commander_cli(session, model, effort, prompt, timeout_s=300)
+    def transfer_once(self, *, confirmed: bool = False, reconfirm=None) -> tuple[str, bool]:
+        """Single foreground takeover turn under the shared lease and claim path."""
+        def hold(reason: str, retryable: bool = False) -> tuple[str, bool]:
+            self.m.record("handoff_held", reason=reason)
+            return "held", retryable
 
-        while self.current():
-            choices = _eligible(self.rt, self.rid, self.owner, self.targets, snapshot, self.attempted)
-            if not choices:
-                self.m.record("handoff_held", reason="no_successor")
-                return "retry" if len(self.attempted) == 1 else "held"
-            session = CommanderSession(self.rt, self.rid, available_models=choices, max_failovers=0,
-                                       executor_fn=execute)
-            claim = self._claim(reason, session, choices[0], confirmed=confirmed)
-            if claim != "claimed":
-                self.m.record("handoff_held", reason=claim)
-                retryable = claim in ("busy", "writer_unconfirmed", "buffer_changed")
-                return "retry" if retryable and len(self.attempted) == 1 else "held"
-            result = self._continue(session)
-            if result != "quota_exhausted":
-                return result
-            reason = result
-            snapshot = self._snapshot(None)
-        return "inactive"
+        try:
+            if state := self._inactive_reason():
+                return hold(state)
+            if not daemon.load_global_config().antigravity_enabled:
+                return hold("disabled")
+            lease = self.rt._commander_lease(self.rid)
+            if not lease.acquire(blocking=False):
+                return hold("busy", retryable=True)
+            try:
+                target = self.targets[0]
+                session = self._session([target])
+                claim = self._claim("quota_exhausted", session, target, confirmed=confirmed,
+                                    reconfirm=reconfirm, note="Confirmed terminal Codex usage limit")
+                if claim != "claimed":
+                    return hold(claim, retryable=claim in _RETRYABLE)
+                goal = self.rt.store.get_node(self.rid, "root").contract.goal
+                # Only the Baton contract and journal are passed, never the host transcript.
+                outcome = session.run_turn(
+                    "Continue the unfinished Baton task in this root buffer. "
+                    "Do not finalize, publish, spawn subagents or change user settings. "
+                    "Return a short progress report. Task: " + goal
+                )
+                state = "handoff_completed" if outcome.success else "handoff_failed"
+                self.m.record(state, exit_code=outcome.exit_code)
+                return state, False
+            finally:
+                lease.release()
+        except Exception as error:
+            # Never automatically retry after a possibly successful ownership change.
+            self.m.record("handoff_failed", error_kind=type(error).__name__)
+            return "handoff_failed", False
 
     def _continue(self, session: CommanderSession) -> str:
         root = self.rt.store.get_node(self.rid, "root")

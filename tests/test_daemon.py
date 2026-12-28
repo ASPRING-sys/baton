@@ -13,6 +13,7 @@ from baton.commander import CommanderExecOutcome
 from baton.config import GlobalConfig
 from baton.handshake import load_active_session, write_active_session
 from baton.models import ModelKind, NodeStatus
+from baton.store import InvariantViolationError
 from baton.supervisor import TreeRuntime
 
 THREAD = "00000000-0000-0000-0000-000000000001"
@@ -322,3 +323,81 @@ def test_pending_merge_defers_until_settled(active, monkeypatch):
     assert monitor.watch(THREAD, TURN, True, 30, 120)["handoff"] == "handoff_completed"
     assert now[0] == 60
     execute.assert_called_once()
+
+
+def test_foreground_stale_generation_never_claims(active, monkeypatch):
+    from baton.commander import CommanderSession
+
+    monitor, rt = active
+    execute = Mock()
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+
+    swapped = False
+
+    def swap_away_and_back(t):
+        nonlocal swapped
+        if t >= 15 and not swapped:
+            swapped = True
+            rt.handoff_node(run_id=monitor.run_id, node_id="root", to_model=ModelKind.ANTIGRAVITY)
+            rt.handoff_node(run_id=monitor.run_id, node_id="root", to_model=ModelKind.CODEX)
+
+    fake_clock(monkeypatch, on_sleep=swap_away_and_back)
+    result = monitor.watch(THREAD, TURN, True, 30, 120)
+    assert "handoff" not in result
+    assert not (monitor.directory / f"{TURN}.claim").exists()
+    assert len(rt.store.list_handoffs(monitor.run_id)) == 2
+    execute.assert_not_called()
+
+    # Generation bump during preflight must also block claim and swap.
+    fake_clock(monkeypatch)
+
+    def bump_generation(session, target):
+        with rt.store._write_tx() as conn:
+            conn.execute(
+                "UPDATE nodes SET retry_count = retry_count + 1 WHERE run_id=? AND node_id='root'",
+                (monitor.run_id,),
+            )
+
+    monkeypatch.setattr(CommanderSession, "_require_available", bump_generation)
+    result = monitor.watch(THREAD, TURN, True, 30, 120)
+    assert result["handoff"] == "held"
+    assert '"reason": "root_changed"' in monitor.events.read_text(encoding="utf8")
+    assert not (monitor.directory / f"{TURN}.claim").exists()
+    assert len(rt.store.list_handoffs(monitor.run_id)) == 2
+    execute.assert_not_called()
+
+
+def test_foreground_lease_contention_and_exclusivity(active, monkeypatch):
+    monitor, rt = active
+    calls = []
+
+    def execute(session, model, effort, prompt, **kw):
+        calls.append(model)
+        with pytest.raises(InvariantViolationError, match="takeover in progress"):
+            rt.resume_run(monitor.run_id, new_root_agent=ModelKind.CODEX)
+        return CommanderExecOutcome(exit_code=0, stdout="done")
+
+    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+
+    lease = rt._commander_lease(monitor.run_id)
+    with lease:
+        assert monitor.transfer(THREAD, TURN) == "held"
+    assert not (monitor.directory / f"{TURN}.claim").exists()
+    assert not calls
+
+    lease.acquire()
+
+    def release_lease(t):
+        if t >= 31 and lease.locked():
+            lease.release()
+
+    fake_clock(monkeypatch, on_sleep=release_lease)
+    try:
+        result = monitor.watch(THREAD, TURN, True, 30, 120)
+    finally:
+        if lease.locked():
+            lease.release()
+    assert result["handoff"] == "handoff_completed"
+    assert calls == [ModelKind.ANTIGRAVITY]
+    assert '"reason": "busy"' in monitor.events.read_text(encoding="utf8")
+    assert not lease.locked()

@@ -10,11 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from baton.agy_quota import read_agy_usage
-from baton.checkpoint import preflight
 from baton.codex_quota import read_codex_usage
 from baton.config import load_global_config
 from baton.handshake import load_active_session
-from baton.models import EffortLevel, HandoffReason, ModelKind, NodeStatus, validate_run_id_str
+from baton.models import ModelKind, validate_run_id_str
 from baton.catalog import native_default
 from baton.registry import default_target, routing_order
 from baton.supervisor.adapters import AgyCliAdapter
@@ -86,6 +85,7 @@ class Monitor:
         self.stop = self.directory / "stop"
 
     def record(self, kind: str, **data) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
         event = {"time": _now(), "run_id": self.run_id, "event": kind, **data}
         with self.events.open("a", encoding="utf-8") as f:
             f.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
@@ -95,6 +95,15 @@ class Monitor:
     def active(self) -> bool:
         session = load_active_session(self.repo)
         return bool(session and session.run_id == self.run_id and session.root_agent == ModelKind.CODEX)
+
+    def _relay(self, thread_id: str | None, turn_id: str | None, deadline: float | None = None):
+        from baton.relay import Relay
+
+        opts = dict(owner=ModelKind.CODEX.value, thread_id=thread_id, turn_id=turn_id,
+                    targets=[default_target("watch")], takeover=True, max_turns=1)
+        if deadline is not None:
+            opts["deadline"] = deadline
+        return Relay(self, opts)
 
     def watch(self, thread_id: str | None, turn_id: str | None, takeover: bool,
               interval: int, duration: int, once: bool = False) -> dict:
@@ -108,11 +117,12 @@ class Monitor:
             self.stop.unlink(missing_ok=True)
             (self.directory / "service.json").unlink(missing_ok=True)
             deadline = time.monotonic() + duration
+            relay = self._relay(thread_id, turn_id, deadline)
             self.record("started", thread_id=thread_id, turn_id=turn_id, takeover=takeover)
             previous = None
             held_busy = False
             result = {"decision": "inactive"}
-            while self.active() and not self.stop.exists() and time.monotonic() < deadline:
+            while relay.same_owner() and not self.stop.exists() and time.monotonic() < deadline:
                 snapshot = sample(thread_id)
                 decision = decide(snapshot, turn_id)
                 result = {"decision": decision, **snapshot}
@@ -123,9 +133,12 @@ class Monitor:
                     held_busy = False
                     break
                 if takeover and decision == previous == "confirmed":
-                    if self.stop.exists() or not self.active() or time.monotonic() >= deadline:
+                    if self.stop.exists() or not relay.same_owner() or time.monotonic() >= deadline:
                         break
-                    handoff, retryable = self._attempt_transfer(thread_id, turn_id, deadline, confirmed=True)
+                    handoff, retryable = relay.transfer_once(
+                        confirmed=True,
+                        reconfirm=lambda _dirty: relay.current() and decide(sample(thread_id), turn_id) == "confirmed",
+                    )
                     if not retryable:
                         result["handoff"] = handoff
                         held_busy = False
@@ -137,7 +150,7 @@ class Monitor:
                 wake = min(deadline, time.monotonic() + interval)
                 while time.monotonic() < wake and not self.stop.exists():
                     time.sleep(min(1, max(0, wake - time.monotonic())))
-            if held_busy and self.active() and (self.stop.exists() or time.monotonic() >= deadline):
+            if held_busy and relay.same_owner() and (self.stop.exists() or time.monotonic() >= deadline):
                 result["handoff"] = "held"
             return result
         finally:
@@ -181,98 +194,7 @@ class Monitor:
 
     def transfer(self, thread_id: str, turn_id: str) -> str:
         """One attempt, never a chain of agents. Claim under Baton locks, then run."""
-        return self._attempt_transfer(thread_id, turn_id)[0]
-
-    def _attempt_transfer(
-        self, thread_id: str, turn_id: str, deadline: float | None = None,
-        *, confirmed: bool = False,
-    ) -> tuple[str, bool]:
-        """Return the public handoff result and whether another poll is safe."""
-        from baton.cli import _invoke_commander_cli
-        from baton.commander import CommanderSession
-        from baton.supervisor.runner import TreeRuntime
-
-        rt = TreeRuntime(self.repo)
-        rid = self.run_id
-        target = ModelKind(default_target("watch"))
-
-        def hold(reason: str, retryable: bool = False) -> tuple[str, bool]:
-            self.record("handoff_held", reason=reason)
-            return "held", retryable
-
-        try:
-            if not self.active():
-                return hold("root_changed")
-            if self.stop.exists() or not load_global_config().antigravity_enabled:
-                return hold("disabled")
-            buf_lock = rt._get_buffer_lock(rid, "root")
-            if not buf_lock.acquire(blocking=False):
-                return hold("busy", retryable=True)
-            try:
-                run_lock = rt._get_run_lock(rid)
-                if not run_lock.acquire(blocking=False):
-                    return hold("busy", retryable=True)
-                try:
-                    root = rt.store.get_node(rid, "root")
-                    if not self.active() or not root or root.model != ModelKind.CODEX:
-                        return hold("root_changed")
-                    if root.status != NodeStatus.RUNNING or root.terminating:
-                        return hold("root_not_running")
-                    if self.stop.exists() or not load_global_config().antigravity_enabled:
-                        return hold("disabled")
-                    claim = self.directory / f"{turn_id}.claim"
-                    if claim.exists():
-                        return hold("already_claimed")
-                    if (rt.store.pending_merges(rid)
-                            or any(rt.has_worker(rid, n) for n in rt.store.list_nodes(rid))):
-                        return hold("busy", retryable=True)
-                    session = CommanderSession(
-                        rt, rid, available_models=[target], max_failovers=0,
-                        executor_fn=lambda model, effort, prompt: _invoke_commander_cli(
-                            session, model, effort, prompt, timeout_s=300
-                        ),
-                    )
-                    def reconfirm(_dirty: bool) -> bool:
-                        return decide(sample(thread_id), turn_id) == "confirmed"
-
-                    reason = preflight(rt, rid, root, lambda: session._require_available(target),
-                                       reconfirm if confirmed else None)
-                    if reason:
-                        return hold(reason, retryable=reason in ("busy", "buffer_changed"))
-                    # Git and provider checks can outlive the watch or a stop request.
-                    if self.stop.exists() or not self.active():
-                        return hold("stopped" if self.stop.exists() else "root_changed")
-                    if deadline is not None and time.monotonic() >= deadline:
-                        return hold("expired")
-                    try:
-                        claim.touch(exist_ok=False)
-                    except FileExistsError:
-                        return hold("already_claimed")
-                    self.record("handoff_requested", thread_id=thread_id, turn_id=turn_id,
-                                model=native_default(target).profile_id)
-                    _, record = session.swap_commander(
-                        target, EffortLevel.LOW, reason=HandoffReason.QUOTA_EXHAUSTED,
-                        profile_id=native_default(target).profile_id, note="Confirmed terminal Codex usage limit",
-                    )
-                    self.record("root_swapped", handoff_id=record.handoff_id,
-                                savepoint_commit=record.savepoint_commit)
-                finally:
-                    run_lock.release()
-            finally:
-                buf_lock.release()
-            # Only the Baton contract and journal are passed, never the host transcript.
-            outcome = session.run_turn(
-                "Continue the unfinished Baton task in this root buffer. "
-                "Do not finalize, publish, spawn subagents or change user settings. "
-                "Return a short progress report. Task: " + root.contract.goal
-            )
-            state = "handoff_completed" if outcome.success else "handoff_failed"
-            self.record(state, exit_code=outcome.exit_code)
-            return state, False
-        except Exception as error:
-            # Never automatically retry after a possibly successful ownership change.
-            self.record("handoff_failed", error_kind=type(error).__name__)
-            return "handoff_failed", False
+        return self._relay(thread_id, turn_id).transfer_once()[0]
 
 
 def add_binding_options(parser) -> None:
