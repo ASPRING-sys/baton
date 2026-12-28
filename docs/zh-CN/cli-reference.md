@@ -31,6 +31,8 @@
 
 ## 合入与清理
 
+用 `baton finalize --detach` 让收尾独立运行。`--tag`、`--push`、`--release` 和 `--resume-delivery` 的使用条件见[收尾阶段的接管](handoff.md#收尾阶段的接管)。
+
 需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
 
 `finalize` 在独立工作树中按合并顺序重跑已合入节点的验证命令，相同命令只运行一次。用 `baton finalize --verify-cmd "python -m pytest -q"` 追加联合验证。确认命令可重复执行、依赖可用，且没有发布等外部副作用。若目标分支已分叉且没有验证命令，Baton 会暂停并要求提供命令。测试失败不会推进目标分支或清理任务树。目标分支可快进且没有配置命令时，仍然只做 Git 检查。

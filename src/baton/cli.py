@@ -1271,10 +1271,16 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_finalize(args: argparse.Namespace) -> int:
+    from baton.daemon import Monitor
+    from baton.detached import state as service_state
+
     rt = TreeRuntime(args.repo)
     run_id = _resolve_run_id(args.repo, args.run_id)
     try:
-        if args.resume_delivery or args.tag is not None or args.push or args.release or args.detach:
+        monitor = Monitor(rt.repo_root, run_id)
+        armed = (service_state(monitor).get("takeover") and monitor.lock.locked()
+                 and not monitor.stop.exists())
+        if args.resume_delivery or args.tag is not None or args.push or args.release or args.detach or armed:
             from baton import delivery
 
             if args.resume_delivery:
@@ -1406,8 +1412,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     warnings = rt.store.usage_warnings(run_id)
     repairs = rt.recovery_actions(run_id)
-    from baton.delivery import status as delivery_status
-    delivery = delivery_status(rt, run_id)
+    delivery = rt.delivery_status(run_id)
     if args.json:
         report_payload: dict[str, object] = {
             "run_id": run_id,
@@ -1587,7 +1592,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines.append(f"**Delivery**: {delivery['step']} (worker running: {delivery['running']})")
         if delivery.get("failure"):
             lines.append(f"Failed at {delivery['failure']} ({delivery['error']}).")
-        if not delivery['running'] and delivery['step'] != 'completed' and root_node and root_node.status == NodeStatus.COMPLETED:
+        if (not delivery['running'] and delivery['step'] != 'completed'
+                and root_node and root_node.status == NodeStatus.COMPLETED):
             lines.append(f"Reconcile approved steps with `baton finalize --run-id {run_id} --resume-delivery`.")
     if root_node is not None and root_node.status == NodeStatus.COMPLETED:
         lines.append(f"**Finalize Status**: Already finalized onto `{base_branch}`.")

@@ -434,6 +434,9 @@ class _FakeRuntime:
     def recovery_actions(self, _run_id: str) -> list[dict]:
         return []
 
+    def delivery_status(self, _run_id: str) -> dict:
+        return {}
+
     def get_run_metrics(self, run_id: str):
         return compute_run_efficiency(self._records, run_id=run_id)
 

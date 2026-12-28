@@ -36,7 +36,7 @@ def _relay(rt, rid):
     monitor.directory.mkdir(parents=True, exist_ok=True)
     root = rt.store.get_node(rid, "root")
     opts = dict(owner=root.model.value, generation=root.retry_count, targets=[],
-                takeover=True, interval=0, duration=15)
+                takeover=True, interval=0, duration=90, host_pid=None, thread_id=None, turn_id=None)
     return relay.Relay(monitor, opts)
 
 
@@ -78,7 +78,7 @@ def test_delivery_survives_caller_exit(run, tmp_path):
             proc.wait(timeout=5)
     watcher.watch()
     state = watcher.m.status()["delivery"]
-    assert state["step"] == "completed"
+    assert state["step"] == "completed", state
     assert not state["running"]
     assert load_active_session(repo) is None
     assert not buf.exists()
@@ -157,3 +157,73 @@ def test_release_requires_explicit_tag_and_push(run):
     with pytest.raises(ValueError, match="requires"):
         delivery.plan(rt, rid, tag="v1", push=False, release=True)
     assert not delivery.status(rt, rid)
+
+
+def test_armed_cli_uses_worker_without_publishing(run, capsys):
+    repo, rt, rid, _, remote = run
+    monitor = _relay(rt, rid).m
+    with monitor.lock:
+        (monitor.directory / "service.json").write_text('{"takeover":true}', encoding="utf8")
+        assert cli.main(["finalize", "--repo", str(repo)]) == 0
+    assert json.loads(capsys.readouterr().out)["delivery"] == "completed"
+    assert not _git(remote, "for-each-ref")
+    assert not _git(repo, "tag", "-l")
+
+
+def test_only_release_remains_after_push(run, monkeypatch):
+    repo, rt, rid, _, remote = run
+    monkeypatch.setattr(delivery.github, "github_repo", lambda path: "test/repo")
+    request = dict(plan=delivery.plan(rt, rid, tag="v1", push=True, release=True),
+                   cleanup=True, verify_cmd=None)
+    observed = []
+
+    def publish(slug, tag, head):
+        assert _git(remote, "rev-parse", "refs/tags/v1^{}") == head
+        observed.append((slug, tag, head))
+        if len(observed) == 1:
+            raise RuntimeError("API unavailable")
+
+    monkeypatch.setattr(delivery.github, "ensure_release", publish)
+    with pytest.raises(RuntimeError, match="API unavailable"):
+        delivery.execute(rt, rid, request=request)
+    assert rt.delivery_status(rid)["failure"] == "release"
+    assert delivery.execute(rt, rid)["step"] == "completed"
+    assert delivery.execute(rt, rid)["step"] == "completed"
+    assert observed == [("test/repo", "v1", _git(repo, "rev-parse", "HEAD"))] * 2
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_detached_service_reconciles_death_before_session_retirement(run, monkeypatch, keep):
+    repo, rt, rid, buf, remote = run
+    request = _request(rt, rid)
+    request["cleanup"] = not keep
+    monitor = daemon.Monitor(repo, rid)
+    args = [
+        sys.executable, "-B", "-m", "baton.cli",
+        "daemon", "start", "--host-pid", str(os.getpid()), "--interval", "1",
+        "--duration", "60", "--takeover",
+    ]
+
+    def interrupted(_repo):
+        raise SystemExit("writer stopped after RUN_FINALIZED")
+
+    monkeypatch.setattr("baton.supervisor.runner.clear_active_session", interrupted)
+    env = dict(os.environ, PYTHONPATH=str(Path(cli.__file__).resolve().parents[1]))
+    launcher = subprocess.run(args, cwd=repo, env=env, capture_output=True, check=True, timeout=25)
+    assert json.loads(launcher.stdout)["started"]
+    try:
+        with pytest.raises(SystemExit):
+            delivery.execute(rt, rid, request=request)
+        deadline = time.monotonic() + 45
+        while monitor.lock.locked() and time.monotonic() < deadline:
+            time.sleep(.1)
+        assert "delivery_takeover" in monitor.events.read_text()
+        assert rt.delivery_status(rid)["step"] == "completed"
+        assert load_active_session(repo) is None
+        assert buf.exists() == keep
+        assert _git(remote, "rev-parse", "refs/tags/v1^{}") == _git(repo, "rev-parse", "HEAD")
+        events = rt.store.list_events(rid)
+        assert sum(e["event_type"] == "RUN_FINALIZED" for e in events) == 1
+        assert sum(e["event_type"] == "RUN_CLEANED" for e in events) == int(not keep)
+    finally:
+        monitor.stop.touch()

@@ -38,6 +38,17 @@ baton daemon status
 
 只观察可用 `baton daemon start`，前台模式仍可用 `baton daemon once`、`baton daemon watch`。前台 `watch --thread-id <UUID> --turn-id <UUID> --takeover` 保留原有 Codex 到 agy Gemini 单轮接管行为。额度查询使用 Codex App Server 和 `agy usage --json`，不发模型探测请求。事件日志不保存提示词、账号 ID 或原始错误。
 
+## 收尾阶段的接管
+
+用户确认合入后，运行 `baton finalize --detach`。如果已启用后台自动接管，CLI 的普通 `finalize` 也会自动使用独立进程。前台等候结果，独立进程负责验证、合入和清理。关闭聊天窗口或额度耗尽后，只要该进程仍在运行，收尾就能继续。此阶段由 Baton 执行固定步骤，无需额外调用模型。
+
+如果用户同时批准了打标和推送，在同一条命令中指定目标，例如 `baton finalize --verify-cmd "python -m pytest -q" --tag v1.2.3 --push`。交付选项自动启用独立进程。
+
+- `--tag` 创建本地附注标签。`--push` 向唯一的 origin 推送地址原子推送已验证的基础分支及指定的标签。目标变化、标签冲突或无法快进时停止。
+- 另有发布授权时可加 `--release`，要求前两项、github.com 仓库及环境变量 `GH_TOKEN` 或 `GITHUB_TOKEN`。发布时由 GitHub 生成说明。普通 `finalize` 只合入和清理。
+- 用 `baton report --run-id <id> --json` 或 `baton daemon status --run-id <id>` 查看 `delivery`。运行中请等待。已开启的 `daemon start --takeover` 可在交付进程意外退出、合入证据已落盘且没有新会话时接管剩余步骤。停止监控不会终止已经启动的交付进程。
+- 若某一步报错，先排查原因。合入已完成时，用 `baton finalize --run-id <id> --resume-delivery` 重新核对原目标并补完交付。该命令不重跑验证或合入，也不能追加发布授权。如果没有匹配的合入记录，先核对分支和任务状态。
+
 ## 手动恢复
 
 - `--keep-wip` 在交接时自动将未完成改动存为保存点；`--clean-rollback` 丢弃未完成改动；`--timeout` 限制单次等待时长。

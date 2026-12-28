@@ -31,6 +31,8 @@ Run `baton --help` for the command list or `baton spawn --help` for a command’
 
 ## Finalization and cleanup
 
+Use `baton finalize --detach` to keep finalization running independently. See [delivery and recovery](handoff.md#handoff-during-finalization) for `--tag`, `--push`, `--release` and `--resume-delivery`.
+
 Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 
 `finalize` replays merged workers' verification commands in merge order in a separate checkout, running each distinct command once. Add a combined check with `baton finalize --verify-cmd "python -m pytest -q"`. Use repeatable commands with available dependencies and no publishing side effects. Diverging branches require a verification command. Failed checks leave the target branch and task worktrees in place. A fast-forward without configured checks still performs Git checks only.

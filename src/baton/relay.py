@@ -163,24 +163,29 @@ class Relay:
 
         waiting = False
         while not self.m.stop.exists() and time.monotonic() < self.deadline:
-            state = delivery.status(self.rt, self.rid)
+            state = self.rt.delivery_status(self.rid)
             if (not state or state["owner"] != self.owner.value
                     or state["generation"] != self.generation):
                 return False
-            if state["step"] in ("completed", "failed"):
-                if state.get("failure") == "finalize":
-                    return False
-                self.m.record("delivery_" + state["step"], delivery_id=state["id"])
-                return True
             if state["running"]:
                 if not waiting:
                     self.m.record("delivery_wait", delivery_id=state["id"])
                     waiting = True
                 time.sleep(0.25)
                 continue
-            if load_active_session(self.m.repo):
+            if state["step"] in ("completed", "failed"):
+                if state.get("failure") == "finalize" and self.current():
+                    # The active Root can still diagnose a failed gate.
+                    return False
+                self.m.record("delivery_" + state["step"], delivery_id=state["id"])
+                return True
+            session = load_active_session(self.m.repo)
+            if session and (session.run_id != self.rid or session.root_agent != self.owner):
                 self.m.record("delivery_held", reason="session_active")
                 return True
+            if self.current():
+                self.m.record("delivery_held", reason="unverified_finalize")
+                return False
             # Fixed steps already have explicit authorization. No new model or
             # quota probe is needed to replace a crashed delivery worker.
             self.m.record("delivery_takeover", delivery_id=state["id"])

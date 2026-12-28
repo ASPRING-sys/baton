@@ -1,14 +1,14 @@
 # Baton
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.0](https://github.com/ASPRING-sys/baton/tree/v0.18.0)
+[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.18.1](https://github.com/ASPRING-sys/baton/tree/v0.18.1)
 
 **Stretch your frontier quota. Continue work across models.**
 
-Baton dynamically delegates scoped subtasks from your lead coding agent to right-sized models in isolated Git worktrees—so frontier models spend tokens on architecture and review instead of grinding through repetitive implementation—and can hand unfinished work to an eligible successor when monitoring is configured and a model hits its limit.
+Baton delegates work by task complexity. The lead model plans and reviews while workers implement and test in parallel Git worktrees. With monitoring enabled and an eligible successor available, another model can continue when a quota runs out.
 
 ## 1. Dynamic delegation & token efficiency
 
-Instead of letting one frontier model drag the whole repo and multi-round debug traces through a single bloated context, Baton splits work by complexity and keeps every worker's context narrow:
+On multi-module tasks, code and debugging logs can fill the lead model’s context. Baton gives each worker a focused task and sends the results back for review.
 
 ```text
 Lead (Frontier)  ── plan, split contracts, gate-check & merge
@@ -26,11 +26,11 @@ In a controlled three-module comparison (same task, same lead model, 18 hidden t
 | Elapsed time | 94.0 s | 72.4 s | **23% less time** |
 | Total tokens | 185,037 | 170,362 | **8% less** |
 
-This measures observed lead-model tokens (not subscription quota or cost) from a single comparison run; uncached start-up input was higher due to orchestration overhead. [Read the full comparison and caveats](docs/en/benchmarks.md).
+The 71% figure measures lead-model tokens in one comparison. Subscription quota and cost need separate measurements. Orchestration also increased uncached input. [See the full comparison](docs/en/benchmarks.md).
 
 ## 2. Cross-model quota handoff
 
-When monitoring is configured and an eligible successor is available, another agent can inherit the task tree, saved worktree commits, and journal after a limit is hit:
+A successor can pick up the task tree, saved worktree commits and journal. Here is an example from an SQL engine project.
 
 ```text
 Codex     ── implementation ── quota reached
@@ -43,9 +43,9 @@ DeepSeek                        └── continued ── 101/101 tests passed
 ## What Baton handles
 
 - **Dynamic tiered delegation.** Keep high-tier models on planning and review while routing bounded coding, tests, and bulk edits to faster or lower-cost models (`smart_hybrid` prioritizes resetting subscriptions for core work and cheap high-cache models for high-volume bulk tasks).
-- **Isolated parallel worktrees.** Each worker gets its own Git worktree, edit-checked path scope (not enforced read isolation), and isolated Python/test environment—helping limit conflicts.
+- **Isolated worktrees and path checks.** Each worker gets its own Git worktree. Baton checks changed paths before merging. Path contracts do not restrict file reads.
 - **Cross-vendor recovery.** With monitoring configured and an eligible successor available, another model can inherit the task tree, saved work, and Baton journal when a provider hits cooldown or a host exits.
-- **Merge gates & cost review.** Check edited paths against allowed path scopes and run test gates before merging, and inspect per-model tokens, cache splits, and optional cost estimates via `baton report`.
+- **Merge checks and usage reports.** Run configured checks before merging. Use `baton report` to inspect per-model token counts, cache usage and optional cost estimates.
 
 Baton runs natively on Windows without WSL or tmux, and also supports macOS and Linux.
 

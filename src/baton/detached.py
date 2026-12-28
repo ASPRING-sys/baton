@@ -53,8 +53,9 @@ def _launch(repo: Path, rid: str, nonce: str, options: dict) -> subprocess.Popen
 def launch_module(repo: Path, module: str, *args: str, stdin=subprocess.DEVNULL) -> subprocess.Popen:
     flags = {}
     if os.name == "nt":
-        # DETACHED_PROCESS. Never request a job escape or change the host's permissions.
-        flags["creationflags"] = 0x00000008 | subprocess.CREATE_NEW_PROCESS_GROUP
+        # Give the worker its own hidden console so nested Git commands don't
+        # each allocate a visible console. Keep the host's job and permissions.
+        flags["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         flags["start_new_session"] = True
     # Use the same checkout and interpreter even when launched via a console-script shim.

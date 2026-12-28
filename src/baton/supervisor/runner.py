@@ -1998,6 +1998,11 @@ class TreeRuntime:
             timeout_s=timeout_s,
         )
 
+    def delivery_status(self, run_id: str) -> dict[str, Any]:
+        from baton.delivery import status
+
+        return status(self, run_id)
+
     def finalize_run_to_base(
         self, run_id: str, *, cleanup: bool = True, verify_cmd: str | None = None,
         delivery_id: str | None = None,

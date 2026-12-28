@@ -38,6 +38,17 @@ Successors get the existing tree, checkout and Baton journal, without importing 
 
 For observation only use `baton daemon start`, or foreground `baton daemon once` and `baton daemon watch`. Foreground `watch --thread-id <UUID> --turn-id <UUID> --takeover` retains the original single Codex to agy Gemini turn. Codex App Server and `agy usage --json` provide passive usage checks without inference probes. Event logs omit prompts, account IDs and raw errors.
 
+## Handoff during finalization
+
+After merge approval, run `baton finalize --detach`. With detached takeover armed, CLI finalization already uses this mode. The CLI waits while an independent worker verifies, merges and cleans up. If your host closes or runs out of quota, the worker can continue as long as its process survives. These fixed steps use no model calls.
+
+If tagging and pushing were also approved, include them in the same command, for example `baton finalize --verify-cmd "python -m pytest -q" --tag v1.2.3 --push`. Delivery options automatically start an independent worker.
+
+- `--tag` creates a local annotated tag. `--push` atomically pushes the verified base branch and any selected tag to the single origin push destination. Changed destinations, conflicting tags and non-fast-forward updates stop delivery.
+- Add `--release` only with explicit publication approval. It requires both options, a github.com repository and `GH_TOKEN` or `GITHUB_TOKEN` in the environment. GitHub generates the release notes. Plain `finalize` only merges and cleans up.
+- Check `delivery` in `baton report --run-id <id> --json` or `baton daemon status --run-id <id>`. Wait while the worker is running. A previously armed `daemon start --takeover` can take over an interrupted delivery after the merge is recorded if no new session is active. Stopping the monitor leaves a running delivery worker alone.
+- Investigate failed steps first. After a recorded merge, `baton finalize --run-id <id> --resume-delivery` checks the original targets and completes pending steps. It cannot repeat verification, merge again or add authorization. If the matching merge record is missing, inspect the branch and run before retrying.
+
 ## Manual recovery
 
 - `--keep-wip` commits unfinished edits as a savepoint during handoff; `--clean-rollback` discards them; `--timeout` bounds the wait.

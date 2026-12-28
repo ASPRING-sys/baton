@@ -6,6 +6,7 @@ fixed delivery steps, never re-run a shell command or infer authority from a goa
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import uuid
 
 from baton import delivery_git as git
 from baton import delivery_github as github
-from baton.handshake import load_active_session
+from baton.handshake import clear_active_session, load_active_session
 from baton.models import NodeStatus
 from baton.supervisor.runner import TreeRuntime
 
@@ -28,9 +29,11 @@ def _latest(rt, rid, kind):
 
 
 def status(rt, rid):
+    lock = rt._mutex(rid, "delivery.lock")
+    running = lock.locked()
     state = _latest(rt, rid, "DELIVERY_UPDATED")
     if state:
-        state["running"] = rt._mutex(rid, "delivery.lock").locked()
+        state["running"] = running or lock.locked()
     return state
 
 
@@ -62,6 +65,30 @@ def _check_origin(repo, state):
         raise ValueError("Release repository changed")
 
 
+def _recover_cleanup(rt, rid, state, finalized):
+    """RUN_FINALIZED is durable before the session and worktrees are retired."""
+    with rt._get_run_lock(rid):
+        session = load_active_session(rt.repo_root)
+        if session:
+            if session.run_id != rid or session.root_agent.value != state["owner"]:
+                raise ValueError("Another session is active")
+            clear_active_session(rt.repo_root)
+        result = {k: v for k, v in finalized.items() if k != "delivery_id"}
+        if state["cleanup"]:
+            cleaned = _latest(rt, rid, "RUN_CLEANED")
+            if not cleaned:
+                warnings = {}
+                nodes = rt.cleanup_run_worktrees(
+                    rid, delete_branches=True, force_cancel_active=False,
+                    merged_into=finalized["new_head"], warnings=warnings,
+                )
+                cleaned = dict(cleaned_nodes=nodes, cleanup_warnings=warnings)
+            result["cleaned_nodes"] = cleaned["cleaned_nodes"]
+            if cleaned.get("cleanup_warnings"):
+                result["cleanup_warnings"] = cleaned["cleanup_warnings"]
+        return result
+
+
 def _deliver(rt, rid, state):
     finalized = _latest(rt, rid, "RUN_FINALIZED")
     root = rt.store.get_node(rid, "root")
@@ -70,7 +97,9 @@ def _deliver(rt, rid, state):
             or (root.model.value, root.retry_count) != (state["owner"], state["generation"])):
         raise ValueError("No matching verified finalization. Inspect the run before retrying.")
     repo, head, branch = rt.repo_root, finalized["new_head"], finalized["base_branch"]
-    state.setdefault("result", {k: v for k, v in finalized.items() if k != "delivery_id"})
+    if "result" not in state:
+        _save(rt, rid, state, "cleanup")
+        state["result"] = _recover_cleanup(rt, rid, state, finalized)
     state.pop("failure", None)
     state.pop("error", None)
     # Reconcile from Git even if the previous process died between I/O and journaling.
@@ -105,6 +134,7 @@ def execute(rt, rid, *, request=None, expected=None):
                 return state
         else:
             state = request["plan"]
+            state["cleanup"] = request["cleanup"]
             with rt._get_run_lock(rid):
                 session = load_active_session(rt.repo_root)
                 root = rt.store.get_node(rid, "root")
@@ -139,6 +169,8 @@ def start(rt, rid, args):
     from baton.detached import launch_module
 
     approved = plan(rt, rid, tag=args.tag, push=args.push, release=args.release)
+    if args.release and not (os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")):
+        raise ValueError("--release requires GH_TOKEN or GITHUB_TOKEN")
     request = dict(plan=approved, cleanup=args.cleanup, verify_cmd=args.verify_cmd)
     # One-shot stdin avoids storing/replaying the verification command. The child
     # has no output pipes that could break if its calling harness disappears.
@@ -152,4 +184,8 @@ def start(rt, rid, args):
 
 
 if __name__ == "__main__":
-    execute(TreeRuntime(Path.cwd()), sys.argv[1], request=json.loads(sys.stdin.buffer.read()))
+    request = json.loads(sys.stdin.buffer.read())
+    # Do not pass the caller's pipe on to Git or verification subprocesses.
+    with open(os.devnull, "rb") as empty:
+        os.dup2(empty.fileno(), sys.stdin.fileno())
+    execute(TreeRuntime(Path.cwd()), sys.argv[1], request=request)
