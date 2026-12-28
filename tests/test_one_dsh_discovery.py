@@ -9,7 +9,10 @@ from baton.discovery import discover_local_ecosystem
 
 
 def _isolate_discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "home"
+    # Isolate discovery from machine-wide installations on other drives.
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda p: p.is_relative_to(tmp_path) and is_file(p))
+    home = tmp_path / "home
     home.mkdir()
     monkeypatch.setattr(discovery.Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
