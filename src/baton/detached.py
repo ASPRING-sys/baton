@@ -47,6 +47,10 @@ def notify(monitor: Monitor, instance: str | None, event: str | None) -> dict:
 
 
 def _launch(repo: Path, rid: str, nonce: str, options: dict) -> subprocess.Popen:
+    return launch_module(repo, "baton.detached", rid, nonce, json.dumps(options))
+
+
+def launch_module(repo: Path, module: str, *args: str, stdin=subprocess.DEVNULL) -> subprocess.Popen:
     flags = {}
     if os.name == "nt":
         # DETACHED_PROCESS. Never request a job escape or change the host's permissions.
@@ -59,8 +63,8 @@ def _launch(repo: Path, rid: str, nonce: str, options: dict) -> subprocess.Popen
         str(Path(__file__).resolve().parents[1]), env.get("PYTHONPATH")
     )))
     return subprocess.Popen(
-        [sys.executable, "-B", "-P", "-m", "baton.detached", rid, nonce, json.dumps(options)],
-        cwd=repo, env=env, close_fds=True, stdin=subprocess.DEVNULL,
+        [sys.executable, "-B", "-P", "-m", module, *args],
+        cwd=repo, env=env, close_fds=True, stdin=stdin,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags,
     )
 

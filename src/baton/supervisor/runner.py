@@ -2000,6 +2000,7 @@ class TreeRuntime:
 
     def finalize_run_to_base(
         self, run_id: str, *, cleanup: bool = True, verify_cmd: str | None = None,
+        delivery_id: str | None = None,
     ) -> dict[str, Any]:
         """Merge the verified buffer, then retire this run's merged worktrees unless opted out."""
         run_lock = self._get_run_lock(run_id)
@@ -2083,7 +2084,7 @@ class TreeRuntime:
                     run_id=run_id,
                     node_id="root",
                     event_type="RUN_FINALIZED",
-                    payload=result,
+                    payload={**result, "delivery_id": delivery_id} if delivery_id else result,
                 )
             hs = load_active_session(self.repo_root)
             if hs is not None and hs.run_id == run_id:

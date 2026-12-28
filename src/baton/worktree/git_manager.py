@@ -793,6 +793,8 @@ class GitWorktreeManager:
         self._run_git(["merge", "--ff-only", candidate])
         strategy = "no-ff" if diverged else "ff-only"
         new_head = self._rev_parse("HEAD")
+        if new_head != candidate:
+            raise GitWorktreeError("Base moved after final verification. Check the merged commit.")
         return {
             "base_branch": base_branch,
             "buffer_branch": buf_branch,
