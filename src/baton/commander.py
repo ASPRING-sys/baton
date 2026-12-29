@@ -184,6 +184,12 @@ def load_journal(repo_root: str | Path, run_id: str) -> CommanderJournal:
         return CommanderJournal(run_id=rid)
     raw = path.read_text(encoding="utf-8")
     journal = CommanderJournal.model_validate_json(raw)
+    if journal.run_id != rid:
+        raise ValueError(
+            f"Commander journal run_id mismatch: expected {rid!r}, got {journal.run_id!r}"
+        )
+    if any(b.turn_index <= a.turn_index for a, b in zip(journal.turns, journal.turns[1:])):
+        raise ValueError("Commander journal turns must have strictly increasing turn_index")
     return journal
 
 
@@ -436,6 +442,7 @@ class CommanderSession:
         self.default_effort = default_effort
         self.max_failovers = max(0, int(max_failovers))
         self.journal = journal if journal is not None else load_journal(self.repo_root, self.run_id)
+        self._seen_turn_index = max((t.turn_index for t in self.journal.turns), default=0)
         self.exit_requested = False
         self.commander_profile_id: str | None = None
         self.commander_model, self.commander_effort = self.pick_initial_commander()
@@ -540,6 +547,59 @@ class CommanderSession:
                 effort = self.journal.commander_effort
         self.commander_profile_id = profile.profile_id if profile else None
         return model, effort
+
+    def refresh_owner(self) -> tuple[bool, list[CommanderTurn]]:
+        """Read-only sync of live Root owner, generation, config, and new journal turns."""
+        run_lock = self.rt._get_run_lock(self.run_id)
+        if not run_lock.acquire(blocking=False):
+            return False, []
+        try:
+            journal_path = commander_journal_path(self.repo_root, self.run_id)
+            disk_journal = (
+                load_journal(self.repo_root, self.run_id)
+                if journal_path.is_file()
+                else None
+            )
+            seen_turn_index = max(
+                self._seen_turn_index,
+                max((t.turn_index for t in self.journal.turns), default=0),
+            )
+            prev_state = (
+                self.commander_model,
+                self._owner_generation,
+                self.commander_effort,
+                self.commander_profile_id,
+            )
+            prev_journal = self.journal
+            prev_generation = self._owner_generation
+            prev_profile_id = self.commander_profile_id
+            try:
+                if disk_journal is not None:
+                    self.journal = disk_journal
+                model, effort = self.pick_initial_commander()
+            except Exception:
+                self.journal = prev_journal
+                self._owner_generation = prev_generation
+                self.commander_profile_id = prev_profile_id
+                raise
+
+            self.commander_model = model
+            self.commander_effort = effort
+            new_turns = (
+                [t for t in disk_journal.turns if t.turn_index > seen_turn_index]
+                if disk_journal is not None
+                else []
+            )
+            self._seen_turn_index = new_turns[-1].turn_index if new_turns else seen_turn_index
+            changed = (
+                self.commander_model,
+                self._owner_generation,
+                self.commander_effort,
+                self.commander_profile_id,
+            ) != prev_state
+            return changed, new_turns
+        finally:
+            run_lock.release()
 
     def _assert_owner(self) -> None:
         self.rt._check_commander_lease(self.run_id)
