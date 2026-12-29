@@ -1,6 +1,6 @@
 # Baton
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.19.0](https://github.com/ASPRING-sys/baton/tree/v0.19.0)
+[English](README.md) · [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [v0.20.0](https://github.com/ASPRING-sys/baton/tree/v0.20.0)
 
 **Stretch your frontier quota. Continue work across models.**
 

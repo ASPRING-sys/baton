@@ -150,6 +150,13 @@ def _prepare_commander_session(
             active = default_profile_for_provider(root.model)
             if active and active.provider in enabled and active.provider.value not in blocked:
                 enabled.append(root.model)
+        if existing and auto and args.command == "chat" and not getattr(args, "effort", None):
+            # Attaching is observational, even when the daemon holds the lease.
+            # Do not redirect a cooling owner or persist an old journal on attach.
+            return CommanderSession.for_cli(
+                rt, run_id, timeout_s=float(getattr(args, "timeout", 300.0)),
+                available_models=enabled,
+            ), run_id
         # Cooling is transient. Keep enabled providers visible for later wake-up.
         ready = [m for m in enabled if m.value not in blocked]
         if auto:
@@ -261,8 +268,47 @@ def cmd_chat(args: argparse.Namespace) -> int:
         f"Baton Commander · {session.commander_model.value}:{eff} "
         f"· run={run_id} · repo={Path(args.repo).resolve()}"
     )
-    print("Type /help for commands (/pool, /tree, /swap, /report, /finalize, /exit).")
-    return session.run_interactive_repl()
+    print("Type /help for commands. Messages queue while busy. Use /interrupt [correction] to stop a local turn.")
+    if session.journal.turns:
+        last = session.journal.turns[-1]
+        print(f"[Last reply · {last.commander_model.value}] {last.assistant_message}")
+    return run_chat(session)
+
+
+def run_chat(session: CommanderSession, input_fn=None, output_fn=None) -> int:
+    """Terminal adapter. Input remains on the main thread for Ctrl+C support."""
+    from baton.live_session import LiveSession
+
+    read = input_fn or input
+    write = output_fn or (lambda text: print(text, flush=True))
+
+    def show(event):
+        write(f"\n[{event.owner.value} · {event.kind}] {event.text}")
+
+    session.exit_requested = False
+    live = LiveSession(session, show)
+    try:
+        while not session.exit_requested:
+            try:
+                line = read("you> ").strip()
+            except EOFError:
+                break
+            except KeyboardInterrupt:
+                if not live.interrupt():
+                    break
+                write("Interrupt requested.")
+                continue
+            if not line:
+                continue
+            if line.startswith("/"):
+                response = live.command(line)
+                if response:
+                    write(response)
+            elif live.submit(line):
+                write(f"Queued. {live.status()}")
+    finally:
+        live.close()
+    return 0
 
 
 def cmd_run(args: argparse.Namespace) -> int:
