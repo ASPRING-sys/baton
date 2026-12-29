@@ -54,6 +54,7 @@ from baton.state_machine import (
 from baton.store import InvariantViolationError, SQLiteTreeStore
 from baton.registry import default_target
 from baton.catalog import BUILTIN_PROFILES, validate_assignment
+from baton.checkpoint import _Unsafe as _UnsafeCheckpoint, _snapshot as _checkpoint_snapshot
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
 from baton.supervisor.job_windows import ManagedProcessTree
 from baton.supervisor.dsh_guard import DshCommandGuard
@@ -540,10 +541,106 @@ class TreeRuntime:
                 )
         return commit_sha
 
+    @staticmethod
+    def _ensure_process_tree_exited(
+        tree: ManagedProcessTree,
+        *,
+        exit_code: int = 130,
+        wait_s: float = 5.0,
+    ) -> bool:
+        """Terminate if still alive and wait until the local process exits before releasing locks."""
+        if tree.is_running():
+            tree.terminate_tree(exit_code=exit_code, close_pipes=True)
+        deadline = time.monotonic() + wait_s
+        while tree.is_running() and time.monotonic() < deadline:
+            remaining = max(0.01, deadline - time.monotonic())
+            try:
+                tree.proc.wait(timeout=min(0.2, remaining))
+            except subprocess.TimeoutExpired:
+                tree.terminate_tree(exit_code=exit_code, close_pipes=True)
+        exited = not tree.is_running()
+        tree.close()
+        return exited
+
+    def _checkpoint_cancelled_root_wip(
+        self,
+        *,
+        rid: str,
+        tree: ManagedProcessTree,
+        current: AgentNode | None,
+        expected_model: ModelKind,
+        expected_generation: int,
+        expected_branch: str | None,
+        checkout: Path,
+    ) -> tuple[str | None, str | None]:
+        """Save uncommitted root buffer WIP using the runtime checkpoint flow when safe."""
+        try:
+            dirty_proc = self.worktrees._run_git(
+                ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"],
+                cwd=checkout,
+            )
+        except (GitWorktreeError, subprocess.SubprocessError, OSError) as exc:
+            return None, f"unable to inspect root buffer: {exc}"
+        if not dirty_proc.stdout.strip():
+            return None, None
+
+        with self._lock:
+            owned = self._live_trees.get((rid, "root")) is tree
+        if not owned:
+            return None, "root worker ownership changed"
+        try:
+            self._check_commander_lease(rid)
+        except InvariantViolationError as exc:
+            return None, str(exc)
+        if current is None or current.status != NodeStatus.RUNNING or current.terminating:
+            return None, "root is no longer running"
+        if (
+            current.model != expected_model
+            or current.retry_count != expected_generation
+            or current.buffer_branch != expected_branch
+        ):
+            return None, "root identity or generation changed"
+        if not current.worktree_path or Path(current.worktree_path).resolve() != checkout.resolve():
+            return None, "unexpected root checkout"
+        if current.contract.write_mode != WriteMode.WORKTREE_WRITE:
+            return None, "root is not writable"
+        if "root" in self.store.pending_merges(rid):
+            return None, "root has a pending merge"
+
+        try:
+            before = _checkpoint_snapshot(self, rid, current)
+        except (_UnsafeCheckpoint, GitWorktreeError, OSError):
+            return None, "root buffer is in an unsafe git state"
+        if not before[1]:
+            return None, None
+
+        time.sleep(0.15)
+        try:
+            after = _checkpoint_snapshot(self, rid, current)
+        except (_UnsafeCheckpoint, GitWorktreeError, OSError):
+            return None, "root buffer entered an unsafe git state"
+        if before != after:
+            return None, "active writer detected in root buffer"
+
+        try:
+            commit_sha = self._auto_commit_worktree_if_dirty(current)
+        except (GitWorktreeError, InvariantViolationError, subprocess.SubprocessError, OSError) as exc:
+            return None, f"checkpoint commit failed: {exc}"
+        return commit_sha, None
+
     def execute_commander(
-        self, root: AgentNode, prepared: PreparedInvocation, timeout_s: float,
+        self,
+        root: AgentNode,
+        prepared: PreparedInvocation,
+        timeout_s: float,
+        *,
+        cancel_event: threading.Event | None = None,
     ) -> ExecutionResult:
         """Own the Root worker through collection and checkpoint direct edits on success."""
+        if cancel_event is not None and cancel_event.is_set():
+            return ExecutionResult(
+                "root", 130, "", "Root command cancelled before start.", cancelled=True
+            )
         rid = root.run_id
         checkout = self.worktrees.buffer_dir(rid, "root")
         buf_lock = self._get_buffer_lock(rid, "root")
@@ -561,6 +658,13 @@ class TreeRuntime:
             self.worktrees._assert_worktree_identity(checkout, current.buffer_branch)
             if self.worktrees._run_git(["status", "--porcelain"], cwd=checkout).stdout:
                 raise InvariantViolationError("Root buffer contains uncommitted changes. Review them before continuing.")
+            if cancel_event is not None and cancel_event.is_set():
+                return ExecutionResult(
+                    "root", 130, "", "Root command cancelled before start.", cancelled=True
+                )
+            expected_model = current.model
+            expected_generation = current.retry_count
+            expected_branch = current.buffer_branch
             tree = ManagedProcessTree(
                 prepared.cmd, cwd=checkout, env=prepared.env, stdin_text=prepared.stdin_text,
                 suppress_stderr=prepared.suppress_stderr,
@@ -568,8 +672,94 @@ class TreeRuntime:
             self._track_worker(rid, "root", tree, prepared.stdin_text or "")
 
         # No run or buffer lock during the subprocess: it may itself run baton spawn/merge.
+        done_event = threading.Event()
+        cancel_triggered = threading.Event()
+        watcher: threading.Thread | None = None
+        exited = False
         try:
-            code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
+            if cancel_event is not None:
+                def _watch_cancel() -> None:
+                    while not done_event.is_set():
+                        if cancel_event.wait(0.05):
+                            if done_event.is_set():
+                                return
+                            cancel_triggered.set()
+                            tree.terminate_tree(exit_code=130, close_pipes=False)
+                            if not done_event.wait(2.0):
+                                tree.terminate_tree(exit_code=130, close_pipes=True)
+                            return
+
+                watcher = threading.Thread(
+                    target=_watch_cancel,
+                    name=f"baton-cancel-{rid}-root",
+                    daemon=True,
+                )
+                watcher.start()
+
+            try:
+                code, stdout, stderr, timed_out = tree.wait_and_collect(timeout_s=timeout_s)
+            except (OSError, ValueError):
+                if not (
+                    cancel_triggered.is_set()
+                    or (cancel_event is not None and cancel_event.is_set())
+                ):
+                    raise
+                code, stdout, stderr, timed_out = 130, "", "", False
+            finally:
+                done_event.set()
+                if watcher is not None:
+                    watcher.join(timeout=3.0)
+
+            was_cancelled = cancel_triggered.is_set() or (
+                cancel_event is not None and cancel_event.is_set()
+            )
+            exited = self._ensure_process_tree_exited(
+                tree, exit_code=130 if was_cancelled else 137
+            )
+            if was_cancelled:
+                exit_code = code if code != 0 else 130
+                stdout_tail = extract_provider_final_text(stdout)
+                if not exited:
+                    return ExecutionResult(
+                        "root",
+                        exit_code,
+                        stdout_tail,
+                        "Root command cancelled; original process tree did not exit in time. "
+                        "Next turn blocked and root buffer left untouched.",
+                        timed_out=False,
+                        cancelled=True,
+                    )
+                with buf_lock, run_lock:
+                    current = self.store.get_node(rid, "root")
+                    checkpoint_sha, checkpoint_err = self._checkpoint_cancelled_root_wip(
+                        rid=rid,
+                        tree=tree,
+                        current=current,
+                        expected_model=expected_model,
+                        expected_generation=expected_generation,
+                        expected_branch=expected_branch,
+                        checkout=checkout,
+                    )
+                if checkpoint_err is not None:
+                    message = (
+                        f"Root command cancelled; failed to save WIP checkpoint ({checkpoint_err}). "
+                        "Uncommitted changes preserved in root buffer."
+                    )
+                elif checkpoint_sha is not None:
+                    message = (
+                        f"Root command cancelled; saved WIP checkpoint {checkpoint_sha[:10]} in root buffer."
+                    )
+                else:
+                    message = "Root command cancelled."
+                return ExecutionResult(
+                    "root",
+                    exit_code,
+                    stdout_tail,
+                    message,
+                    timed_out=False,
+                    cancelled=True,
+                )
+
             with buf_lock, run_lock:
                 current = self.store.get_node(rid, "root")
                 if not current or current.status != NodeStatus.RUNNING or current.terminating:
@@ -584,11 +774,15 @@ class TreeRuntime:
                     self._auto_commit_worktree_if_dirty(current)
                 return ExecutionResult("root", code, extract_provider_final_text(stdout), stderr, timed_out)
         except BaseException:
-            if tree.is_running():
-                tree.terminate_tree()
+            done_event.set()
+            if watcher is not None:
+                watcher.join(timeout=3.0)
+            exited = self._ensure_process_tree_exited(tree, exit_code=137)
             raise
         finally:
-            self._forget_worker(rid, "root", tree)
+            if exited or not tree.is_running():
+                tree.close()
+                self._forget_worker(rid, "root", tree)
 
     def _start_background_collector(
         self,
