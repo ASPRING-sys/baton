@@ -3,13 +3,14 @@ from pathlib import Path
 from queue import Queue
 from threading import Event
 import time
+from argparse import Namespace
 
 import pytest
 
 from baton import cli, relay
 from baton.commander import CommanderExecOutcome, CommanderSession, load_journal
 from baton.live_session import LiveSession
-from baton.models import ModelKind
+from baton.models import HandoffReason, ModelKind
 from baton.supervisor import TreeRuntime, adapters
 from tests.test_bootstrap_runtime import _init_repo
 from tests.test_daemon import confirmed
@@ -64,14 +65,19 @@ def test_input_remains_live_and_turns_are_serial(chat):
     assert [turn.user_message for turn in chat.journal.turns] == ["one", "two", "three"]
     assert len(seen) == 3 and "answer1" in seen[1] and "answer2" in seen[2]
     assert sum("answer3" in line for line in output) == 1
+    assert output[-1] == "Commander session closed."
 
 
 def test_daemon_reply_and_queued_input_follow_new_owner(setup, monkeypatch):
     monitor, rt, args, calls = setup
     rid = monitor.run_id
-    attached = CommanderSession(TreeRuntime(rt.repo_root), rid, available_models=[
-        ModelKind.CODEX, ModelKind.ANTIGRAVITY,
-    ])
+    monkeypatch.setattr(cli, "detect_local_adapters", lambda _: {
+        "available_models": ["codex", "antigravity"],
+    })
+    args_chat = Namespace(command="chat", repo=rt.repo_root, resume=True)
+    with rt._commander_lease(rid):
+        attached, resumed_id = cli._prepare_commander_session(args_chat, goal="observe")
+        assert resumed_id == rid and not calls
     prompts = []
 
     def execute(model, effort, prompt):
@@ -105,6 +111,45 @@ def test_daemon_reply_and_queued_input_follow_new_owner(setup, monkeypatch):
     assert events.empty()
 
 
+def test_message_waits_for_owner_snapshot_during_busy_run_lock(chat, monkeypatch):
+    other = TreeRuntime(chat.rt.repo_root)
+    rid = chat.run_id
+    events, calls, contended = Queue(), [], Event()
+
+    def execute(model, effort, prompt):
+        calls.append(model)
+        return CommanderExecOutcome(stdout="received")
+
+    chat.executor_fn = execute
+    lock = chat.rt._get_run_lock(rid)
+    acquire = lock.acquire
+
+    def observe(*args, **kwargs):
+        acquired = acquire(*args, **kwargs)
+        if not acquired:
+            contended.set()
+        return acquired
+
+    monkeypatch.setattr(lock, "acquire", observe)
+    live = LiveSession(chat, events.put, poll_interval=.02)
+    try:
+        with other._get_run_lock(rid):
+            other.handoff_node(run_id=rid, node_id="root", to_model=ModelKind.ANTIGRAVITY,
+                               reason=HandoffReason.MANUAL_HANDOFF)
+            live.submit("one follow-up")
+            contended.clear()
+            assert contended.wait(3)
+            assert "queued: 1" in live.status()
+            assert not calls
+        assert events.get(timeout=5).kind == "owner"
+        assert events.get(timeout=5).kind == "progress"
+        assert events.get(timeout=5).text == "received"
+    finally:
+        live.close()
+    assert calls == [ModelKind.ANTIGRAVITY]
+    assert [t.user_message for t in load_journal(other.repo_root, rid).turns] == ["one follow-up"]
+
+
 def test_interrupt_redirects_real_local_process_without_failover(chat, monkeypatch):
     rt, rid = chat.rt, chat.run_id
     buf = Path(rt.store.get_node(rid, "root").worktree_path)
@@ -132,6 +177,8 @@ def test_interrupt_redirects_real_local_process_without_failover(chat, monkeypat
         live.close()
     assert len(calls) == 3
     assert "change direction" in calls[1] and "later" in calls[2]
+    assert "original task" in calls[1] and "interrupt" in calls[1].lower()
+    assert not chat.journal.turns[0].success
     assert chat.journal.turns[-1].assistant_message == "v1"
     assert not rt.store.list_handoffs(rid) and not rt.has_worker(rid, "root")
     assert not (rt.repo_root / "draft").exists()

@@ -276,4 +276,3 @@ def test_agy_root_in_worktree_buffer_gets_repo_add_dir_while_leaf_stays_isolated
 
     leaf_inv = adapter.prepare(_node(), leaf_wt, "Work", base_env={}, require_binary=False)
     assert "--add-dir" not in leaf_inv.cmd
-

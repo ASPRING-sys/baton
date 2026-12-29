@@ -563,9 +563,13 @@ class CommanderSession:
 
     def refresh_owner(self) -> tuple[bool, list[CommanderTurn]]:
         """Read-only sync of live Root owner, generation, config, and new journal turns."""
+        return self.try_refresh_owner() or (False, [])
+
+    def try_refresh_owner(self) -> tuple[bool, list[CommanderTurn]] | None:
+        """None means no snapshot was available. Do not dispatch on stale state."""
         run_lock = self.rt._get_run_lock(self.run_id)
         if not run_lock.acquire(blocking=False):
-            return False, []
+            return None
         try:
             journal_path = commander_journal_path(self.repo_root, self.run_id)
             disk_journal = (
@@ -842,15 +846,25 @@ class CommanderSession:
         failover_banner: str | None = None
         last_outcome = CommanderExecOutcome(exit_code=1, stderr="turn did not execute")
 
+        def cancelled(message: str, code: int) -> CommanderTurnResult:
+            turn = CommanderTurn(
+                turn_index=turn_index, user_message=user_message, assistant_message=message,
+                commander_model=self.commander_model, commander_effort=self.commander_effort,
+                success=False, exit_code=code,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                # Preserve context for corrections without replaying the aborted request.
+                turn.assistant_message = f"Interrupted by user. {message}"
+                self.journal.append_turn(turn)
+                self.persist_commander_state()
+            return CommanderTurnResult(
+                **turn.model_dump(exclude={"created_at"}), error=message,
+                summary=message, failovers=turn_failovers,
+            )
+
         while True:
             if cancel_event is not None and cancel_event.is_set():
-                message = "Root command cancelled"
-                return CommanderTurnResult(
-                    turn_index=turn_index, user_message=user_message, assistant_message=message,
-                    commander_model=self.commander_model, commander_effort=self.commander_effort,
-                    success=False, exit_code=1, error=message,
-                    summary=message, failovers=turn_failovers,
-                )
+                return cancelled("Root command cancelled", 130)
             if on_event is not None:
                 try:
                     on_event(
@@ -873,13 +887,7 @@ class CommanderSession:
             )
             last_outcome = outcome
             if outcome.cancelled:
-                message = outcome.stderr or "Root command cancelled"
-                return CommanderTurnResult(
-                    turn_index=turn_index, user_message=user_message, assistant_message=message,
-                    commander_model=self.commander_model, commander_effort=self.commander_effort,
-                    success=False, exit_code=outcome.exit_code or 1, error=message,
-                    summary=message, failovers=turn_failovers,
-                )
+                return cancelled(outcome.stderr or "Root command cancelled", outcome.exit_code or 1)
             self._assert_owner()
             if outcome.ok:
                 from baton.metrics import extract_provider_final_text
@@ -1168,6 +1176,8 @@ class CommanderSession:
             return (
                 "Commander slash commands:\n"
                 "  /help                 Show this help\n"
+                "  /status               Show Root, execution state and queue length\n"
+                "  /interrupt [message]  Stop this client's active turn and prioritize a correction\n"
                 "  /pool [--json]        Show numbered harness/model pool table (or JSON)\n"
                 "  /tree                 Show live Baton state as JSON\n"
                 "  /swap <# | harness/model> [fast|balanced|deep|extreme|<native>]  "
@@ -1336,33 +1346,7 @@ class CommanderSession:
         input_fn: Callable[[str], str] | None = None,
         output_fn: Callable[[str], Any] | None = None,
     ) -> int:
-        read_line = input_fn if input_fn is not None else input
-        emit = output_fn if output_fn is not None else print
-        self.exit_requested = False
-        while not self.exit_requested:
-            prompt_label = f"[{self._active_prompt_label()}] you> "
-            try:
-                raw = read_line(prompt_label)
-            except (EOFError, KeyboardInterrupt):
-                break
-            line = (raw or "").strip()
-            if not line:
-                continue
-            if line.startswith("/"):
-                output = self.handle_slash_command(line)
-                if output:
-                    emit(output)
-                continue
-            def _emit_live(msg: str) -> None:
-                if emit is print:
-                    print(msg, flush=True)
-                else:
-                    emit(msg)
+        """Compatibility entry point for callers using the original terminal API."""
+        from baton.cli import run_chat
 
-            try:
-                result = self.run_turn(line, on_event=_emit_live)
-            except KeyboardInterrupt:
-                emit("\n[Interrupted] Turn cancelled. You can continue chatting or type /exit.")
-                continue
-            emit(result.assistant_message)
-        return 0
+        return run_chat(self, input_fn, output_fn)

@@ -85,7 +85,8 @@ class LiveSession:
             if self._closing or self._cancel or self._pending or c.rt._commander_lease(c.run_id).locked():
                 return "Session busy. Retry after the current work finishes."
             # The command itself checks the owner again under the runtime lock.
-            self._refresh()
+            if not self._refresh():
+                return "Session busy. Retry after the current work finishes."
             return c.handle_slash_command(line)
 
     def close(self) -> None:
@@ -95,14 +96,18 @@ class LiveSession:
             self._cv.notify()
         self._worker.join()
 
-    def _refresh(self) -> None:
+    def _refresh(self) -> bool:
         c = self.commander
-        changed, turns = c.refresh_owner()
+        snapshot = c.try_refresh_owner()
+        if snapshot is None:
+            return False
+        changed, turns = snapshot
         if changed:
             self._emit(SessionEvent("owner", c.current_model, c._active_prompt_label()))
         for turn in turns:
             self._emit(SessionEvent("reply" if turn.success else "error", turn.commander_model,
                                     turn.assistant_message))
+        return True
 
     def _loop(self) -> None:
         c = self.commander
@@ -114,19 +119,19 @@ class LiveSession:
                 with self._cv:
                     if self._closing and not self._pending:
                         return
-                    self._refresh()
-                    if self._pending:
-                        claimed = lease.acquire(blocking=False)
-                    if not claimed:
+                    # Observe peer turns without the lease, but dispatch only after
+                    # reading a consistent owner and journal under our own lease.
+                    claimed = bool(self._pending) and lease.acquire(blocking=False)
+                    if not self._refresh() or not claimed:
+                        if claimed:
+                            lease.release()
+                            claimed = False
                         if self._closing:
                             self._emit(SessionEvent("error", c.current_model,
                                 f"Root busy elsewhere. {len(self._pending)} unsent message(s)."))
                             return
                         self._cv.wait(self._interval)
                         continue
-                    # Re-read after claiming. A takeover may have finished between
-                    # the idle observation and acquiring the cross-process lease.
-                    self._refresh()
                     message = self._pending.popleft()
                     self._cancel = Event()
                 c.rt._check_active_run(c.run_id)

@@ -31,12 +31,18 @@ baton resolve --event <id> --decision APPROVE_CONTINUE --confirmed
 
 ## Chat commands
 
+In `baton chat`, type while the lead is working. Plain messages wait in order for the next turn. When a daemon takes over, the open chat shows the new lead and its saved replies. Queued messages go to the current lead once it is free. Use `baton chat --resume` to reconnect. Unsent messages live only in the open client.
+
 | Type | What happens |
 | --- | --- |
+| `/status` | Show the lead, local or external activity, and queue length |
+| `/interrupt [correction]` | Stop this client's current turn. If safe, checkpoint unfinished edits in the Root buffer. Run the correction before queued messages. |
 | `/pool` | Numbered list of every AI you can use, with live status |
 | `/swap 3` | Switch the lead to row #3 of `/pool` (add `fast` / `balanced` / `deep` / `extreme` to set thinking depth) |
 | `/tree` · `/report` | See progress, files changed, and tokens spent per model |
 | `/finalize` | Merge the verified result and clean up this run's merged worktrees and temporary branches |
+
+Use `/tree` or `/report` while work is running. Wait until idle for `/swap` or `/finalize`. Interrupting cannot stop another client's turn or undo actions already taken. If a checkpoint fails, review the preserved changes before continuing.
 
 `baton tree` groups children under each parent. Both `baton tree --json` and the chat command `/tree` retain the original JSON order.
 

@@ -300,6 +300,9 @@ def run_chat(session: CommanderSession, input_fn=None, output_fn=None) -> int:
                 continue
             if not line:
                 continue
+            if line.lower() == "/exit":
+                session.exit_requested = True
+                break
             if line.startswith("/"):
                 response = live.command(line)
                 if response:
@@ -308,6 +311,8 @@ def run_chat(session: CommanderSession, input_fn=None, output_fn=None) -> int:
                 write(f"Queued. {live.status()}")
     finally:
         live.close()
+    if session.exit_requested:
+        write("Commander session closed.")
     return 0
 
 

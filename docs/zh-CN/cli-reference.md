@@ -31,12 +31,18 @@ baton resolve --event <id> --decision APPROVE_CONTINUE --confirmed
 
 ## 对话内命令
 
+`baton chat` 在执行期间也能收消息。普通消息按发送顺序排队，当前轮结束后再处理。Daemon 换帅后，已打开的会话会显示新负责人及其保存的回复，排队消息由接班者在空闲后处理。可用 `baton chat --resume` 重新连接。尚未发出的消息只保存在当前客户端内存中。
+
 | 输入 | 效果 |
 | --- | --- |
+| `/status` | 查看当前负责人、本地或外部执行状态及队列长度 |
+| `/interrupt [纠正内容]` | 中断本客户端正在执行的一轮，条件允许时将未完成改动保存到 Root 缓冲区。纠正内容会优先于排队消息执行。 |
 | `/pool` | 打印带编号的本机可用 AI 列表与实时冷却状态 |
 | `/swap 3` | 直接切到 `/pool` 里的第 3 号模型（后面可加 `fast` / `balanced` / `deep` / `extreme` 调思考深度） |
 | `/tree` · `/report` | 查看任务进度、改了哪些文件、每个模型花了多少 Token |
 | `/finalize` | 确认合入基础分支后，自动清理本次已合入的工作树和临时分支 |
+
+执行时可用 `/tree`、`/report` 查看进度，等空闲后再用 `/swap` 或 `/finalize`。中断不会停止其他客户端的回合，也不会撤销已执行的操作。如果保存检查点失败，请先检查保留的改动。
 
 `baton tree` 按父节点分组显示子任务。`baton tree --json` 和对话中的 `/tree` 保留原有 JSON 顺序。
 
