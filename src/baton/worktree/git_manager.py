@@ -31,13 +31,31 @@ from baton.models import (
 )
 from baton.python_env import verification_python_env
 from baton.state_machine import check_changed_files_in_scope
-from baton.worktree import MergeResult, WorktreeInfo
 
 _DEPENDENCY_DIRS = ("node_modules", ".venv", "venv")
 
 
 class GitWorktreeError(RuntimeError):
     """Raised when a Git worktree or merge buffer operation fails unexpectedly."""
+
+
+@dataclass(frozen=True, slots=True)
+class WorktreeInfo:
+    node_id: str
+    worktree_path: Path
+    branch_name: str
+    base_commit: str
+
+
+@dataclass(frozen=True, slots=True)
+class MergeResult:
+    status: str  # "MERGED" | "SCOPE_VIOLATION" | "MERGE_CONFLICT" | "VERIFY_FAILED"
+    merge_commit: str | None = None
+    savepoint_commit: str | None = None
+    violating_files: tuple[str, ...] = ()
+    conflict_files: tuple[str, ...] = ()
+    verify_exit_code: int | None = None
+    verify_output_tail: str = ""
 
 
 @dataclass(frozen=True, slots=True)

@@ -10,7 +10,6 @@
 | `baton generate --modality image\|video\|audio --out <path> "<prompt>"` | Generate a media asset with the best available provider |
 | `baton verify-asset <file>` | Verify a generated asset's real format, size and dimensions |
 | `baton setup [--install-mcp]` | Detect CLIs, write `~/.baton/config.yaml`, optionally register MCP |
-| `baton demo` · `baton serve` | Zero-key demo · local dashboard |
 | `baton mcp --repo .` | MCP server for IDE chats |
 | `baton init-run` · `spawn` · `merge` · `handoff` · `resume` · `finalize` | Low-level orchestration primitives |
 | `baton report` · `tree` · `metrics` | Progress, token ledger, efficiency trend |
@@ -19,6 +18,16 @@
 Run `baton --help` for the command list or `baton spawn --help` for a command’s flags. For baselines, see [pytest-gate](troubleshooting.md). For monitoring, see [daemon](handoff.md).
 
 `baton init-run` and MCP `atree_init_run` default to automatic handoff with a verified Codex turn or explicit host PID (`--host-pid` / `host_pid`). Use `--no-daemon` (`daemon: false`) to disable it. Use `--daemon` (`daemon: true`) to report startup failure as an error. The run survives either way. Retry `baton daemon start --takeover` with a valid binding.
+
+## Resolve a pending escalation
+
+Find the event ID in `baton report --json` under `pending_escalations`. Only after the user explicitly approves that event and decision, run e.g.
+
+```sh
+baton resolve --event <id> --decision APPROVE_CONTINUE --confirmed
+```
+
+`APPROVE_CONTINUE` resumes eligible nodes unless another decision is pending for them. `DISMISS` closes the event without lifting a pause. For subtree control use `PAUSE`, `CANCEL`, `REPLAN` or `KILL`. The target defaults to the source. Use `--target` only within the event scope or source ancestry. A decision does not authorize finalization.
 
 ## Chat commands
 
@@ -45,6 +54,6 @@ MCP retains the `atree_` tool names and requires explicit user approval of the r
 
 Use `baton finalize --detach` to keep finalization running independently. See [delivery and recovery](handoff.md#handoff-during-finalization) for `--tag`, `--push`, `--release` and `--resume-delivery`.
 
-Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
+Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 
 `finalize` replays merged workers' verification commands in merge order in a separate checkout, running each distinct command once. Add a combined check with `baton finalize --verify-cmd "python -m pytest -q"`. Use repeatable commands with available dependencies and no publishing side effects. Diverging branches require a verification command. Failed checks leave the target branch and task worktrees in place. A fast-forward without configured checks still performs Git checks only.

@@ -1,6 +1,6 @@
-# AgentTree 协议与契约规范（v0.1 Frozen Baseline）
+# Baton 运行协议与契约
 
-本规范是 Stage 1 编码和 `agent-team` 独立盲审（Codex 实现 vs DSH 反例审计）的**唯一裁决依据**。凡本规范未放开的边界，实现不得擅自放宽或缩小；需要变更契约时必须先升级文档并同步更新 `schemas/` 与 `src/agenttree/models.py`。
+变更运行契约时同步更新 `schemas/` 与 `src/baton/models.py`。另见[架构说明](ARCHITECTURE.md)。
 
 ---
 
@@ -10,9 +10,9 @@
 | --- | --- | --- |
 | Run ID | `run-<YYYYMMDD>-<6位小写十六进制>` | `run-20261224-a1b2c3` |
 | Node ID | Root 固定 `root`；子节点为 `n-<slug>`（如 `n-a1`、`n-a1-1` 或 `n-<8位十六进制>`，正则 `^n-[a-z0-9][a-z0-9_-]{0,31}\Z`），全 Run 唯一 | `root`, `n-a1`, `n-a1-1` |
-| Workspace 分支 | `atree/<run_id>/<node_id>/work` | `atree/run-20261224-a1b2c3/n-a1/work` |
-| Merge Buffer 分支 | `atree/<run_id>/<node_id>/buffer`（仅非叶子节点按需创建） | `atree/run-20261224-a1b2c3/root/buffer` |
-| Worktree 目录 | `<repo>/.agenttree/worktrees/<run_id>/<node_id>/work` 与 `.../buffer` | 隔离在 `.agenttree/` 下且被 `.git/info/exclude` 忽略 |
+| Workspace 分支 | `baton/<run_id>/<node_id>/work` | `baton/run-20261224-a1b2c3/n-a1/work` |
+| Merge Buffer 分支 | `baton/<run_id>/<node_id>/buffer`（仅非叶子节点按需创建） | `baton/run-20261224-a1b2c3/root/buffer` |
+| Worktree 目录 | `<repo>/.baton/worktrees/<run_id>/<node_id>/work` 与 `.../buffer` | 隔离在 `.baton/` 下且被 `.git/info/exclude` 忽略 |
 
 **分支隔离硬约束**：
 1. 任何子 Agent 禁止直接检出或提交到 `main` / `master` 或基线分支。
@@ -66,7 +66,7 @@
 | `L0` | `LOCAL_RECOVERABLE` | 节点本地自处理（仅记录事件） | 无 |
 | `L1` | `TASK_BLOCKED` | 直接父节点 | 源节点转 `ESCALATED` |
 | `L2` | `SUBTREE_DESIGN_FLAW` | 直接父节点（父无法解决则逐级上传至 LCA/Root） | 源节点转 `ESCALATED`，可选暂停同子树受影响兄弟 |
-| `L3` | `GLOBAL_ARCH_FLAW` | 若源节点 `can_escalate_root=true` 则直达 `root`（同时抄送父路径）；否则逐级上报直接父节点 | 源节点转 `ESCALATED`；若开启人工闸门则通知 GUI |
+| `L3` | `GLOBAL_ARCH_FLAW` | 若源节点 `can_escalate_root=true` 则直达 `root`（同时抄送父路径）；否则逐级上报直接父节点 | 源节点转 `ESCALATED`；若开启人工闸门则报告给用户 |
 | `L4` | `CRITICAL_SAFETY` | 强制直达 `root` + 人类闸门 | Runtime **立即自动 `PAUSE`** 受影响 `scope` 内的全部活跃节点 |
 
 **核心约束**：
@@ -109,26 +109,25 @@
 
 对应 Schema：[schemas/session_handshake.schema.json](../schemas/session_handshake.schema.json)
 
-当用户在并行 GUI 中选定目标仓库与总负责人并启动 Run 时，Runtime 在目标仓库写入：
-`<target_repo>/.agenttree/active_session.json`
+初始化任务时，Runtime 在目标仓库写入
+`<target_repo>/.baton/active_session.json`
 
 关键字段：
 - `schema_version`: `"0.1"`
 - `run_id`: 当前 Run 标识
 - `repo_root`: 规范化后的目标仓库绝对路径
 - `base_branch`: 起始基线分支与 `base_commit`
-- `root_agent`: `"antigravity" | "codex" | "dsh" | "human"`
-- `runtime_url`: 本地控制平面地址（如 `http://127.0.0.1:18731`）
+- `root_agent`: 当前 Root 的注册标识
 - `db_path`: SQLite 状态库路径
 - `policy`: `{ max_depth, max_parallel_codex, human_gate_levels: ["L3", "L4"] }`
 
-**安全要求**：写入前必须确保 `.agenttree/` 已出现在目标仓库的 `.git/info/exclude` 中，防止任何 Agent 的 `git add .` 误将运行态文件提交进 Git 历史。
+**安全要求**：写入前必须确保 `.baton/` 已出现在目标仓库的 `.git/info/exclude` 中，防止任何 Agent 的 `git add .` 误将运行态文件提交进 Git 历史。
 
 ---
 
 ## 7. 零额外额度消耗的效率量度（Passive Efficiency Telemetry）
 
-为回答「随着工作流迭代，Token 效率是否变高、同等任务消耗额度是否变少」且**不消耗用户真实额度跑测试**，Runtime 在日常运行中被动采集并计算以下指标（详见 `src/agenttree/metrics.py`）：
+为回答「随着工作流迭代，Token 效率是否变高、同等任务消耗额度是否变少」且**不消耗用户真实额度跑测试**，Runtime 在日常运行中被动采集并计算以下指标（详见 `src/baton/metrics.py`）：
 
 1. **实测运营指标（Measured）**：
    - `total_attempts` / `accepted_attempts` / `rework_attempts`（失败/取消/回滚次数）

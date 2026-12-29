@@ -1,13 +1,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence, Set as AbstractSet
 from typing import Literal
-
-try:
-    from collections.abc import AbstractSet, Sequence
-except ImportError:  # Python 3.13 removed the AbstractSet alias.
-    from collections.abc import Sequence
-    from collections.abc import Set as AbstractSet
 
 from pydantic import BaseModel, ConfigDict
 
@@ -66,6 +61,14 @@ _TRANSIENT_NETWORK_PATTERN = re.compile(
     r"\b502\b|\b503\b|\b504\b|socket hang up|temporary failure",
     re.IGNORECASE,
 )
+
+
+def headless_tool_denied(model: ModelKind, stdout: str, stderr: str) -> bool:
+    """A host tool denial must stay with the owner, even in a long diagnostic."""
+    return model.harness == "agy" and any(
+        "permission that headless mode cannot prompt for" in stream.casefold()
+        for stream in (stderr, stdout)
+    )
 
 
 def classify_provider_error(

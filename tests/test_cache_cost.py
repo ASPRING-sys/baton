@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import re
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -367,14 +366,6 @@ def test_estimate_run_costs_complete_and_explicit_zero_rate() -> None:
     assert cost.total_usd == 2.05
 
 
-class _FakeConn:
-    def execute(self, *_args: object, **_kwargs: object) -> _FakeConn:
-        return self
-
-    def fetchall(self) -> list[object]:
-        return []
-
-
 class _FakeStore:
     def __init__(self, run_id: str, records: list[NodeTelemetry]) -> None:
         self._run_id = run_id
@@ -419,9 +410,8 @@ class _FakeStore:
     def pending_merges(self, _run_id: str) -> list[object]:
         return []
 
-    @contextmanager
-    def _read_conn(self):
-        yield _FakeConn()
+    def pending_escalations(self, _run_id: str) -> list[dict]:
+        return []
 
 
 class _FakeRuntime:
@@ -430,6 +420,9 @@ class _FakeRuntime:
         self._run_id = run_id
         self._records = records
         self.store = _FakeStore(run_id, records)
+
+    def active_children(self, _run_id: str, nodes: dict) -> list[str]:
+        return [n.node_id for n in nodes.values() if n.node_id != "root" and n.status != NodeStatus.COMPLETED]
 
     def recovery_actions(self, _run_id: str) -> list[dict]:
         return []

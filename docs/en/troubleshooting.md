@@ -34,6 +34,6 @@ A successful recording means the suite ran to completion. Existing failures are 
 - Transient network errors retry on the same model with jitter; quota/deprecated-model errors trigger failover.
 - Windows: Job Object process-tree termination, short worktree paths for `MAX_PATH`, safe junction cleanup, UTF-8 everywhere, `GIT_TERMINAL_PROMPT=0` so no agent hangs on a Git prompt.
 
-Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The HTTP endpoint accepts `POST /api/runs/{run_id}/finalize?cleanup=false`. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
+Use `baton finalize --keep-worktrees` or `/finalize --keep-worktrees` to retain the checkouts and branches. The old `--cleanup` flag still works. Cleanup starts only after a successful merge. Baton reports any worktree it cannot safely remove in `cleanup_warnings`. Run history and metrics remain available.
 
 Read [usage and cost estimates](configuration.md) for incomplete cache data or unexpected token totals.

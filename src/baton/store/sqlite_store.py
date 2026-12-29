@@ -34,6 +34,7 @@ from baton.state_machine import (
     TERMINAL_STATUSES,
     can_transition,
     compute_prune_plan,
+    get_ancestors,
     route_escalation,
     validate_spawn,
 )
@@ -524,64 +525,68 @@ class SQLiteTreeStore:
         replanned: bool = False,
     ) -> AgentNode:
         with self._write_tx() as conn:
-            row = conn.execute(
-                "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
-                (run_id, node_id),
-            ).fetchone()
-            if row is None:
-                raise NodeNotFoundError(f"Node {node_id!r} not found in run {run_id!r}")
-            node = self._row_to_node(row)
+            return self._transition_in_tx(conn, run_id, node_id, target_status, reason, replanned)
 
-            ok, msg = can_transition(
-                node.status,
-                target_status,
-                retry_count=node.retry_count,
-                max_retries=node.contract.max_retries,
-                replanned=replanned,
-            )
-            if not ok:
-                raise InvariantViolationError(msg)
+    def _transition_in_tx(self, conn: sqlite3.Connection, run_id: str, node_id: str,
+                          target_status: NodeStatus, reason: str, replanned: bool = False) -> AgentNode:
+        row = conn.execute(
+            "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
+            (run_id, node_id),
+        ).fetchone()
+        if row is None:
+            raise NodeNotFoundError(f"Node {node_id!r} not found in run {run_id!r}")
+        node = self._row_to_node(row)
 
-            new_retry = node.retry_count
-            if node.status == NodeStatus.FAILED and target_status == NodeStatus.RUNNING:
-                if not replanned:
-                    new_retry += 1
+        ok, msg = can_transition(
+            node.status,
+            target_status,
+            retry_count=node.retry_count,
+            max_retries=node.contract.max_retries,
+            replanned=replanned,
+        )
+        if not ok:
+            raise InvariantViolationError(msg)
 
-            new_terminating = node.terminating or (target_status == NodeStatus.CANCELLED)
-            now = _utc_iso()
-            conn.execute(
-                """
-                UPDATE nodes
-                SET status = ?, retry_count = ?, terminating = ?, updated_at = ?
-                WHERE run_id = ? AND node_id = ?
-                """,
-                (
-                    target_status.value,
-                    new_retry,
-                    int(new_terminating),
-                    now,
-                    run_id,
-                    node_id,
-                ),
-            )
-            self._append_event(
-                conn,
-                run_id=run_id,
-                node_id=node_id,
-                event_type="NODE_TRANSITION",
-                payload={
-                    "from": node.status.value,
-                    "to": target_status.value,
-                    "retry_count": new_retry,
-                    "replanned": replanned,
-                    "reason": reason,
-                },
-            )
-            updated = conn.execute(
-                "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
-                (run_id, node_id),
-            ).fetchone()
-            return self._row_to_node(updated)
+        new_retry = node.retry_count
+        if node.status == NodeStatus.FAILED and target_status == NodeStatus.RUNNING:
+            if not replanned:
+                new_retry += 1
+
+        new_terminating = node.terminating or (target_status == NodeStatus.CANCELLED)
+        now = _utc_iso()
+        conn.execute(
+            """
+            UPDATE nodes
+            SET status = ?, retry_count = ?, terminating = ?, updated_at = ?
+            WHERE run_id = ? AND node_id = ?
+            """,
+            (
+                target_status.value,
+                new_retry,
+                int(new_terminating),
+                now,
+                run_id,
+                node_id,
+            ),
+        )
+        self._append_event(
+            conn,
+            run_id=run_id,
+            node_id=node_id,
+            event_type="NODE_TRANSITION",
+            payload={
+                "from": node.status.value,
+                "to": target_status.value,
+                "retry_count": new_retry,
+                "replanned": replanned,
+                "reason": reason,
+            },
+        )
+        updated = conn.execute(
+            "SELECT * FROM nodes WHERE run_id = ? AND node_id = ?",
+            (run_id, node_id),
+        ).fetchone()
+        return self._row_to_node(updated)
 
     def record_escalation(self, event: EscalationEvent) -> EscalationEvent:
         with self._write_tx() as conn:
@@ -592,6 +597,13 @@ class SQLiteTreeStore:
                     f"Escalation source {event.source_node_id!r} not found in run {event.run_id!r}"
                 )
 
+            # A resolution is keyed by run and event ID, even across restarts.
+            if conn.execute(
+                """SELECT 1 FROM events WHERE run_id = ? AND event_type = 'ESCALATION_RECORDED'
+                   AND json_extract(payload_json, '$.escalation.event_id') = ? LIMIT 1""",
+                (event.run_id, event.event_id),
+            ).fetchone():
+                raise InvariantViolationError("Duplicate escalation event ID")
             decision = route_escalation(nodes, event, policy)
             now = _utc_iso()
 
@@ -729,6 +741,9 @@ class SQLiteTreeStore:
             return plan.affected_bottom_up
 
     def pending_escalations(self, run_id: str) -> list[dict]:
+        return [record["escalation"] for record in self.pending_decisions(run_id)]
+
+    def pending_decisions(self, run_id: str, *, nodes: dict[str, AgentNode] | None = None) -> list[dict]:
         """Return unresolved non-L0 events in the order in which they were raised."""
         with self._read_conn() as conn:
             rows = conn.execute(
@@ -737,14 +752,38 @@ class SQLiteTreeStore:
                    ORDER BY seq""",
                 (run_id,),
             ).fetchall()
-        recorded, resolved = [], set()
+        pending = {}
         for row in rows:
             payload = json.loads(row["payload_json"])
-            if row["event_type"] == "ESCALATION_RECORDED":
-                recorded.append(payload["escalation"])
-            elif isinstance(payload.get("event_id"), str):
-                resolved.add(payload["event_id"])
-        return [e for e in recorded if e.get("severity") != "L0" and e.get("event_id") not in resolved]
+            if row["event_type"] == "ESCALATION_RESOLVED":
+                pending.pop(payload.get("event_id"), None)
+                continue
+            esc = payload["escalation"]
+            if esc["severity"] == "L0":
+                continue
+            if nodes and pending and esc["severity"] == "L4":
+                # An overlapping gate did not re-pause descendants already held by
+                # an earlier gate. Carry those holds forward, never manual pauses.
+                held = {n for p in pending.values() for n in p.get("paused_nodes", [])}
+                scope = set(esc["scope"])
+                payload["paused_nodes"] = sorted(set(payload.get("paused_nodes", [])) | {
+                    n for n in held if n in nodes and (
+                        n == esc["source_node_id"] or n in scope or scope.intersection(get_ancestors(nodes, n))
+                    )
+                })
+            pending[esc["event_id"]] = payload
+        return list(pending.values())
+
+    def record_resolution(self, run_id: str, event_id: str, target: str, decision: str,
+                          note: str, resume: list[str]) -> None:
+        """The run lock serializes decisions. Resume and acknowledge in one transaction."""
+        with self._write_tx() as conn:
+            for nid in dict.fromkeys(resume):
+                self._transition_in_tx(conn, run_id, nid, NodeStatus.RUNNING, f"human_gate:{event_id}")
+            self._append_event(
+                conn, run_id=run_id, node_id=target, event_type="ESCALATION_RESOLVED",
+                payload={"event_id": event_id, "decision": decision, "target_node_id": target, "note": note},
+            )
 
     def pending_merges(self, run_id: str) -> dict[str, tuple[str, str]]:
         """Map parent to (child, pre-merge HEAD), including interrupted trials."""

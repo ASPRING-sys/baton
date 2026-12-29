@@ -38,6 +38,7 @@ def test_wheel_excludes_web_gui_and_retains_runtime_dependencies() -> None:
         with ZipFile(wheel) as archive:
             names = archive.namelist()
             assert "baton/registry.json" in names
+            assert "baton/skills/baton-root/SKILL.md" in names
             assert not any(name.startswith("baton/server/") for name in names)
             metadata, = (n for n in names if n.endswith(".dist-info/METADATA"))
             headers = BytesParser().parsebytes(archive.read(metadata))

@@ -6,7 +6,6 @@ import sys
 import time
 
 import pytest
-from baton import cli
 from baton.commander import CommanderSession
 from baton.models import ModelKind, EffortLevel, HandoffReason
 from baton.store import InvariantViolationError
@@ -36,7 +35,7 @@ def test_root_commander_owns_process_and_checkpoints_edits(tmp_path, monkeypatch
     )
     monkeypatch.setattr(adapters.CodexAdapter, "prepare", lambda *a, **kw: _program(source))
     with ThreadPoolExecutor(1) as threads:
-        result = threads.submit(cli._invoke_commander_cli, session, ModelKind.CODEX, EffortLevel.HIGH, "go")
+        result = threads.submit(session._invoke_cli_commander, ModelKind.CODEX, EffortLevel.HIGH, "go")
         try:
             deadline = time.monotonic()+10
             while not (buf/"answer.txt").exists() and not result.done() and time.monotonic()<deadline:

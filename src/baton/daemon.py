@@ -122,7 +122,7 @@ class Monitor:
             previous = None
             held_busy = False
             result = {"decision": "inactive"}
-            while relay.same_owner() and not self.stop.exists() and time.monotonic() < deadline:
+            while relay.owned_root() and not self.stop.exists() and time.monotonic() < deadline:
                 snapshot = sample(thread_id)
                 decision = decide(snapshot, turn_id)
                 result = {"decision": decision, **snapshot}
@@ -133,7 +133,7 @@ class Monitor:
                     held_busy = False
                     break
                 if takeover and decision == previous == "confirmed":
-                    if self.stop.exists() or not relay.same_owner() or time.monotonic() >= deadline:
+                    if self.stop.exists() or not relay.owned_root() or time.monotonic() >= deadline:
                         break
                     handoff, retryable = relay.transfer_once(
                         confirmed=True,
@@ -150,7 +150,7 @@ class Monitor:
                 wake = min(deadline, time.monotonic() + interval)
                 while time.monotonic() < wake and not self.stop.exists():
                     time.sleep(min(1, max(0, wake - time.monotonic())))
-            if held_busy and relay.same_owner() and (self.stop.exists() or time.monotonic() >= deadline):
+            if held_busy and relay.owned_root() and (self.stop.exists() or time.monotonic() >= deadline):
                 result["handoff"] = "held"
             return result
         finally:

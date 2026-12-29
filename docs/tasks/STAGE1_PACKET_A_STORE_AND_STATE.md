@@ -1,3 +1,5 @@
+> 历史任务包，仅记录初期实现。当前约定见[运行协议](../PROTOCOL.md)。
+
 # Stage 1 · Packet A：SQLite TreeStore 与审计事件总线
 
 - **所属阶段**：Stage 1（Bootstrap Kernel，可与 Packet B 逻辑独立；在未启用 Worktree 前按单写者顺序先做 A 再做 B，或由 Gemini 分开验收）
@@ -29,14 +31,13 @@
    - `transition_node`：在写事务内读取当前状态，调用 `can_transition`；非法迁移直接报错，成功则原子更新 `nodes` 并追加 `events`。
    - `record_escalation`：调用 `route_escalation` 计算 `routed_target_id`、`cc_node_ids`、`pause_node_ids`；若为 L4（`pause_node_ids` 非空），在同一事务内把对应活跃节点置为 `PAUSED` 并写审计事件。
    - `apply_control_action`：调用 `compute_prune_plan`；对 `CANCEL`/`KILL` 先自顶向下写 `terminating=1`，再按 `affected_bottom_up` 更新状态并落审计事件；对 `REPLAN` 保持 `target_node_id` 存活回到 `RUNNING` 且不改动 `COMPLETED` 子节点。
-3. **增量事件查询（服务 Stage 2 WebSocket GUI）**：
+3. **增量事件查询**：
    - 提供 `list_events(run_id, after_seq=0, limit=200)` 返回严格递增 `seq` 的事件流。
 
 ---
 
 ## 3. 明确不做的事
 
-- 不实现 FastAPI HTTP/WebSocket 服务（留给 Stage 2）。
 - 不调用 `git` 或启动子进程。
 
 ---

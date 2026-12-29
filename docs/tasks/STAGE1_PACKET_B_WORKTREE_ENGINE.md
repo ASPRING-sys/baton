@@ -1,3 +1,5 @@
+> 历史任务包，仅记录初期实现。当前约定见[运行协议](../PROTOCOL.md)。
+
 # Stage 1 · Packet B：Git Worktree 与递归 Merge Buffer 引擎
 
 - **所属阶段**：Stage 1（Bootstrap Kernel）
@@ -30,7 +32,7 @@
    - **Savepoint**：合并前记录父节点 Merge Buffer 的 `HEAD` 为 `savepoint_commit`。
    - **Merge Trial**：在父节点 Merge Buffer 执行 `git merge --no-ff --no-edit <child_branch>`。若发生文本冲突，收集冲突文件后必须立即执行 `git merge --abort`（确保 Buffer 工作区恢复洁净），返回 `MergeResult(status="MERGE_CONFLICT", savepoint_commit=..., conflict_files=...)`。
    - **Verification**：若 `contract.verify_cmd` 非空，在 Merge Buffer 目录内执行验收命令；若退出码非 0，自动回滚 Merge Buffer 到 `savepoint_commit`（`git reset --hard <savepoint_commit>` + `git clean -fd`），返回 `MergeResult(status="VERIFY_FAILED", ...)` 并附截断输出尾。
-3. **只读 Diff 摘要接口（服务 Stage 2 GUI）**：
+3. **只读 Diff 摘要接口**：
    - 提供 `get_worktree_stats(worktree_path, base_ref)` 返回改动文件数、增删行数与是否存在未提交变更。
 
 ---

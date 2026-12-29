@@ -15,6 +15,8 @@ import inspect
 import json
 import os
 import re
+import subprocess
+from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol, Sequence, runtime_checkable
@@ -43,6 +45,7 @@ from baton.pool import GlobalComputePool
 from baton.resilience import (
     FallbackDecision,
     classify_provider_error,
+    headless_tool_denied,
 )
 
 MAX_JOURNAL_TURNS = 24
@@ -396,6 +399,18 @@ def _call_supported(fn: Callable[..., Any], kwargs: dict[str, Any]) -> Any:
     return fn(**filtered)
 
 
+def _extract_commander_user_text(prompt: str) -> str:
+    marker = "[USER MESSAGE]\n"
+    if marker in prompt:
+        tail = prompt.split(marker, 1)[1]
+        end = tail.find("\n\nRespond as the live Root Commander")
+        if end != -1:
+            tail = tail[:end]
+        if tail.strip():
+            return tail.strip()
+    return prompt
+
+
 class CommanderSession:
     """Single-terminal live Root Commander with same-terminal Root Failover."""
 
@@ -428,6 +443,73 @@ class CommanderSession:
             [self.commander_model] if available_models is None
             else [ModelKind(m) for m in available_models]
         )
+
+    @classmethod
+    def for_cli(cls, rt, run_id: str, *, timeout_s: float = 300.0, **options) -> CommanderSession:
+        """Opt in to live execution. Plain sessions still require an explicit executor."""
+        session = cls(rt, run_id, **options)
+        session.executor_fn = partial(cls._invoke_cli_commander, session, timeout_s=timeout_s)
+        return session
+
+    def _invoke_cli_commander(
+        self,
+        model: ModelKind,
+        effort: EffortLevel | None,
+        prompt: str,
+        *,
+        timeout_s: float = 300.0,
+    ) -> CommanderExecOutcome:
+        """Run a single supervised turn in the current Root worktree."""
+        if model == ModelKind.MOCK:
+            user_text = _extract_commander_user_text(prompt)
+            return CommanderExecOutcome(
+                exit_code=0,
+                stdout=f"[mock commander] {user_text}",
+            )
+        try:
+            from baton.supervisor.adapters import get_adapter
+
+            root = self.rt.store.get_node(self.run_id, "root")
+            if root is None:
+                return CommanderExecOutcome(
+                    exit_code=1, stderr=f"Root node missing for run {self.run_id}"
+                )
+            self._assert_owner()
+            worktree = Path(root.worktree_path) if root.worktree_path else self.repo_root
+            exec_node = root.model_copy(
+                update={"model": model, "effort": effort, "role": NodeRole.ROOT}
+            )
+            adapter = get_adapter(model)
+            base_env: dict[str, str] | None = None
+            profile_id = self.commander_profile_id
+            if profile_id:
+                profile = resolve_profile(str(profile_id))
+                if profile is not None and profile.provider_model_arg:
+                    base_env = {
+                        **os.environ,
+                        "BATON_MODEL_OVERRIDE": profile.provider_model_arg,
+                    }
+            prepared = adapter.prepare(exec_node, worktree, prompt, base_env=base_env)
+            try:
+                result = self.rt.execute_commander(exec_node, prepared, max(1.0, float(timeout_s)))
+            except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
+                # A local precondition/commit failure must not start a model handoff.
+                return CommanderExecOutcome(exit_code=1, stderr=str(exc), cancelled=True)
+            return CommanderExecOutcome(
+                exit_code=result.exit_code, stdout=result.stdout_tail, stderr=result.stderr_tail,
+                timed_out=result.timed_out, cancelled=result.cancelled,
+            )
+        except subprocess.TimeoutExpired:
+            return CommanderExecOutcome(
+                exit_code=1,
+                stderr=f"Commander {model.value} timed out after {timeout_s}s",
+                timed_out=True,
+            )
+        except Exception as exc:
+            return CommanderExecOutcome(
+                exit_code=1,
+                stderr=f"{type(exc).__name__}: {exc}",
+            )
 
     # -- properties ---------------------------------------------------------
 
@@ -748,8 +830,7 @@ class CommanderSession:
                 or ("timed out" if outcome.timed_out else f"exit={outcome.exit_code}")
             )
 
-            if (failed_model == ModelKind.ANTIGRAVITY and kind == "TASK_ERROR"
-                    and "permission that headless mode cannot prompt for" in reason_text.lower()):
+            if kind == "TASK_ERROR" and headless_tool_denied(failed_model, outcome.stdout, outcome.stderr):
                 # Changing model cannot grant the current host access to a sibling checkout.
                 summary = (
                     "Antigravity denied a tool in headless mode. Root retained. "

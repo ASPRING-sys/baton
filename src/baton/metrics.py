@@ -465,6 +465,19 @@ def parse_provider_token_breakdown(
     return None, None, None
 
 
+def parse_worker_usage(
+    model: ModelKind | None, stdout: str,
+) -> tuple[int | None, int | None, int | None, str | None]:
+    """Keep step diagnostics with the parser and avoid pricing incomplete cache totals."""
+    stepped = model is not None and model.harness == "dsh"
+    if stepped and (usage := parse_dsh_usage(stdout)) is not None:
+        inputs, outputs, cached, issue = usage
+        return inputs, outputs, None if issue else cached, issue
+    inputs, outputs, cached = parse_provider_token_breakdown(stdout)
+    issue = "dsh_usage: unavailable" if stepped and inputs is None else None
+    return inputs, outputs, cached, issue
+
+
 def parse_provider_token_usage(stdout: str) -> tuple[int | None, int | None]:
     in_tok, out_tok, _ = parse_provider_token_breakdown(stdout)
     return in_tok, out_tok

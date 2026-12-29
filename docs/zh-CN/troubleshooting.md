@@ -34,6 +34,6 @@ baton pytest-gate --baseline /tmp/before.json --require-red tests/test_api.py::t
 - 临时网络波动会在同模型上带抖动短重试；额度耗尽或模型不可用则触发换帅/切池。
 - Windows 原生优化：Job Object 进程树清理、`BATON_WORKTREES_ROOT` 短路径防 `MAX_PATH`、安全的 `mklink /J` 目录联接清理、全链路 UTF-8、`GIT_TERMINAL_PROMPT=0` 防交互卡死。
 
-需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。HTTP 接口使用 `POST /api/runs/{run_id}/finalize?cleanup=false`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
+需要保留现场时，使用 `baton finalize --keep-worktrees` 或 `/finalize --keep-worktrees`。旧脚本的 `--cleanup` 仍然有效。合入失败时不清理。无法安全移除的工作树会列在 `cleanup_warnings` 中。任务历史和统计数据始终保留。
 
 缓存信息不完整或 Token 用量异常时，见[用量与费用估算](configuration.md)。

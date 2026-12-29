@@ -55,7 +55,7 @@ baton = "baton.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"baton" = ["registry.json"]
+"baton" = ["registry.json", "skills/baton-root/SKILL.md"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

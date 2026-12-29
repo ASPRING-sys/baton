@@ -22,7 +22,7 @@ Discovery checks executables and local settings. It cannot establish that an acc
 
 ## First task
 
-Use `baton chat` for an interactive session, or `baton run "Fix the failing import test"` for one turn. Use `--commander` with a profile ID from `baton pool` to choose the lead. Run `baton demo` for an offline walkthrough with simulated agents.
+Use `baton chat` for an interactive session, or `baton run "Fix the failing import test"` for one turn. Use `--commander` with a profile ID from `baton pool` to choose the lead.
 
 | Type | What happens |
 | --- | --- |

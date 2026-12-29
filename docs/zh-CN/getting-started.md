@@ -22,7 +22,7 @@ baton pool
 
 ## 第一个任务
 
-交互使用 `baton chat`。只执行一轮可用 `baton run "修复导入失败的测试"`。也可用 `--commander` 指定 `baton pool` 中的注册 ID。没有账号时，运行 `baton demo` 查看模拟任务。
+交互使用 `baton chat`。只执行一轮可用 `baton run "修复导入失败的测试"`。也可用 `--commander` 指定 `baton pool` 中的注册 ID。
 
 | 输入 | 效果 |
 | --- | --- |

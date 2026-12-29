@@ -404,3 +404,64 @@ def test_cross_process_merge_preserves_measured_tokens(tmp_path: Path) -> None:
     assert node_metrics.input_tokens == 4321
     assert node_metrics.output_tokens == 123
     assert node_metrics.is_measured is True
+
+
+def test_cli_resolve_preserves_human_gates(tmp_path, monkeypatch):
+    from baton import cli
+    from baton.reports import RunReport
+
+    monkeypatch.delenv("BATON_NODE_ID", raising=False)
+    repo = _init_repo(tmp_path)
+    rt = TreeRuntime(repo)
+    rid = rt.init_run(goal="review", root_agent=ModelKind.CODEX).run_id
+    for nid in ("n-active", "n-manual"):
+        rt.store.add_child_node(AgentNode(
+            node_id=nid, run_id=rid, parent_id="root", depth=1, role=NodeRole.LEAF,
+            model=ModelKind.MOCK, effort=EffortLevel.LOW,
+            contract=NodeContract(title="Review", goal="Read", write_mode=WriteMode.READ_ONLY),
+        ))
+        rt.store.transition_node(rid, nid, NodeStatus.RUNNING)
+    rt.store.transition_node(rid, "n-manual", NodeStatus.PAUSED)
+    for eid in ("esc-one", "esc-two"):
+        rt.escalate(EscalationEvent(
+            event_id=eid, run_id=rid, source_node_id="root", severity=SeverityLevel.L4,
+            error_type=EscalationErrorType.SECURITY_OR_DATA_RISK, scope=["root"],
+            summary="review required", requested_action=RequestedAction.HUMAN_REVIEW,
+        ))
+    assert rt.store.get_node(rid, "root").status == NodeStatus.PAUSED
+    args = ["resolve", "--repo", str(repo), "--decision", "APPROVE_CONTINUE", "--event", "esc-one"]
+    with pytest.raises(SystemExit):
+        cli.main(args)
+    with monkeypatch.context() as patch:
+        patch.setenv("BATON_NODE_ID", "n-worker")
+        with pytest.raises(SystemExit, match="human decision"):
+            cli.main([*args, "--confirmed"])
+    with pytest.raises(SystemExit, match="outside escalation"):
+        cli.main([*args, "--confirmed", "--target", "n-other"])
+    assert len(rt.store.pending_escalations(rid)) == 2
+    assert cli.main([*args, "--confirmed"]) == 0
+    assert rt.store.get_node(rid, "root").status == NodeStatus.PAUSED
+    assert rt.store.get_node(rid, "n-active").status == NodeStatus.PAUSED
+    with pytest.raises(SystemExit, match="pending escalation"):
+        cli.main([*args, "--confirmed"])
+    assert len(RunReport(rt, rid).data["pending_escalations"]) == 1
+    assert cli.main([*args[:-1], "esc-two", "--confirmed"]) == 0
+    assert rt.store.get_node(rid, "root").status == NodeStatus.RUNNING
+    assert not rt.store.pending_escalations(rid)
+    assert rt.store.get_node(rid, "n-active").status == NodeStatus.RUNNING
+    assert rt.store.get_node(rid, "n-manual").status == NodeStatus.PAUSED
+    assert len([e for e in rt.store.list_events(rid) if e["event_type"] == "ESCALATION_RESOLVED"]) == 2
+
+    event = EscalationEvent(
+        event_id="esc-review", run_id=rid, source_node_id="root", severity=SeverityLevel.L3,
+        error_type=EscalationErrorType.SECURITY_OR_DATA_RISK, scope=["root"],
+        summary="review required", requested_action=RequestedAction.HUMAN_REVIEW,
+    )
+    rt.escalate(event)
+    assert rt.store.get_node(rid, "root").status == NodeStatus.ESCALATED
+    assert cli.main(["resolve", "--repo", str(repo), "--decision", "DISMISS",
+                     "--event", event.event_id, "--confirmed"]) == 0
+    with pytest.raises(InvariantViolationError, match="Duplicate escalation"):
+        rt.escalate(event)
+    assert rt.store.get_node(rid, "root").status == NodeStatus.RUNNING
+    assert not rt.store.pending_escalations(rid)

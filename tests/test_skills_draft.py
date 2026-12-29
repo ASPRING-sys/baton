@@ -19,12 +19,13 @@ def _parse_frontmatter(md_path: Path) -> tuple[dict[str, str], str]:
     return meta, body
 
 
-def test_all_three_role_skill_drafts_exist_and_match_skilldesk_rules() -> None:
+def test_three_role_skills_match_skilldesk_rules() -> None:
     expected = ("baton-root", "baton-manager", "baton-leaf")
     for skill_name in expected:
-        skill_dir = SKILLS_DRAFT_DIR / skill_name
+        base = REPO_ROOT / "src/baton/skills" if skill_name == "baton-root" else SKILLS_DRAFT_DIR
+        skill_dir = base / skill_name
         skill_md = skill_dir / "SKILL.md"
-        assert skill_md.is_file(), f"Missing draft skill: {skill_md}"
+        assert skill_md.is_file(), f"Missing skill: {skill_md}"
 
         meta, body = _parse_frontmatter(skill_md)
         assert meta.get("name") == skill_name

@@ -1,31 +1,18 @@
-"""Worktree & Merge Buffer engine interface for Stage 1 Packet B."""
+"""Public worktree and merge buffer interfaces."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from baton.models import NodeContract
-
-
-@dataclass(frozen=True, slots=True)
-class WorktreeInfo:
-    node_id: str
-    worktree_path: Path
-    branch_name: str
-    base_commit: str
-
-
-@dataclass(frozen=True, slots=True)
-class MergeResult:
-    status: str  # "MERGED" | "SCOPE_VIOLATION" | "MERGE_CONFLICT" | "VERIFY_FAILED"
-    merge_commit: str | None = None
-    savepoint_commit: str | None = None
-    violating_files: tuple[str, ...] = ()
-    conflict_files: tuple[str, ...] = ()
-    verify_exit_code: int | None = None
-    verify_output_tail: str = ""
+from baton.worktree.git_manager import (
+    GitWorktreeError,
+    GitWorktreeManager,
+    MergeResult,
+    WorktreeInfo,
+    WorktreeStats,
+)
 
 
 class WorktreeManager(Protocol):
@@ -76,12 +63,6 @@ class WorktreeManager(Protocol):
         merged_into: str | None = None,
     ) -> None: ...
 
-
-from baton.worktree.git_manager import (  # noqa: E402
-    GitWorktreeError,
-    GitWorktreeManager,
-    WorktreeStats,
-)
 
 __all__ = [
     "GitWorktreeError",

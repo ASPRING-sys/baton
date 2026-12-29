@@ -138,7 +138,7 @@ def test_headless_tool_denial_does_not_bounce_root_to_another_provider(tmp_path)
     session = CommanderSession(
         rt, rid, available_models=[ModelKind.ANTIGRAVITY, ModelKind.CODEX],
         executor_fn=lambda *_: CommanderExecOutcome(
-            exit_code=1, stderr='agy: a tool required the "write_file" permission that headless mode cannot prompt for',
+            exit_code=1, stderr="log" * 200 + 'agy: a tool required the "write_file" permission that headless mode cannot prompt for',
         ),
     )
     result = session.run_turn("recover")

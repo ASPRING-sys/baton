@@ -39,7 +39,7 @@ def setup(tmp_path, monkeypatch):
         assert model != ModelKind.CODEX
         return CommanderExecOutcome(exit_code=0, stdout="done")
 
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     return m, rt, args, calls
 
 
@@ -86,7 +86,7 @@ def test_quota_chain_no_probe_no_original_root_and_no_replay(setup, monkeypatch)
             return CommanderExecOutcome(exit_code=1, stderr="429 quota exceeded")
         return CommanderExecOutcome(exit_code=0, stdout="done")
 
-    monkeypatch.setattr(cli, "_invoke_commander_cli", run)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", run)
     monkeypatch.setattr(CommanderSession, "_select_with_wakeup", lambda *a: pytest.fail("probe"))
     relay.Relay(m, options).watch()
     stale.watch()
@@ -136,7 +136,7 @@ def test_another_turn_requires_evidence_and_request(setup, monkeypatch, mode):
             m.stop.touch()
         return CommanderExecOutcome(exit_code=0, stdout="next step\n[BATON_CONTINUE]")
 
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     relay.Relay(m, relay.bind(m, args)).watch()
     assert calls == [ModelKind.ANTIGRAVITY] * (2 if mode == "progress" else 1)
 
@@ -208,7 +208,7 @@ def test_confirmed_exit_checkpoints_before_one_successor_turn(setup, monkeypatch
         assert not (checkout / "README.md").exists()
         return CommanderExecOutcome(exit_code=0, stdout="done")
 
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     relay.Relay(m, options).watch()
     relay.Relay(m, options).watch()
     assert calls == [ModelKind.ANTIGRAVITY]

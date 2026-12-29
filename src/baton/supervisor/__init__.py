@@ -1,26 +1,32 @@
-"""Process supervisor and heterogeneous adapter interfaces for Stage 1 Packet C."""
+"""Public process supervision interfaces."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from baton.models import AgentNode, ControlAction
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionResult:
-    node_id: str
-    exit_code: int
-    stdout_tail: str
-    stderr_tail: str
-    timed_out: bool = False
-    cancelled: bool = False
+from baton.supervisor.adapters import (
+    AdapterConfigError,
+    CodexAdapter,
+    DshAdapter,
+    DshProAdapter,
+    MockAdapter,
+    PreparedInvocation,
+    get_adapter,
+    is_codex_quota_exhausted,
+)
+from baton.supervisor.job_windows import (
+    ManagedCommandOutput,
+    ManagedProcessTree,
+    is_pid_alive,
+    run_managed_command,
+)
+from baton.supervisor.runner import ExecutionResult, TreeRuntime, generate_run_id
 
 
 class AgentAdapter(Protocol):
-    """Uniform adapter for Mock, Codex CLI, and DSH NEXT headless execution."""
+    """Command and environment for headless execution."""
 
     name: str
 
@@ -48,24 +54,6 @@ class ProcessSupervisor(Protocol):
 
     def is_running(self, run_id: str, node_id: str) -> bool: ...
 
-
-from baton.supervisor.adapters import (  # noqa: E402
-    AdapterConfigError,
-    CodexAdapter,
-    DshAdapter,
-    DshProAdapter,
-    MockAdapter,
-    PreparedInvocation,
-    get_adapter,
-    is_codex_quota_exhausted,
-)
-from baton.supervisor.job_windows import (  # noqa: E402
-    ManagedCommandOutput,
-    ManagedProcessTree,
-    is_pid_alive,
-    run_managed_command,
-)
-from baton.supervisor.runner import TreeRuntime, generate_run_id  # noqa: E402
 
 __all__ = [
     "AdapterConfigError",

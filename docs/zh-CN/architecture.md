@@ -9,7 +9,6 @@ flowchart TB
     POOL["全局活体算力池（~/.baton/pool_state.json）<br/>熔断状态机：HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["隔离 Git Worktrees<br/>（每个 AI 任务独立副本）"]
     WT --> MB["四道闸门递归 Merge Buffer<br/>越界检查 -> 保存点 -> 三方合并 -> verify_cmd"]
     MB --> FIN["人工确认合入：baton finalize -> base branch"]
-    POOL -.-> GUI["可选本机可视化大屏（baton serve / demo）"]
 ```
 
 ## 任务树

@@ -12,7 +12,7 @@ from baton.config import detect_local_adapters, load_global_config
 from baton.daemon_routing import candidate_models
 from baton.handshake import load_active_session
 from baton.host_process import host_exited, process_token
-from baton.models import EffortLevel, HandoffReason, ModelKind, NodeStatus
+from baton.models import AgentNode, EffortLevel, HandoffReason, ModelKind, NodeStatus
 from baton.supervisor.runner import TreeRuntime
 
 
@@ -98,21 +98,23 @@ class Relay:
         self.attempted = {self.owner}
         self.targets = [ModelKind(x) for x in options["targets"]]
 
-    def same_owner(self) -> bool:
+    def owned_root(self) -> AgentNode | None:
         session = load_active_session(self.m.repo)
         root = self.rt.store.get_node(self.rid, "root")
-        return bool(session and session.run_id == self.rid and session.root_agent == self.owner
-                    and root and root.model == self.owner and root.retry_count == self.generation)
+        if (session and session.run_id == self.rid and session.root_agent == self.owner
+                and root and root.model == self.owner and root.retry_count == self.generation):
+            return root
+        return None
 
     def _inactive_reason(self) -> str | None:
         if self.m.stop.exists():
             return "stopped"
         if daemon.time.monotonic() >= self.deadline:
             return "expired"
-        if not self.same_owner():
+        root = self.owned_root()
+        if root is None:
             return "root_changed"
-        root = self.rt.store.get_node(self.rid, "root")
-        return "root_not_running" if not root or root.status != NodeStatus.RUNNING or root.terminating else None
+        return "root_not_running" if root.status != NodeStatus.RUNNING or root.terminating else None
 
     def current(self) -> bool:
         return self._inactive_reason() is None
@@ -227,13 +229,7 @@ class Relay:
         return True
 
     def _session(self, models: list[ModelKind]) -> CommanderSession:
-        from baton.cli import _invoke_commander_cli
-
-        session = CommanderSession(
-            self.rt, self.rid, available_models=models, max_failovers=0,
-            executor_fn=lambda m, e, p: _invoke_commander_cli(session, m, e, p, timeout_s=300),
-        )
-        return session
+        return CommanderSession.for_cli(self.rt, self.rid, available_models=models, max_failovers=0)
 
     def _claim(self, reason: str, session: CommanderSession, target: ModelKind,
                *, confirmed: bool, reconfirm=None, note: str | None = None) -> str:

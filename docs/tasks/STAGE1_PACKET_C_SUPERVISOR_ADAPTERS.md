@@ -1,3 +1,5 @@
+> 历史任务包，仅记录初期实现。当前约定见[运行协议](../PROTOCOL.md)。
+
 # Stage 1 · Packet C：Windows 进程树监管、异构 Adapters 与 `atree` CLI 闭环
 
 - **所属阶段**：Stage 1（Bootstrap Kernel，依赖 Packet A 与 Packet B 完成）

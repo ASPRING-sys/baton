@@ -9,7 +9,6 @@ flowchart TB
     POOL["Global AI pool (~/.baton/pool_state.json)<br/>HEALTHY -> COOLDOWN -> HALF_OPEN"] --> WT["Isolated Git worktrees<br/>(one per AI task)"]
     WT --> MB["4-gate merge buffer<br/>scope guard -> savepoint -> 3-way merge -> verify_cmd"]
     MB --> FIN["You approve: baton finalize -> base branch"]
-    POOL -.-> GUI["Optional dashboard (baton serve / demo)"]
 ```
 
 ## The task tree

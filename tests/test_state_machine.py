@@ -66,7 +66,7 @@ def _make_sample_tree() -> dict[str, AgentNode]:
         status=NodeStatus.RUNNING,
         contract=NodeContract(
             title="Review",
-            goal="Build dashboard",
+            goal="Review implementation",
             allowed_paths=["web/"],
         ),
     )

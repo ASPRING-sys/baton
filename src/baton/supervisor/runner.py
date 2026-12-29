@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,16 +25,8 @@ from baton.metrics import (
     agy_result_error,
     compute_run_efficiency,
     extract_provider_final_text,
-    parse_provider_token_usage,
+    parse_worker_usage,
 )
-try:
-    from baton.metrics import parse_provider_token_breakdown
-except ImportError:  # pragma: no cover - fallback when running against older metrics module
-    def parse_provider_token_breakdown(
-        stdout: str,
-    ) -> tuple[int | None, int | None, int | None]:
-        in_tokens, out_tokens = parse_provider_token_usage(stdout)
-        return in_tokens, out_tokens, None
 from baton.models import (
     AgentNode,
     ControlAction,
@@ -59,7 +52,6 @@ from baton.state_machine import (
     get_ancestors,
 )
 from baton.store import InvariantViolationError, SQLiteTreeStore
-from baton.supervisor import ExecutionResult
 from baton.registry import default_target
 from baton.catalog import BUILTIN_PROFILES, validate_assignment
 from baton.supervisor.adapters import PreparedInvocation, get_adapter
@@ -68,6 +60,16 @@ from baton.supervisor.dsh_guard import DshCommandGuard
 from baton.supervisor.locks import FileMutex
 from baton.worktree import GitWorktreeError, GitWorktreeManager, MergeResult
 from baton.resilience import is_provider_quota_exhausted
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionResult:
+    node_id: str
+    exit_code: int
+    stdout_tail: str
+    stderr_tail: str
+    timed_out: bool = False
+    cancelled: bool = False
 
 
 def generate_run_id() -> str:
@@ -806,21 +808,9 @@ class TreeRuntime:
         duration_ms: int, exit_code: int, stdout: str, stderr: str, timed_out: bool,
     ) -> ExecutionResult:
         node = self.store.get_node(run_id, node_id)
-        issue = None
-        if node and node.model.harness == "dsh":
-            from baton.metrics import parse_dsh_usage
-
-            parsed = parse_dsh_usage(stdout)
-            if parsed is not None:
-                measured_in, measured_out, measured_cache_read, issue = parsed
-                if issue:
-                    measured_cache_read = None  # Partial totals cannot support precise cache pricing.
-            else:
-                measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
-                if measured_in is None:
-                    issue = "dsh_usage: unavailable"
-        else:
-            measured_in, measured_out, measured_cache_read = parse_provider_token_breakdown(stdout)
+        measured_in, measured_out, measured_cache_read, issue = parse_worker_usage(
+            node.model if node else None, stdout
+        )
         stopped = getattr(tree, "guard_reason", None)
         if isinstance(stopped, str) and not timed_out:
             exit_code = 125
@@ -1342,6 +1332,46 @@ class TreeRuntime:
     def escalate(self, event: EscalationEvent) -> EscalationEvent:
         with self._get_run_lock(event.run_id):
             return self.store.record_escalation(event)
+
+    def resolve_escalation(self, run_id: str, event_id: str, decision: str, *,
+                           confirmed: bool, target_node_id: str | None = None, note: str = "") -> str:
+        """Apply a human decision to one pending event within its original authority."""
+        if not confirmed or os.getenv("BATON_NODE_ID"):
+            raise InvariantViolationError("A human decision outside worker execution is required")
+        if len(note) > 500:
+            raise ValueError("Resolution note exceeds 500 characters")
+        with self._get_run_lock(run_id):
+            self._check_active_run(run_id)
+            nodes = self.store.list_nodes(run_id)
+            pending = self.store.pending_decisions(run_id, nodes=nodes)
+            matches = [p for p in pending if p["escalation"]["event_id"] == event_id]
+            if len(matches) != 1:
+                raise InvariantViolationError("Expected one pending escalation with this ID")
+            record, = matches
+            esc = record["escalation"]
+            source = esc["source_node_id"]
+            target = source if target_node_id is None else validate_node_id_str(target_node_id)
+            if target not in nodes or target not in {source, *esc["scope"], *get_ancestors(nodes, source)}:
+                raise InvariantViolationError("Target outside escalation scope or ancestry")
+            resume = []
+            if decision == "APPROVE_CONTINUE":
+                if nodes[target].status not in (NodeStatus.ESCALATED, NodeStatus.PAUSED):
+                    raise InvariantViolationError("Only escalated or paused nodes may resume")
+                resume.append(target)
+                resume.extend(n for n in record.get("paused_nodes", []) if nodes[n].status == NodeStatus.PAUSED)
+            elif decision == "DISMISS":
+                if nodes[source].status == NodeStatus.ESCALATED:
+                    resume.append(source)
+            else:
+                self.prune_subtree(run_id=run_id, target_node_id=target, action=ControlAction(decision),
+                                   reason=f"human_gate:{event_id} {note}".strip())
+            # A second unresolved gate must not be lifted by approving the first.
+            blocked = {nid for p in pending if p is not record for nid in (
+                p["escalation"]["source_node_id"], *p.get("paused_nodes", [])
+            )}
+            self.store.record_resolution(run_id, event_id, target, decision, note,
+                                         [nid for nid in resume if nid not in blocked])
+            return target
 
     def _create_handoff_savepoint(
         self,

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from baton import cli, daemon
+from baton import daemon
 from baton.agy_quota import parse_agy_usage
 from baton.codex_quota import parse_limits, turn_summary, read_codex_usage
 from baton.commander import CommanderExecOutcome
@@ -128,7 +128,7 @@ def test_observation_only_and_singleton(active):
 def test_confirmed_handoff_once(active, monkeypatch):
     monitor, rt = active
     execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     result = monitor.watch(THREAD, TURN, True, 0, 60)
     assert result["handoff"] == "handoff_completed"
     assert execute.call_count == 1 and execute.call_args.args[1] == ModelKind.ANTIGRAVITY
@@ -178,7 +178,7 @@ def test_foreground_confirmed_quota_saves_root_work(active, monkeypatch):
     checkout = rt.worktrees.buffer_dir(monitor.run_id, "root")
     (checkout / "wip.txt").write_text("progress")
     execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     assert monitor.watch(THREAD, TURN, True, 0, 60)["handoff"] == "handoff_completed"
     execute.assert_called_once()
     record, = rt.store.list_handoffs(monitor.run_id)
@@ -189,7 +189,7 @@ def test_foreground_confirmed_quota_saves_root_work(active, monkeypatch):
 def test_busy_then_free_swaps_once(active, monkeypatch):
     monitor, rt = active
     execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
 
     buf_lock = rt._get_buffer_lock(monitor.run_id, "root")
     buf_lock.acquire()
@@ -235,7 +235,7 @@ def test_busy_expiry_and_stop(active, monkeypatch):
 def test_waiting_aborts_on_turn_or_ownership_change(active, monkeypatch):
     monitor, rt = active
     execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
 
     changed = confirmed()
     changed["codex"]["turn"]["id"] = "00000000-0000-0000-0000-000000000099"
@@ -276,7 +276,7 @@ def test_failed_handoff_never_retried(active, monkeypatch):
     monitor, rt = active
     now = fake_clock(monkeypatch)
     execute = Mock(return_value=CommanderExecOutcome(exit_code=1, stdout="boom"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     result = monitor.watch(THREAD, TURN, True, 30, 300)
     assert result["handoff"] == "handoff_failed"
     assert execute.call_count == 1
@@ -299,7 +299,7 @@ def test_cancel_during_preflight_never_claims(active, monkeypatch, reason):
 
     monkeypatch.setattr(CommanderSession, "_require_available", delay_available)
     execute = Mock()
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     result = monitor.watch(THREAD, TURN, True, 30, 60)
     assert result["handoff"] == "held"
     assert not (monitor.directory / f"{TURN}.claim").exists()
@@ -319,7 +319,7 @@ def test_pending_merge_defers_until_settled(active, monkeypatch):
 
     monkeypatch.setattr(type(rt.store), "pending_merges", pending)
     execute = Mock(return_value=CommanderExecOutcome(exit_code=0, stdout="done"))
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
     assert monitor.watch(THREAD, TURN, True, 30, 120)["handoff"] == "handoff_completed"
     assert now[0] == 60
     execute.assert_called_once()
@@ -330,7 +330,7 @@ def test_foreground_stale_generation_never_claims(active, monkeypatch):
 
     monitor, rt = active
     execute = Mock()
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
 
     swapped = False
 
@@ -377,7 +377,7 @@ def test_foreground_lease_contention_and_exclusivity(active, monkeypatch):
             rt.resume_run(monitor.run_id, new_root_agent=ModelKind.CODEX)
         return CommanderExecOutcome(exit_code=0, stdout="done")
 
-    monkeypatch.setattr(cli, "_invoke_commander_cli", execute)
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", execute)
 
     lease = rt._commander_lease(monitor.run_id)
     with lease:

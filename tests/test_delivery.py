@@ -168,7 +168,7 @@ def test_daemon_recovers_dead_writer_after_push_without_root(run, monkeypatch):
     assert not load_active_session(repo)
     before = _git(remote, "show-ref")
     monkeypatch.setattr(delivery.git, "ensure_push", push)
-    monkeypatch.setattr(cli, "_invoke_commander_cli", lambda *_: pytest.fail("duplicate inference"))
+    monkeypatch.setattr("baton.commander.CommanderSession._invoke_cli_commander", lambda *_: pytest.fail("duplicate inference"))
     watcher.watch()
     assert _git(remote, "show-ref") == before
     assert "delivery_takeover" in watcher.m.events.read_text()

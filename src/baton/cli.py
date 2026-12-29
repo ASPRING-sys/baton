@@ -1,4 +1,4 @@
-"""Complete Stage 1 `baton` CLI for Baton."""
+"""Command-line entry point for Baton."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import json
 import os
 import secrets
 import shutil
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +24,7 @@ from baton.catalog import (
     BUILTIN_MEDIA_PROFILES,
     translate_effort,
 )
-from baton.commander import CommanderExecOutcome, CommanderSession
+from baton.commander import CommanderSession
 from baton.config import (
     detect_local_adapters,
     ensure_global_config,
@@ -104,114 +103,6 @@ def _invoke_register_antigravity_mcp() -> tuple[bool, Path]:
     if fn is original and discovery_fn is not original:
         fn = discovery_fn
     return fn()
-
-
-def _call_with_supported(
-    fn,
-    positional: tuple[object, ...],
-    kwargs: dict[str, object],
-):
-    import inspect
-
-    try:
-        sig = inspect.signature(fn)
-    except (TypeError, ValueError):
-        return fn(*positional, **kwargs)
-    params = sig.parameters
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-        return fn(*positional, **kwargs)
-    filtered = {k: v for k, v in kwargs.items() if k in params}
-    return fn(*positional, **filtered)
-
-
-def _extract_commander_user_text(prompt: str) -> str:
-    marker = "[USER MESSAGE]\n"
-    if marker in prompt:
-        tail = prompt.split(marker, 1)[1]
-        end = tail.find("\n\nRespond as the live Root Commander")
-        if end != -1:
-            tail = tail[:end]
-        if tail.strip():
-            return tail.strip()
-    return prompt
-
-
-def _invoke_commander_cli(
-    session: CommanderSession,
-    model: ModelKind,
-    effort: EffortLevel | None,
-    prompt: str,
-    *,
-    timeout_s: float = 300.0,
-) -> CommanderExecOutcome:
-    """Default zero-token-friendly executor for CLI commander sessions."""
-    if model == ModelKind.MOCK:
-        user_text = _extract_commander_user_text(prompt)
-        return CommanderExecOutcome(
-            exit_code=0,
-            stdout=f"[mock commander] {user_text}",
-        )
-    try:
-        from baton.supervisor.adapters import get_adapter
-
-        root = session.rt.store.get_node(session.run_id, "root")
-        if root is None:
-            return CommanderExecOutcome(
-                exit_code=1, stderr=f"Root node missing for run {session.run_id}"
-            )
-        session._assert_owner()
-        worktree = Path(root.worktree_path) if root.worktree_path else session.repo_root
-        exec_node = root.model_copy(
-            update={"model": model, "effort": effort, "role": NodeRole.ROOT}
-        )
-        adapter = get_adapter(model)
-        base_env: dict[str, str] | None = None
-        profile_id = getattr(session, "commander_profile_id", None)
-        if profile_id:
-            profile = resolve_profile(str(profile_id))
-            if profile is not None and profile.provider_model_arg:
-                base_env = {
-                    **os.environ,
-                    "BATON_MODEL_OVERRIDE": profile.provider_model_arg,
-                }
-        prepared = adapter.prepare(exec_node, worktree, prompt, base_env=base_env)
-        try:
-            result = session.rt.execute_commander(exec_node, prepared, max(1.0, float(timeout_s)))
-        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
-            # A local precondition/commit failure must not start a model handoff.
-            return CommanderExecOutcome(exit_code=1, stderr=str(exc), cancelled=True)
-        return CommanderExecOutcome(
-            exit_code=result.exit_code, stdout=result.stdout_tail, stderr=result.stderr_tail,
-            timed_out=result.timed_out, cancelled=result.cancelled,
-        )
-    except subprocess.TimeoutExpired:
-        return CommanderExecOutcome(
-            exit_code=1,
-            stderr=f"Commander {model.value} timed out after {timeout_s}s",
-            timed_out=True,
-        )
-    except Exception as exc:
-        return CommanderExecOutcome(
-            exit_code=1,
-            stderr=f"{type(exc).__name__}: {exc}",
-        )
-
-
-def _commander_cli_method(
-    self: CommanderSession,
-    model: ModelKind,
-    effort: EffortLevel | None,
-    prompt: str,
-    *,
-    timeout_s: float = 300.0,
-) -> CommanderExecOutcome:
-    return _invoke_commander_cli(
-        self, model, effort, prompt, timeout_s=timeout_s
-    )
-
-
-if not hasattr(CommanderSession, "_invoke_cli_commander"):
-    CommanderSession._invoke_cli_commander = _commander_cli_method  # type: ignore[attr-defined]
 
 
 def _prepare_commander_session(
@@ -302,35 +193,11 @@ def _prepare_commander_session(
         )
         run_id = hs.run_id
 
-    session_holder: dict[str, CommanderSession] = {}
-
-    def _executor(
-        model: ModelKind, effort: EffortLevel | None, prompt: str
-    ):
-        session_obj = session_holder["session"]
-        invoker = getattr(session_obj, "_invoke_cli_commander", None)
-        if callable(invoker):
-            return _call_with_supported(
-                invoker,
-                positional=(model, effort, prompt),
-                kwargs={"timeout_s": float(getattr(args, "timeout", 300.0))},
-            )
-        return _invoke_commander_cli(
-            session_obj,
-            model,
-            effort,
-            prompt,
-            timeout_s=float(getattr(args, "timeout", 300.0)),
-        )
-
-    session = CommanderSession(
-        rt,
-        run_id,
-        executor_fn=_executor,
+    session = CommanderSession.for_cli(
+        rt, run_id, timeout_s=float(getattr(args, "timeout", 300.0)),
         available_models=enabled,
         default_effort=effort if profile else EffortLevel.HIGH,
     )
-    session_holder["session"] = session
 
     profile_id = profile.profile_id if profile else None
     if root and root.model == model and (auto or raw == model.value or profile_id == session.commander_profile_id):
@@ -566,16 +433,9 @@ def cmd_pool(args: argparse.Namespace) -> int:
     print(f"Baton Global Compute Pool · {pool.state_path}")
     if reset_summary is not None:
         print(f"- Reset: {reset_summary}")
-    print(
-        _call_with_supported(
-            format_pool_table,
-            (installed_profiles, status),
-            {
-                "disabled_providers": installed_disabled,
-                "show_modality": include_media,
-            },
-        )
-    )
+    print(format_pool_table(
+        installed_profiles, status, disabled_providers=installed_disabled, show_modality=include_media,
+    ))
     if earliest_iso:
         print(f"- Earliest reset: {earliest_iso}")
     harness_names = ", ".join(sorted(str(k) for k in desktop_harnesses)) or "none detected"
@@ -1479,7 +1339,7 @@ IDE Integration:
 
 Orchestration & Runtime Primitives:
   init-run, spawn, merge, handoff, resume, finalize, report, tree, prune,
-  escalate, metrics, config, doctor, session
+  escalate, resolve, metrics, config, doctor, session
 
 Multimodal Assets:
   baton generate "<prompt>" --out <path>  Generate an image, video, or audio asset
@@ -1708,6 +1568,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[a.value for a in RequestedAction],
     )
 
+    resolve = sub.add_parser("resolve", help="Record an explicit human decision on a pending escalation")
+    resolve.add_argument("--repo", type=Path, default=Path.cwd())
+    resolve.add_argument("--run-id")
+    resolve.add_argument("--event", required=True)
+    resolve.add_argument("--decision", required=True,
+                         choices=["APPROVE_CONTINUE", "DISMISS", *(a.value for a in ControlAction)])
+    resolve.add_argument("--target")
+    resolve.add_argument("--note", default="")
+    resolve.add_argument("--confirmed", required=True, action="store_true",
+                         help="The user explicitly approved this decision")
+
     p_merge = sub.add_parser("merge", help="Merge a child worktree into its parent Merge Buffer")
     p_merge.add_argument("--repo", type=Path, default=Path.cwd())
     p_merge.add_argument("--run-id", default=None)
@@ -1829,6 +1700,17 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_spawn(args)
     if args.command == "tree":
         return cmd_tree(args)
+    if args.command == "resolve":
+        run_id = _resolve_run_id(args.repo, args.run_id)
+        try:
+            target = TreeRuntime(args.repo).resolve_escalation(
+                run_id, args.event, args.decision, confirmed=args.confirmed,
+                target_node_id=args.target, note=args.note,
+            )
+        except (InvariantViolationError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps({"run_id": run_id, "event_id": args.event, "target": target, "decision": args.decision}))
+        return 0
     if args.command == "escalate":
         return cmd_escalate(args)
     if args.command == "merge":
