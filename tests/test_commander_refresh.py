@@ -103,7 +103,7 @@ def test_refresh_owner_cross_instance_swap_restores_config_context_and_preserves
     )
     session_b.swap_commander(
         ModelKind.DSH_PRO,
-        EffortLevel.MEDIUM,
+        EffortLevel.LOW,
         reason=HandoffReason.QUOTA_EXHAUSTED,
         note="external takeover",
         profile_id=dsh_profile.profile_id,
@@ -114,7 +114,7 @@ def test_refresh_owner_cross_instance_swap_restores_config_context_and_preserves
             from_model=ModelKind.CODEX,
             from_effort=EffortLevel.HIGH,
             to_model=ModelKind.DSH_PRO,
-            to_effort=EffortLevel.MEDIUM,
+            to_effort=EffortLevel.LOW,
             error_kind="QUOTA_COOLDOWN",
             reason="5h limit",
         )
@@ -134,7 +134,7 @@ def test_refresh_owner_cross_instance_swap_restores_config_context_and_preserves
     assert journal_file.read_bytes() == before_bytes
 
     assert session_a.commander_model == ModelKind.DSH_PRO
-    assert session_a.commander_effort == EffortLevel.MEDIUM
+    assert session_a.commander_effort == EffortLevel.LOW
     assert session_a.commander_profile_id == dsh_profile.profile_id
     assert len(session_a.journal.failovers) == 1
     assert session_a.journal.failovers[0].to_model == ModelKind.DSH_PRO
@@ -294,11 +294,11 @@ def test_refresh_owner_under_daemon_lease_and_busy_run_lock(tmp_path: Path) -> N
             run_id=rid,
             node_id="root",
             to_model=ModelKind.DSH_PRO,
-            to_effort=EffortLevel.MEDIUM,
+            to_effort=EffortLevel.LOW,
             reason=HandoffReason.QUOTA_EXHAUSTED,
         )
         j = load_journal(repo, rid)
-        j.append_turn(_make_turn(1, ModelKind.DSH_PRO, EffortLevel.MEDIUM))
+        j.append_turn(_make_turn(1, ModelKind.DSH_PRO, EffortLevel.LOW))
         save_journal(repo, j)
 
         # While daemon also holds run.lock, refresh_owner returns (False, []) without blocking.
@@ -315,7 +315,7 @@ def test_refresh_owner_under_daemon_lease_and_busy_run_lock(tmp_path: Path) -> N
         assert changed is True
         assert [t.turn_index for t in new_turns] == [1]
         assert session_ui.commander_model == ModelKind.DSH_PRO
-        assert session_ui.commander_effort == EffortLevel.MEDIUM
+        assert session_ui.commander_effort == EffortLevel.LOW
 
         # Write/run operations on session_ui remain blocked while daemon holds commander.lease.
         with pytest.raises(InvariantViolationError, match="Root takeover in progress"):
