@@ -203,6 +203,25 @@ def _inject_atree_env(
     return out
 
 
+def _repo_root_add_dir(
+    node: AgentNode,
+    env: dict[str, str],
+    worktree_path: Path,
+) -> str | None:
+    """Grant ROOT and MANAGER worktrees access to the owning repo root for baton commands."""
+    if node.role not in (NodeRole.ROOT, NodeRole.MANAGER):
+        return None
+    repo_root = env.get("BATON_REPO_ROOT", "").strip()
+    if not repo_root:
+        return None
+    try:
+        if Path(repo_root).resolve() == worktree_path.resolve():
+            return None
+    except OSError:
+        pass
+    return repo_root
+
+
 class MockAdapter:
     """Zero-token deterministic Python worker for testing and zero-quota simulation."""
 
@@ -440,8 +459,9 @@ class DshAdapter:
             "never",
             "--json",
         ]
-        if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
-            cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
+        add_dir = _repo_root_add_dir(node, env, worktree_path)
+        if add_dir:
+            cmd += ["--add-dir", add_dir]
         cmd.append("-")
         # Pass prompt via stdin (`-`) to avoid argv length/flag-injection hazards;
         # --json emits per-step real measured token usage; never expose stderr reasoning/credentials.
@@ -519,8 +539,9 @@ class ClaudeCodeAdapter:
             "--permission-mode",
             perm_mode,
         ]
-        if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
-            cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
+        add_dir = _repo_root_add_dir(node, env, worktree_path)
+        if add_dir:
+            cmd += ["--add-dir", add_dir]
         return PreparedInvocation(cmd=cmd, env=env, stdin_text=prompt, suppress_stderr=False)
 
 
@@ -661,8 +682,9 @@ class AgyCliAdapter:
             "--mode",
             "auto" if writable else "plan",
         ]
-        if node.role == NodeRole.MANAGER and env.get("BATON_REPO_ROOT"):
-            cmd += ["--add-dir", env["BATON_REPO_ROOT"]]
+        add_dir = _repo_root_add_dir(node, env, worktree_path)
+        if add_dir:
+            cmd += ["--add-dir", add_dir]
         # -p expects an argument. NDJSON keeps the entire prompt off the command line.
         message = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False)
         return PreparedInvocation(

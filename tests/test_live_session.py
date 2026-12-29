@@ -12,6 +12,7 @@ from baton.live_session import LiveSession
 from baton.models import ModelKind
 from baton.supervisor import TreeRuntime, adapters
 from tests.test_bootstrap_runtime import _init_repo
+from tests.test_daemon import confirmed
 from tests.test_detached import setup
 from tests.test_root_supervision import _program
 
@@ -83,7 +84,7 @@ def test_daemon_reply_and_queued_input_follow_new_owner(setup, monkeypatch):
     daemon = relay.Relay(monitor, relay.bind(monitor, args))
     try:
         with daemon.rt._commander_lease(rid):
-            assert daemon.takeover("quota_exhausted", {}) == "done"
+            assert daemon.takeover("quota_exhausted", confirmed()) == "done"
             owner = events.get(timeout=5)
             assert owner.kind == "owner" and owner.owner == ModelKind.ANTIGRAVITY
             reply = events.get(timeout=5)

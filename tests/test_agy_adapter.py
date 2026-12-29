@@ -242,3 +242,38 @@ def test_agy_rejects_empty_or_interrupted_stream():
     assert agy_result_error('{"event":"result","result":{"status":"SUCCESS","response":""}}')
     assert agy_result_error('{"event":"result","result":{"status":"ERROR","error":"429"}}') == "429"
     assert agy_result_error('{"event":"result","result":{"status":"SUCCESS","response":"OK"}}') is None
+
+
+def test_agy_root_in_worktree_buffer_gets_repo_add_dir_while_leaf_stays_isolated(
+    tmp_path: Path,
+) -> None:
+    repo = tmp_path / "repo"
+    root_buf = repo / ".baton" / "worktrees" / "run-20261229-abc123" / "root" / "buffer"
+    leaf_wt = repo / ".baton" / "worktrees" / "run-20261229-abc123" / "n-leaf" / "work"
+    root_buf.mkdir(parents=True)
+    leaf_wt.mkdir(parents=True)
+
+    root_node = AgentNode(
+        node_id="root",
+        run_id="run-20261229-abc123",
+        parent_id=None,
+        depth=0,
+        role=NodeRole.ROOT,
+        model=ModelKind.ANTIGRAVITY,
+        effort=EffortLevel.LOW,
+        contract=NodeContract(
+            title="Root",
+            goal="Coordinate takeover",
+            write_mode=WriteMode.WORKTREE_WRITE,
+        ),
+    )
+    adapter = AgyCliAdapter(agy_cmd=tmp_path / "agy.exe")
+
+    root_inv = adapter.prepare(root_node, root_buf, "Continue", base_env={}, require_binary=False)
+    assert "--add-dir" in root_inv.cmd
+    assert root_inv.cmd[root_inv.cmd.index("--add-dir") + 1] == str(repo.resolve())
+    assert "--dangerously-skip-permissions" not in root_inv.cmd
+
+    leaf_inv = adapter.prepare(_node(), leaf_wt, "Work", base_env={}, require_binary=False)
+    assert "--add-dir" not in leaf_inv.cmd
+

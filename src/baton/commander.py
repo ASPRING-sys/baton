@@ -19,6 +19,7 @@ import subprocess
 from functools import partial
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from typing import Any, Callable, Protocol, Sequence, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -465,8 +466,15 @@ class CommanderSession:
         prompt: str,
         *,
         timeout_s: float = 300.0,
+        cancel_event: Event | None = None,
     ) -> CommanderExecOutcome:
         """Run a single supervised turn in the current Root worktree."""
+        if cancel_event is not None and cancel_event.is_set():
+            return CommanderExecOutcome(
+                exit_code=1,
+                stderr="Root command cancelled before start",
+                cancelled=True,
+            )
         if model == ModelKind.MOCK:
             user_text = _extract_commander_user_text(prompt)
             return CommanderExecOutcome(
@@ -498,7 +506,12 @@ class CommanderSession:
                     }
             prepared = adapter.prepare(exec_node, worktree, prompt, base_env=base_env)
             try:
-                result = self.rt.execute_commander(exec_node, prepared, max(1.0, float(timeout_s)))
+                result = self.rt.execute_commander(
+                    exec_node,
+                    prepared,
+                    max(1.0, float(timeout_s)),
+                    cancel_event=cancel_event,
+                )
             except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as exc:
                 # A local precondition/commit failure must not start a model handoff.
                 return CommanderExecOutcome(exit_code=1, stderr=str(exc), cancelled=True)
@@ -782,6 +795,8 @@ class CommanderSession:
         model: ModelKind,
         effort: EffortLevel | None,
         prompt: str,
+        *,
+        cancel_event: Event | None = None,
     ) -> CommanderExecOutcome:
         if self.executor_fn is None:
             return CommanderExecOutcome(
@@ -789,7 +804,19 @@ class CommanderSession:
                 stderr="No commander executor_fn configured for this session",
             )
         try:
-            raw = self.executor_fn(model, effort, prompt)
+            kwargs: dict[str, Any] = {}
+            if cancel_event is not None:
+                try:
+                    sig = inspect.signature(self.executor_fn)
+                except (TypeError, ValueError):
+                    sig = None
+                if sig is not None:
+                    params = sig.parameters
+                    if "cancel_event" in params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                    ):
+                        kwargs["cancel_event"] = cancel_event
+            raw = self.executor_fn(model, effort, prompt, **kwargs)
         except Exception as exc:
             return CommanderExecOutcome(
                 exit_code=1,
@@ -805,6 +832,7 @@ class CommanderSession:
         *,
         max_failovers: int | None = None,
         on_event: Callable[[str], Any] | None = None,
+        cancel_event: Event | None = None,
     ) -> CommanderTurnResult:
         self._assert_owner()
         self._require_available(self.commander_model)
@@ -815,6 +843,14 @@ class CommanderSession:
         last_outcome = CommanderExecOutcome(exit_code=1, stderr="turn did not execute")
 
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                message = "Root command cancelled"
+                return CommanderTurnResult(
+                    turn_index=turn_index, user_message=user_message, assistant_message=message,
+                    commander_model=self.commander_model, commander_effort=self.commander_effort,
+                    success=False, exit_code=1, error=message,
+                    summary=message, failovers=turn_failovers,
+                )
             if on_event is not None:
                 try:
                     on_event(
@@ -829,7 +865,12 @@ class CommanderSession:
                 self.journal,
                 failover_banner=failover_banner,
             )
-            outcome = self._execute(self.commander_model, self.commander_effort, prompt)
+            outcome = self._execute(
+                self.commander_model,
+                self.commander_effort,
+                prompt,
+                cancel_event=cancel_event,
+            )
             last_outcome = outcome
             if outcome.cancelled:
                 message = outcome.stderr or "Root command cancelled"
